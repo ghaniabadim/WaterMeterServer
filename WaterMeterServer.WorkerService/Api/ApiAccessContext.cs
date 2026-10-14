@@ -70,6 +70,34 @@ public static class ApiAccessContext
         }
     }
 
+    public static async Task AuditSensitiveRequestRejectionAsync(HttpContext context, SystemEventLogger logger)
+    {
+        try
+        {
+            var scope = context.Items[ItemName] as ApiAccessScope;
+            var route = (context.GetEndpoint() as Microsoft.AspNetCore.Routing.RouteEndpoint)?.RoutePattern.RawText;
+            await logger.LogEventAsync(
+                WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                "ApiAudit",
+                JsonSerializer.Serialize(new
+                {
+                    action = $"{context.Request.Method} {route ?? "sensitive_api"}",
+                    outcome = "rejected",
+                    statusCode = context.Response.StatusCode,
+                    role = scope?.Role.ToString(),
+                    tenantId = scope?.TenantId,
+                    clientIp = context.Connection.RemoteIpAddress?.ToString(),
+                    traceId = context.TraceIdentifier
+                }));
+        }
+        catch (Exception exception)
+        {
+            context.RequestServices.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("ApiAudit")
+                .LogError(exception, "Failed to persist API validation audit event.");
+        }
+    }
+
     public static async Task<ApiAccessScope?> ResolveAsync(
         WaterMeterDbContext db,
         ApiCredentialScope credentialScope,

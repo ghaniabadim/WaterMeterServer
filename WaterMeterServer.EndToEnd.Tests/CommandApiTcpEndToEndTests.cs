@@ -168,6 +168,19 @@ public sealed class CommandApiTcpEndToEndTests
                     });
                 Assert.Equal(HttpStatusCode.BadRequest, missingKeyResponse.StatusCode);
             }
+            await using (var rejectedAuditDb = new WaterMeterDbContext(options))
+            {
+                var rejectedAudits = await rejectedAuditDb.SystemEventLogs.AsNoTracking()
+                    .Where(entry => entry.Category == "ApiAudit" && entry.Timestamp >= auditTestStartedAt &&
+                        entry.Message.Contains("\"outcome\":\"rejected\"") &&
+                        entry.Message.Contains("\"statusCode\":400") &&
+                        entry.Message.Contains("/api/v1/meters/{serialNumber}/requests"))
+                    .Select(entry => entry.Message)
+                    .ToListAsync();
+                Assert.Single(rejectedAudits);
+                Assert.DoesNotContain("Idempotency-Key", rejectedAudits[0]);
+                Assert.DoesNotContain("payloadBase64", rejectedAudits[0]);
+            }
 
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"e2e-{Guid.NewGuid():N}");
 

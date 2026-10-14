@@ -231,6 +231,12 @@ namespace WorkerService
 
                 ApiAccessContext.Set(context, resolvedScope);
                 await next();
+                if (IsSensitiveApiMutation(context) &&
+                    context.Response.StatusCode is StatusCodes.Status400BadRequest or StatusCodes.Status409Conflict)
+                {
+                    await ApiAccessContext.AuditSensitiveRequestRejectionAsync(
+                        context, context.RequestServices.GetRequiredService<SystemEventLogger>());
+                }
             });
             host.MapPost("/api/auth/login", (LoginRequest request, ApiAuthentication auth) =>
             {
