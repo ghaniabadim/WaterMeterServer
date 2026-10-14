@@ -90,8 +90,8 @@
 2. **زمان‌سنج پیش از ارسال واقعی شروع می‌شود (باز).** `SentAt` و AttemptCount در `SendPendingCommands` ذخیره می‌شوند، اما نوشتن روی TCP بعدتر در `TcpServer` انجام می‌گیرد. اگر نوشتن/اتصال شکست بخورد، تلاش به‌عنوان ارسال‌شده شمرده می‌شود، درحالی‌که تحویلش تأیید نشده است.
 3. **[رفع] endpoint عمومی برای 07H/08H فقط یک فرمان در هر درخواست می‌پذیرد.** چند رکورد در یک frame مجاز نیستند تا وقتی قالب batch مستند و پیاده شود.
 4. **[رفع] فرمان صف‌شده پس از ۱۰ دقیقه با وضعیت مستقل `QueueExpired` نهایی می‌شود.** مهلت در کد ثابت است و هنوز setting مدیریتی ندارد؛ پس از نهایی‌شدن، `HasPendingCommands` نیز از صف واقعی بازسازی می‌شود.
-5. **[رفع در این نوبت] پاسخ با SequenceNumber و DeviceId تطبیق می‌شود؛ Function Code نیز با فرمان در انتظار تطبیق داده می‌شود.** `ResponseFunctionCodeRules` پاسخ نامرتبط را پیش از ثبت payload یا تغییر وضعیت رد می‌کند؛ آزمون نگاشت مثبت و منفی در `TelemetryParserTests.ResponseFunctionCodeRules_ValidatesMappedCommandResponse` افزوده شد. آزمون integration با دیتابیس برای اثبات عدم تغییر ردیف فرمان هنوز لازم است.
-6. **[رفع جزئی] رقابت Timeout و پاسخ با concurrency token پوشش داده شد.** `DeviceCommandLog.Revision` با migration افزایشی و `WaterMeterDbContext.SaveChanges` از بازنویسی گم‌شده جلوگیری می‌کند؛ integration test دو writer را رقابت می‌دهد و stale update رد می‌شود. پاسخ دیررس پس از نهایی‌شدن فرمان هنوز به‌صورت مستقل ثبت نمی‌شود و باقی است.
+5. **[رفع و آزموده‌شده] پاسخ با SequenceNumber و DeviceId تطبیق می‌شود؛ Function Code نیز با فرمان در انتظار تطبیق داده می‌شود.** `ResponseFunctionCodeRules` پاسخ نامرتبط را پیش از ثبت payload یا تغییر وضعیت رد می‌کند؛ آزمون mapping و integration `Mismatched_command_response_function_does_not_change_pending_command` این رفتار را می‌سنجند.
+6. **[رفع جزئی] رقابت Timeout و پاسخ با concurrency token پوشش داده شد.** `DeviceCommandLog.Revision` از بازنویسی گم‌شده جلوگیری می‌کند؛ stale writer در integration رد می‌شود. پاسخ دیررس به attempt تاریخی با Device/SID/sequence وصل می‌شود؛ اگر command نهایی باشد، warning ساخت‌یافته ثبت و پاسخ نادیده گرفته می‌شود. `Late_response_does_not_reopen_or_complete_finalized_command` تأیید می‌کند وضعیت terminal و payload آن عوض نمی‌شود؛ payload دیررس به‌صورت مستقل ذخیره نمی‌شود.
 7. **[رفع] دو API ساخت فرمان از `CommandSubmissionService` مشترک استفاده می‌کنند.** ساخت ردیف‌های Pending و flag کنتور در یک تراکنش انجام می‌شود؛ آزمون `Shared_command_submission_persists_pending_log_and_meter_flag_atomically` این مسیر را در PostgreSQL بررسی می‌کند. اعتبارسنجی Catalog همچنان باید دامنهٔ کامل‌تری پیدا کند.
 8. **پاسخ 202 به معنی پذیرش برای صف است، نه ارسال یا موفقیت کنتور.** این رفتار برای فرمان غیرهم‌زمان مناسب است، ولی کلاینت باید وضعیت را از endpoint پیگیری بخواند. وضعیت فعلی می‌تواند تا اتصال بعدی کنتور Pending بماند.
 9. **کنترل دسترسی فعلی API سراسری است.** middleware توکن یا API key را برای `/api` بررسی می‌کند، اما در این مسیر نقش/مجوز جداگانه و محدودیت دسترسی کاربر به کنتور یا tenant دیده نشد. این موضوع با مدل چندمستاجری معماری باید جداگانه بررسی شود.
@@ -100,8 +100,8 @@
 
 
 - سیاست تعداد تلاش مشخص است: ارسال اول به‌علاوه حداکثر سه تلاش مجدد با فاصلهٔ حداقل ۳۰ ثانیه. مورد باز، امکان ارسال retry روی اتصال ساکت است؛ فعلاً retry پس از گزارش بعدی کنتور انجام می‌شود و ارسال server-initiated نیازمند تأیید قرارداد پروتکل است.
-- برای پاسخ دیررس پس از Timeout، سیاست ثبت و وضعیت نهایی تعیین شود.
-- پاسخ دیررس و ارسال ناموفق TCP باید آزمون‌های integration داشته باشند.
+- پاسخ دیررس با حفظ terminal state آزموده شده است؛ اگر نیاز محصول نگهداری payload کامل پاسخ دیررس باشد، artifact ذخیره‌سازی مجزایی تعریف شود.
+- قطع اتصال و خطای TCP پس از ساخت فریم هنوز باید با integration/end-to-end سنجیده شود.
 - محدودسازی دسترسی به کنتورها بر اساس کاربر/tenant به‌عنوان بخش مجزای امنیت API بررسی شود.
 
 ## بازبینی هم‌زمانی اتصال‌ها، نشست‌ها و دوام تله‌متری

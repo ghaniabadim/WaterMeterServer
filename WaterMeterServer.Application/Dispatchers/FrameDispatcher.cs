@@ -892,7 +892,33 @@ namespace WaterMeterServer.Application.Dispatchers
 
                     if (!commandBatch.Any())
                     {
-                        _logger.LogWarning("No pending command batch found for SequenceNumber: {Seq}", responseSeq);
+                        var finalizedCommand = await db.DeviceCommandLogs
+                            .Where(x => x.DeviceId == deviceId && x.Status != DeviceCommandStatus.Pending &&
+                                x.Attempts.Any(attempt => attempt.SessionId == (long)(context.SessionId ?? 0) &&
+                                    attempt.SequenceNumber == responseSeq))
+                            .Select(x => new { x.Id, x.Status })
+                            .FirstOrDefaultAsync();
+
+                        if (finalizedCommand != null)
+                        {
+                            _logger.LogWarning(
+                                "Ignoring late command response for finalized command {CommandId}. Meter={MeterId}, SessionId={SessionId}, Sequence={Sequence}, Function={Function}, FinalStatus={FinalStatus}.",
+                                finalizedCommand.Id,
+                                context.MeterId,
+                                context.SessionId,
+                                responseSeq,
+                                responseFunctionCode,
+                                finalizedCommand.Status);
+                        }
+                        else
+                        {
+                            _logger.LogWarning(
+                                "Ignoring unmatched command response. Meter={MeterId}, SessionId={SessionId}, Sequence={Sequence}, Function={Function}.",
+                                context.MeterId,
+                                context.SessionId,
+                                responseSeq,
+                                responseFunctionCode);
+                        }
                         return false;
                     }
 
