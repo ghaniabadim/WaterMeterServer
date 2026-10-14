@@ -70,6 +70,12 @@ services:
         condition: service_healthy
     environment:
       TEST_DATABASE_CONNECTION_STRING: Host=postgres-test;Port=5432;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password
+      TEST_WORKER_HTTP_BASE_URL: http://worker-test:5080
+      TEST_WORKER_TCP_HOST: worker-test
+      TEST_WORKER_TCP_PORT: 502
+      TEST_WORKER_AES_KEY: 676F6C64636172643030323530323533
+      TEST_WORKER_USERNAME: test-admin
+      TEST_WORKER_PASSWORD: test-only-password
     restart: "no"
 
 volumes:

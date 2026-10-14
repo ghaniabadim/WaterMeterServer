@@ -22,6 +22,8 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 
 - `postgres-test`: PostgreSQL 17 با دیتابیس و گذرواژهٔ صرفاً آزمایشی؛ روی `127.0.0.1:55432` در دسترس است.
 - `worker-test`: یک WorkerService جدا؛ API روی `127.0.0.1:25080` و TCP کنتور روی `127.0.0.1:25502` منتشر می‌شود.
-- `test-runner`: پس از سالم‌شدن WorkerService، آزمون‌های Protocol و Infrastructure را اجرا می‌کند و نتیجهٔ ناموفق را به Compose برمی‌گرداند.
+- `test-runner`: پس از سالم‌شدن WorkerService، آزمون‌های Protocol، Infrastructure و API-to-TCP E2E را اجرا می‌کند و نتیجهٔ ناموفق را به Compose برمی‌گرداند.
 
 تمام گذرواژه‌ها، کلید AES و API key داخل Compose مقادیر ثابت آزمایشی هستند و نباید در محیط عملیاتی استفاده شوند. پورت‌ها فقط به loopback میزبان bind شده‌اند. Health check سرویس از مسیر HTTP داخلی `/healthz` استفاده می‌کند.
+
+آزمون E2E پیش از اتصال، connection string، آدرس/پورت API و TCP، کلید AES و credentialها را با allowlist آزمایشی تطبیق می‌دهد. این آزمون ثبت فرمان با `202`, دریافت فرمان از اتصال TCP کنتور و نتیجهٔ tracking را بررسی می‌کند.

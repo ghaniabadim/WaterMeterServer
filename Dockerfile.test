@@ -3,6 +3,7 @@ WORKDIR /src
 
 COPY . .
 RUN dotnet restore WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj \
-    && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj
+    && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj \
+    && dotnet restore WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj
 
 ENTRYPOINT ["/bin/sh", "scripts/run-docker-test-suite.sh"]
