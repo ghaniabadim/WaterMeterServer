@@ -47,6 +47,7 @@
 - `FrameDispatcher` برای `70F2H` فقط طول ۵۰ را parse می‌کند و طول دیگر را log و نادیده می‌گیرد.
 - `RecordPayloadParser` و `RecordResponseParser` اضافه شدند: رکورد `B06BH` با طول ۲۵، signed 24-bit، timestamp معتبر BCD و پاسخ `07H/08H` با object ID در offset ۱۱، count در ۱۳ و داده از offset ۱۴ parse می‌شود. طول ناقص/اضافی رد می‌شود.
 - آزمون framing شامل partial، coalesced، noise prefix، CRC، Tail، PKCS#7 و CRC fixture؛ plus map تله‌متری، BCD و پاسخ رکورد است.
+- آزمون socket `TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection`، handshake را در دو قطعه می‌فرستد و باقی‌مانده به‌همراه تکرار handshake را در یک write ترکیب می‌کند؛ دو پاسخ با SID یکسان و socket باز بررسی می‌شوند. این تغییر روی Compose test-only با Protocol ۱۲۲/۱۲۲، Infrastructure ۱۳/۱۳ و E2E ۲/۲ موفق اعتبارسنجی شد؛ load تست عمداً skip ماند.
 - `FrameParser` اکنون به‌طور آزمون‌شده type، version و Control Domain بیرونی نامعتبر را رد می‌کند.
 - نتیجهٔ تاریخی آن نوبت ۴۱ تست بود؛ راستی‌آزمایی تجمیعی جدید در انتهای مرحلهٔ سه آمده است. پروژهٔ تست NodaTime را با نسخهٔ 3.3.3 هم‌تراز کرده است. هشدار nullable موجود CS8618 برای `ConnectionContext.Device` در compile کامل قبلی دیده شد.
 - صف فرمان‌های record (`07H`/`08H`) اکنون در هر پاسخ فقط یک فرمان برمی‌گزیند تا پاسخ رکورد به چند فرمان هم‌شماره نسبت داده نشود؛ سایر function codeها همچنان می‌توانند دسته‌ای ارسال شوند.

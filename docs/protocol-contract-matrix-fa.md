@@ -11,7 +11,7 @@
 | الزام | مرجع | قرارداد | وضعیت کد/آزمون |
 |---|---|---|---|
 | ترتیب بایت | §5.1، ص.۷ | در نبود تصریح خلاف، Big-endian | مسیرهای اصلی Big-endian هستند؛ تطبیق کامل payloadها ادامه دارد. |
-| قاب انتقال | §5.1، جدول قاب، ص.۷ | `68 T V L(2) MID C D CRC(2) 16`؛ `L` طول کل قاب، `D=L-10` | parser طول و Tail را بررسی می‌کند؛ fragmentation/coalescing و junk-prefix کامل آزمون نشده‌اند. |
+| قاب انتقال | §5.1، جدول قاب، ص.۷ | `68 T V L(2) MID C D CRC(2) 16`؛ `L` طول کل قاب، `D=L-10` | `TryParse_RetainsIncompleteFrameUntilAllBytesArrive`, `TryParse_HandlesTwoCoalescedFramesOneAtATime` و `TryParse_SkipsNoiseBeforeHead` این حالت‌ها را unit-test می‌کنند؛ `TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection` قطعه‌بندی و write ترکیبی را روی socket واقعی می‌سنجد. همهٔ نوع‌های فریم هنوز در سطح socket آزموده نشده‌اند. |
 | Control Domain بیرونی | §5.2، ص.۷ | `01` گزارش Terminal→Server، `02` توزیع Server→Terminal، `05` پایان نشست Server→Terminal | parser برای نوع فریم مقادیر مجاز را whitelist می‌کند و type/version/control نامعتبر را رد می‌کند؛ تطبیق جهت/control/function در همهٔ مسیرهای dispatcher هنوز آزمون نشده است. |
 | MID | §5.1 جدول قاب، ص.۷؛ §3.4، ص.۴ | جدول قاب می‌گوید MID پایین‌رو با آخرین بالاروی برابر است و بعد از ارسال Terminal یک واحد زیاد می‌شود؛ §3.4 قاعدهٔ کلی «بزرگ‌تر از قبلی» را می‌دهد. | دو بیان کاملاً هم‌ارز نیستند؛ باید برای هر جهت rule و تست مستقل ثبت شود. |
 | REQID | §7.1.1، جدول Data Field، ص.۸ | فیلد دو‌بایتی؛ پاسخ همان REQID درخواست را برمی‌گرداند. با MID یکی نیست. | تطبیق پاسخ با دستگاه، نشست، function و REQID آزمون جامع ندارد. |

@@ -150,7 +150,7 @@ public sealed class TcpServerConnectionTests
     }
 
     [Fact]
-    public async Task TcpServer_RepeatedHandshakeOnSameConnection_ReusesSessionAndKeepsSocketOpen()
+    public async Task TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection()
     {
         var port = GetFreePort();
         var sessions = new SessionManager();
@@ -183,13 +183,21 @@ public sealed class TcpServerConnectionTests
         try
         {
             var handshake = Convert.FromHexString(HandshakeHex);
-            await client.GetStream().WriteAsync(handshake);
-            var firstResponse = ParseFrame(await ReadFrameAsync(client.GetStream(), TimeSpan.FromSeconds(3)));
+            NetworkStream stream = client.GetStream();
+            await stream.WriteAsync(handshake.AsMemory(0, 3));
+            await Task.Delay(TimeSpan.FromMilliseconds(50));
+
+            // Finish the first handshake and append its retry in one socket write.
+            var coalesced = new byte[handshake.Length - 3 + handshake.Length];
+            handshake.AsSpan(3).CopyTo(coalesced);
+            handshake.CopyTo(coalesced, handshake.Length - 3);
+            await stream.WriteAsync(coalesced);
+
+            var firstResponse = ParseFrame(await ReadFrameAsync(stream, TimeSpan.FromSeconds(3)));
             var firstSession = BinaryPrimitives.ReadUInt32BigEndian(firstResponse.DecryptedData.AsSpan(22, 4));
             Assert.NotEqual(0u, firstSession);
 
-            await client.GetStream().WriteAsync(handshake);
-            var retryResponse = ParseFrame(await ReadFrameAsync(client.GetStream(), TimeSpan.FromSeconds(3)));
+            var retryResponse = ParseFrame(await ReadFrameAsync(stream, TimeSpan.FromSeconds(3)));
             var retrySession = BinaryPrimitives.ReadUInt32BigEndian(retryResponse.DecryptedData.AsSpan(22, 4));
             var meterId = registry.LastMeterId;
 
