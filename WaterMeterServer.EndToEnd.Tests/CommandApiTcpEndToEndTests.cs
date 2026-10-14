@@ -7,10 +7,18 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Npgsql;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using WaterMeterServer.Application.Dispatchers;
+using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Infrastructure.Buffering;
+using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Security;
+using WaterMeterServer.Infrastructure.Stores;
+using WaterMeterServer.Networking;
 using WaterMeterServer.Protocol;
 
 namespace WaterMeterServer.EndToEnd.Tests;
@@ -182,6 +190,136 @@ public sealed class CommandApiTcpEndToEndTests
         }
     }
 
+    [Fact]
+    public async Task Prepared_command_attempt_is_unknown_when_tcp_write_fails_mid_frame()
+    {
+        var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
+        var aesKey = RequiredEnvironment("TEST_WORKER_AES_KEY");
+        ValidateTestDatabase(connectionString, aesKey);
+
+        var crypto = new AesCryptoService(aesKey);
+        var parser = new FrameParser(crypto);
+        var handshake = ParseSingleFrame(parser, Convert.FromHexString(HandshakeHex));
+        var meterId = Utils.BcdToString(handshake.DecryptedData.AsSpan(3, 6))[..12];
+        var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, db => db.UseNodaTime())
+            .Options;
+        var tenantCode = $"e2e-write-failure-{Guid.NewGuid():N}";
+        long requestId = 0;
+        var tenantId = 0L;
+
+        await using (var db = new WaterMeterDbContext(options))
+        {
+            await db.Database.MigrateAsync();
+            Assert.False(await db.Devices.AnyAsync(device => device.SerialNumber == meterId),
+                "A fixed partial-write E2E fixture meter already exists in the isolated test database.");
+            var tenant = new Tenant
+            {
+                Name = "E2E write failure tenant",
+                Code = tenantCode,
+                Status = TenantStatus.Active
+            };
+            db.Tenants.Add(tenant);
+            await db.SaveChangesAsync();
+            tenantId = tenant.Id;
+
+            var meter = new Device
+            {
+                SerialNumber = meterId,
+                Status = (short)DeviceStatus.Active,
+                TenantId = tenantId,
+                HasPendingCommands = true
+            };
+            db.Devices.Add(meter);
+            await db.SaveChangesAsync();
+
+            var command = new DeviceCommandLog
+            {
+                DeviceId = meter.Id,
+                FunctionCode = ProtocolConstants.FunCodeReadData,
+                CommandId = 0x70DA,
+                Status = DeviceCommandStatus.Pending,
+                CreatedAt = SystemClock.Instance.GetCurrentInstant(),
+                SentAt = Instant.MaxValue,
+                RequestPayload = Array.Empty<byte>()
+            };
+            db.DeviceCommandLogs.Add(command);
+            await db.SaveChangesAsync();
+            requestId = command.Id;
+        }
+
+        var port = GetFreePort();
+        using var serviceProvider = new ServiceCollection()
+            .AddLogging()
+            .AddDbContext<WaterMeterDbContext>(db => db.UseNpgsql(connectionString, npgsql => npgsql.UseNodaTime()))
+            .AddScoped<IDeviceRegistry, DeviceRegistry>()
+            .BuildServiceProvider();
+        var sessions = new SessionManager();
+        var dispatcher = new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(crypto),
+            sessions,
+            new TelemetryBuffer(),
+            serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+            new LogQueue());
+        var failOutboundWrite = 0;
+        var server = new TcpServer(
+            port,
+            parser,
+            dispatcher,
+            NullLogger<TcpServer>.Instance,
+            new LogQueue(),
+            new SystemEventLogger(serviceProvider),
+            sessions,
+            maxConnections: 2,
+            idleTimeout: TimeSpan.FromSeconds(5),
+            readBufferBytes: 4096,
+            scopeFactory: serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+            outboundStreamFactory: stream => new PartialWriteFailureStream(
+                stream,
+                bytesBeforeFailure: 5,
+                () => Volatile.Read(ref failOutboundWrite) == 1));
+        using var shutdown = new CancellationTokenSource();
+        var serverTask = server.StartAsync(shutdown.Token);
+        using var tcp = new TcpClient();
+
+        try
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, port);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(Convert.FromHexString(HandshakeHex));
+            var handshakeResponse = ParseSingleFrame(parser, await ReadFrameAsync(stream));
+            var sessionId = BinaryPrimitives.ReadUInt32BigEndian(handshakeResponse.DecryptedData.AsSpan(22, 4));
+            Assert.NotEqual(0u, sessionId);
+            Interlocked.Exchange(ref failOutboundWrite, 1);
+
+            await stream.WriteAsync(BuildEmptyReport(crypto, sessionId, mid: 1, frameNumber: 1));
+            var partialFrame = new byte[5];
+            await stream.ReadExactlyAsync(partialFrame).AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(ProtocolConstants.Head, partialFrame[0]);
+            Assert.True(await IsClosedAsync(stream, TimeSpan.FromSeconds(3)));
+
+            var attempt = await WaitForAttemptOutcomeAsync(options, requestId, "WriteFailedUnknown");
+            Assert.Equal("WriteFailedUnknown", attempt.Outcome);
+            Assert.Null(attempt.SentAt);
+            await using var verify = new WaterMeterDbContext(options);
+            Assert.Equal(DeviceCommandStatus.Pending,
+                await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
+                    .Select(item => item.Status).SingleAsync());
+            Assert.Equal(1, await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
+                .Select(item => item.AttemptCount).SingleAsync());
+        }
+        finally
+        {
+            tcp.Dispose();
+            shutdown.Cancel();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+            await using var cleanup = new WaterMeterDbContext(options);
+            await cleanup.Devices.Where(device => device.SerialNumber == meterId).ExecuteDeleteAsync();
+            await cleanup.Tenants.Where(tenant => tenant.Id == tenantId).ExecuteDeleteAsync();
+        }
+    }
+
     private static byte[] BuildEmptyReport(AesCryptoService crypto, uint sessionId, byte mid, ushort frameNumber)
     {
         var business = new byte[12];
@@ -239,6 +377,50 @@ public sealed class CommandApiTcpEndToEndTests
             $"The TCP write did not reach the Sent state within 5 seconds. Last tracking response: {lastBody}");
     }
 
+    private static async Task<DeviceCommandAttempt> WaitForAttemptOutcomeAsync(
+        DbContextOptions<WaterMeterDbContext> options,
+        long requestId,
+        string outcome)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            await using var db = new WaterMeterDbContext(options);
+            var attempt = await db.DeviceCommandAttempts.AsNoTracking()
+                .SingleOrDefaultAsync(item => item.DeviceCommandLogId == requestId);
+            if (attempt?.Outcome == outcome)
+                return attempt;
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException($"Command attempt did not reach {outcome} within 5 seconds.");
+    }
+
+    private static async Task<bool> IsClosedAsync(NetworkStream stream, TimeSpan timeout)
+    {
+        using var cancellation = new CancellationTokenSource(timeout);
+        try
+        {
+            await stream.ReadExactlyAsync(new byte[1], cancellation.Token);
+            return false;
+        }
+        catch (EndOfStreamException)
+        {
+            return true;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    }
+
+    private static int GetFreePort()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
     private static MeterFrame ParseSingleFrame(FrameParser parser, byte[] raw)
     {
         var buffer = new ReadOnlySequence<byte>(raw);
@@ -277,5 +459,69 @@ public sealed class CommandApiTcpEndToEndTests
         Assert.Equal("676F6C64636172643030323530323533", aesKey);
         Assert.Equal("test-admin", username);
         Assert.Equal("test-only-password", password);
+    }
+
+    private static void ValidateTestDatabase(string connectionString, string aesKey)
+    {
+        var database = new NpgsqlConnectionStringBuilder(connectionString);
+        Assert.Contains(database.Host, new[] { "127.0.0.1", "postgres-test" });
+        Assert.Equal(database.Host == "127.0.0.1" ? 55432 : 5432, database.Port);
+        Assert.Equal("mdm_test", database.Database);
+        Assert.Equal("mdm_test", database.Username);
+        Assert.Equal("mdm_test_only_password", database.Password);
+        Assert.Equal("676F6C64636172643030323530323533", aesKey);
+    }
+
+    private sealed class PartialWriteFailureStream : Stream
+    {
+        private readonly Stream _inner;
+        private readonly int _bytesBeforeFailure;
+        private readonly Func<bool> _shouldFail;
+        private int _hasFailed;
+
+        public PartialWriteFailureStream(Stream inner, int bytesBeforeFailure, Func<bool> shouldFail)
+        {
+            _inner = inner;
+            _bytesBeforeFailure = bytesBeforeFailure;
+            _shouldFail = shouldFail;
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => _inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) =>
+            Write(buffer.AsSpan(offset, count));
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            if (_shouldFail() && Interlocked.Exchange(ref _hasFailed, 1) == 0)
+            {
+                _inner.Write(buffer[..Math.Min(_bytesBeforeFailure, buffer.Length)]);
+                throw new IOException("Injected TCP failure after a partial frame write.");
+            }
+
+            _inner.Write(buffer);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_shouldFail() && Interlocked.Exchange(ref _hasFailed, 1) == 0)
+            {
+                await _inner.WriteAsync(buffer[..Math.Min(_bytesBeforeFailure, buffer.Length)], cancellationToken);
+                throw new IOException("Injected TCP failure after a partial frame write.");
+            }
+
+            await _inner.WriteAsync(buffer, cancellationToken);
+        }
     }
 }

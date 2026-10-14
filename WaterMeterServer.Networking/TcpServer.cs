@@ -33,6 +33,7 @@ namespace WaterMeterServer.Networking
         private readonly TimeSpan _idleTimeout;
         private readonly int _readBufferBytes;
         private readonly int _maxBufferedBytes;
+        private readonly Func<Stream, Stream>? _outboundStreamFactory;
         private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _connectionTasks = new();
 
         public TcpServer(
@@ -47,7 +48,8 @@ namespace WaterMeterServer.Networking
             TimeSpan idleTimeout,
             int readBufferBytes,
             int maxBufferedBytes = 65536,
-            IServiceScopeFactory? scopeFactory = null)
+            IServiceScopeFactory? scopeFactory = null,
+            Func<Stream, Stream>? outboundStreamFactory = null)
         {
             if (maxConnections <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxConnections));
@@ -71,6 +73,7 @@ namespace WaterMeterServer.Networking
             _idleTimeout = idleTimeout;
             _readBufferBytes = readBufferBytes;
             _maxBufferedBytes = maxBufferedBytes;
+            _outboundStreamFactory = outboundStreamFactory;
         }
 
         public async Task StartAsync(CancellationToken ct)
@@ -162,13 +165,14 @@ namespace WaterMeterServer.Networking
             };
 
             using var stream = new NetworkStream(socket, ownsSocket: true);
+            var outboundStream = _outboundStreamFactory?.Invoke(stream) ?? stream;
             var inputPipe = new Pipe(new PipeOptions(
                 pauseWriterThreshold: _maxBufferedBytes,
                 resumeWriterThreshold: _maxBufferedBytes / 2,
                 minimumSegmentSize: _readBufferBytes,
                 useSynchronizationContext: false));
             var reader = inputPipe.Reader;
-            var writer = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
+            var writer = PipeWriter.Create(outboundStream, new StreamPipeWriterOptions(leaveOpen: true));
             context.Reader = reader;
             context.Writer = writer;
             var inputPump = FillInputPipeAsync(stream, inputPipe.Writer, connectionCancellation.Token);

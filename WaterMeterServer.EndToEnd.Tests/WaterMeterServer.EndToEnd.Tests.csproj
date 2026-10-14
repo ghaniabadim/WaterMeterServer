@@ -14,7 +14,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\WaterMeterServer.Application\WaterMeterServer.Application.csproj" />
     <ProjectReference Include="..\WaterMeterServer.Infrastructure\WaterMeterServer.Infrastructure.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.Networking\WaterMeterServer.Networking.csproj" />
     <ProjectReference Include="..\WaterMeterServer.Protocol\WaterMeterServer.Protocol.csproj" />
   </ItemGroup>
 
