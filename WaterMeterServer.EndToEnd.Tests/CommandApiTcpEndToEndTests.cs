@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
+using NodaTime;
 using Npgsql;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
@@ -34,21 +35,65 @@ public sealed class CommandApiTcpEndToEndTests
         var parser = new FrameParser(crypto);
         var handshake = ParseSingleFrame(parser, Convert.FromHexString(HandshakeHex));
         var meterId = Utils.BcdToString(handshake.DecryptedData.AsSpan(3, 6))[..12];
+        const string otherMeterId = "000000000099";
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(connectionString, db => db.UseNodaTime())
             .Options;
+        long otherRequestId;
 
         await using (var db = new WaterMeterDbContext(options))
         {
             await db.Database.MigrateAsync();
-            Assert.False(await db.Devices.AnyAsync(device => device.SerialNumber == meterId),
-                "The fixed protocol fixture meter already exists in the isolated test database.");
-            db.Devices.Add(new Device
+            Assert.False(await db.Devices.AnyAsync(device =>
+                    device.SerialNumber == meterId || device.SerialNumber == otherMeterId),
+                "A fixed E2E fixture meter already exists in the isolated test database.");
+
+            var tenant = await db.Tenants.SingleOrDefaultAsync(item => item.Code == "e2e-tenant");
+            if (tenant is null)
+            {
+                tenant = new Tenant { Name = "E2E tenant", Code = "e2e-tenant", Status = TenantStatus.Active };
+                db.Tenants.Add(tenant);
+            }
+            tenant.Status = TenantStatus.Active;
+            var otherTenant = await db.Tenants.SingleOrDefaultAsync(item => item.Code == "e2e-other-tenant");
+            if (otherTenant is null)
+            {
+                otherTenant = new Tenant
+                {
+                    Name = "Other E2E tenant", Code = "e2e-other-tenant", Status = TenantStatus.Active
+                };
+                db.Tenants.Add(otherTenant);
+            }
+            otherTenant.Status = TenantStatus.Active;
+            await db.SaveChangesAsync();
+
+            var meter = new Device
             {
                 SerialNumber = meterId,
-                Status = (short)DeviceStatus.Active
-            });
+                Status = (short)DeviceStatus.Active,
+                TenantId = tenant.Id
+            };
+            var otherMeter = new Device
+            {
+                SerialNumber = otherMeterId,
+                Status = (short)DeviceStatus.Active,
+                TenantId = otherTenant.Id
+            };
+            db.Devices.AddRange(meter, otherMeter);
             await db.SaveChangesAsync();
+
+            var foreignRequest = new DeviceCommandLog
+            {
+                DeviceId = otherMeter.Id,
+                FunctionCode = 0x04,
+                CommandId = 0x70DA,
+                Status = DeviceCommandStatus.Pending,
+                CreatedAt = SystemClock.Instance.GetCurrentInstant(),
+                SentAt = Instant.MaxValue
+            };
+            db.DeviceCommandLogs.Add(foreignRequest);
+            await db.SaveChangesAsync();
+            otherRequestId = foreignRequest.Id;
         }
 
         using var http = new HttpClient { BaseAddress = new Uri(httpBase) };
@@ -62,6 +107,34 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.False(string.IsNullOrWhiteSpace(token));
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"e2e-{Guid.NewGuid():N}");
+
+            using (var metersResponse = await http.GetAsync("/api/meters"))
+            {
+                Assert.Equal(HttpStatusCode.OK, metersResponse.StatusCode);
+                using var metersJson = JsonDocument.Parse(await metersResponse.Content.ReadAsStringAsync());
+                var serials = metersJson.RootElement.EnumerateArray()
+                    .Select(item => item.GetProperty("serialNumber").GetString())
+                    .ToArray();
+                Assert.Contains(meterId, serials);
+                Assert.DoesNotContain(otherMeterId, serials);
+            }
+
+            using (var foreignMeterRequests = await http.GetAsync($"/api/meters/{otherMeterId}/requests"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignMeterRequests.StatusCode);
+            using (var foreignRequest = await http.GetAsync($"/api/requests/{otherRequestId}"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignRequest.StatusCode);
+
+            using (var foreignRawCommand = await http.PostAsJsonAsync($"/api/meters/{otherMeterId}/requests", new
+            {
+                functionCode = 0x04,
+                commands = new[] { new { commandId = 0x70DA, payloadBase64 = (string?)null } }
+            }))
+                Assert.Equal(HttpStatusCode.NotFound, foreignRawCommand.StatusCode);
+            using (var foreignSmartCommand = await http.PostAsJsonAsync($"/api/meters/{otherMeterId}/commands", new
+            {
+                operation = "read", objectId = 0x70DA
+            }))
+                Assert.Equal(HttpStatusCode.NotFound, foreignSmartCommand.StatusCode);
 
             using var submission = await http.PostAsJsonAsync($"/api/meters/{meterId}/requests", new
             {
@@ -104,7 +177,8 @@ public sealed class CommandApiTcpEndToEndTests
         {
             tcp.Dispose();
             await using var db = new WaterMeterDbContext(options);
-            await db.Devices.Where(device => device.SerialNumber == meterId).ExecuteDeleteAsync();
+            await db.Devices.Where(device => device.SerialNumber == meterId || device.SerialNumber == otherMeterId)
+                .ExecuteDeleteAsync();
         }
     }
 

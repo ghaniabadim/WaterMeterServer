@@ -34,7 +34,9 @@ services:
       Protocol__MaxFrameLengthBytes: 4096
       Auth__InitialUsername: test-admin
       Auth__InitialPassword: test-only-password
+      Auth__InitialTenantCode: e2e-tenant
       Api__ApiKey: test-only-api-key
+      Api__TenantCode: e2e-tenant
       Api__AllowedOrigins__0: http://localhost
       Api__Listen: http://0.0.0.0
       Api__Port: 5080

@@ -24,6 +24,6 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 - `worker-test`: یک WorkerService جدا؛ API روی `127.0.0.1:25080` و TCP کنتور روی `127.0.0.1:25502` منتشر می‌شود.
 - `test-runner`: پس از سالم‌شدن WorkerService، آزمون‌های Protocol، Infrastructure و API-to-TCP E2E را اجرا می‌کند و نتیجهٔ ناموفق را به Compose برمی‌گرداند.
 
-تمام گذرواژه‌ها، کلید AES و API key داخل Compose مقادیر ثابت آزمایشی هستند و نباید در محیط عملیاتی استفاده شوند. پورت‌ها فقط به loopback میزبان bind شده‌اند. Health check سرویس از مسیر HTTP داخلی `/healthz` استفاده می‌کند.
+تمام گذرواژه‌ها، کلید AES و API key داخل Compose مقادیر ثابت آزمایشی هستند و نباید در محیط عملیاتی استفاده شوند. پورت‌ها فقط به loopback میزبان bind شده‌اند. Worker آزمون با نقش `TenantOperator` و کد `e2e-tenant` بالا می‌آید؛ آزمون E2E این tenant و tenant جداگانهٔ fixture را در دیتابیس ایزوله می‌سازد.
 
-آزمون E2E پیش از اتصال، connection string، آدرس/پورت API و TCP، کلید AES و credentialها را با allowlist آزمایشی تطبیق می‌دهد. این آزمون ثبت فرمان با `202`, دریافت فرمان از اتصال TCP کنتور، قطع اتصال پس از دریافت کامل فریم و نتیجهٔ tracking را بررسی می‌کند.
+آزمون E2E پیش از اتصال، connection string، آدرس/پورت API و TCP، کلید AES و credentialها را با allowlist آزمایشی تطبیق می‌دهد. این آزمون ثبت فرمان با `202`, دریافت فرمان از اتصال TCP کنتور، قطع اتصال پس از دریافت کامل فریم و نتیجهٔ tracking را بررسی می‌کند. همچنین فهرست کنتورها را به tenant خودی محدود می‌کند و جزئیات/فهرست فرمان و ثبت فرمان برای کنتور tenant دیگر را با 404 می‌بندد. آخرین اجرای کامل Compose موفق بود: protocol **۱۲۰/۱۲۰**، infrastructure **۱۳/۱۳** و E2E **۱/۱**.

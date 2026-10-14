@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
 
 namespace WaterMeterServer.Application.Services;
@@ -14,7 +15,8 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         byte functionCode,
         IReadOnlyCollection<CommandSubmissionItem> commands,
         CancellationToken cancellationToken,
-        string? idempotencyKey = null)
+        string? idempotencyKey = null,
+        ApiAccessScope? accessScope = null)
     {
         if (commands.Count is < 1 or > 5)
             throw new ArgumentException("تعداد فرمان‌ها باید بین ۱ تا ۵ باشد.", nameof(commands));
@@ -44,14 +46,14 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         try
         {
             return await SubmitInTransactionAsync(serialNumber, functionCode, commandItems,
-                commandKeys, cancellationToken);
+                commandKeys, accessScope, cancellationToken);
         }
         catch (DbUpdateException) when (commandKeys is not null)
         {
             // The unique index arbitrates concurrent submissions with the same key.
             // After the losing transaction rolls back, resolve the winner and compare its content.
             db.ChangeTracker.Clear();
-            var device = await db.Devices.AsNoTracking()
+            var device = await ApplyScope(db.Devices.AsNoTracking(), accessScope)
                 .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, cancellationToken);
             if (device is null) return CommandSubmissionResult.NotFound;
             var existing = await FindExistingAsync(device.Id, commandKeys, cancellationToken);
@@ -65,10 +67,12 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         byte functionCode,
         CommandSubmissionItem[] commands,
         string[]? commandKeys,
+        ApiAccessScope? accessScope,
         CancellationToken cancellationToken)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var device = await db.Devices.SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, cancellationToken);
+        var device = await ApplyScope(db.Devices, accessScope)
+            .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, cancellationToken);
         if (device is null)
             return CommandSubmissionResult.NotFound;
 
@@ -107,6 +111,17 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         .Where(x => x.DeviceId == deviceId && x.IdempotencyKey != null && commandKeys.Contains(x.IdempotencyKey))
         .OrderBy(x => x.IdempotencyKey)
         .ToListAsync(cancellationToken);
+
+    private static IQueryable<Device> ApplyScope(IQueryable<Device> devices, ApiAccessScope? scope)
+    {
+        if (scope is null || scope.IsSystemAdministrator)
+            return devices;
+        if (scope.TenantId is not long tenantId)
+            return devices.Where(_ => false);
+
+        return devices.Where(device => device.TenantId == tenantId &&
+            device.Tenant != null && device.Tenant.Status == TenantStatus.Active);
+    }
 
     private static CommandSubmissionResult ResolveExisting(
         long deviceId,

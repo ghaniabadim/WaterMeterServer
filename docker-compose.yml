@@ -29,6 +29,12 @@ services:
       Protocol__AesKey: ${PROTOCOL_AES_KEY:?Set PROTOCOL_AES_KEY in .env}
       Protocol__MaxFrameLengthBytes: ${PROTOCOL_MAX_FRAME_LENGTH_BYTES:-4096}
       Api__ApiKey: ${API_KEY:?Set API_KEY in .env}
+      Api__Role: ${API_ROLE:-TenantOperator}
+      Api__TenantCode: ${API_TENANT_CODE:-}
+      Auth__InitialUsername: ${AUTH_INITIAL_USERNAME:?Set AUTH_INITIAL_USERNAME in .env}
+      Auth__InitialPassword: ${AUTH_INITIAL_PASSWORD:?Set AUTH_INITIAL_PASSWORD in .env}
+      Auth__InitialRole: ${AUTH_INITIAL_ROLE:-TenantOperator}
+      Auth__InitialTenantCode: ${AUTH_INITIAL_TENANT_CODE:-}
       Api__AllowedOrigins__0: ${API_ALLOWED_ORIGINS:?Set API_ALLOWED_ORIGINS in .env}
       Api__Listen: http://0.0.0.0
       Api__Port: ${API_PORT:-5080}

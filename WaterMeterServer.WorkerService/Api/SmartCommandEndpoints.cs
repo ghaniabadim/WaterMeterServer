@@ -43,6 +43,7 @@ public static class SmartCommandEndpoints
             WaterMeterServer.Application.Services.CommandSubmissionService submissions,
             CancellationToken ct) =>
         {
+            var accessScope = ApiAccessContext.Get(http.HttpContext);
             var idempotencyKey = http.Headers["Idempotency-Key"].ToString();
             if (string.IsNullOrWhiteSpace(idempotencyKey))
                 return Results.BadRequest(new { message = "هدر Idempotency-Key الزامی است." });
@@ -114,7 +115,8 @@ public static class SmartCommandEndpoints
                     functionCode,
                     [new WaterMeterServer.Application.Services.CommandSubmissionItem(definition.Id, payload)],
                     ct,
-                    idempotencyKey);
+                    idempotencyKey,
+                    accessScope);
             }
             catch (ArgumentException ex)
             {
@@ -138,7 +140,9 @@ public static class SmartCommandEndpoints
             string serialNumber, HttpRequest http, WaterMeterDbContext db,
             IFirmwareStorageService storage, IConfiguration config, CancellationToken ct) =>
         {
-            var device = await db.Devices.SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
+            var accessScope = ApiAccessContext.Get(http.HttpContext);
+            var device = await ApiAccessContext.WithinScope(db.Devices, accessScope)
+                .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
             if (device is null)
                 return Results.NotFound(new { message = "کنتور پیدا نشد." });
 
@@ -184,9 +188,14 @@ public static class SmartCommandEndpoints
             });
         });
 
-        api.MapGet("/firmware/{id:long}", async (long id, WaterMeterDbContext db, CancellationToken ct) =>
+        api.MapGet("/firmware/{id:long}", async (
+            HttpContext http, long id, WaterMeterDbContext db, CancellationToken ct) =>
         {
-            var item = await db.FirmwareUpgradeRequests.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+            var accessScope = ApiAccessContext.Get(http);
+            var allowedDevices = ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), accessScope);
+            var item = await db.FirmwareUpgradeRequests.AsNoTracking()
+                .Where(x => x.Id == id && allowedDevices.Any(device => device.SerialNumber == x.MeterId))
+                .SingleOrDefaultAsync(ct);
             return item is null ? Results.NotFound() : Results.Ok(new
             {
                 item.Id, item.MeterId, item.TargetVersion, item.FileSize,

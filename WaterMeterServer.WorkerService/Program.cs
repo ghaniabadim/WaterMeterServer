@@ -67,14 +67,19 @@ namespace WorkerService
             var authPassword = builder.Configuration["Auth:InitialPassword"];
             if (string.IsNullOrWhiteSpace(authUsername) || string.IsNullOrWhiteSpace(authPassword))
                 throw new InvalidOperationException("Auth__InitialUsername and Auth__InitialPassword must be configured.");
+            var loginScope = ReadApiCredentialScope(
+                builder.Configuration, "Auth:InitialRole", "Auth:InitialTenantCode");
+            var apiKeyScope = string.IsNullOrWhiteSpace(apiKey)
+                ? null
+                : ReadApiCredentialScope(builder.Configuration, "Api:Role", "Api:TenantCode");
             var apiPort = builder.Configuration.GetValue<int?>("Api:Port") ?? 5080;
             if (apiPort is < 1 or > 65535)
                 throw new InvalidOperationException("Api:Port must be between 1 and 65535.");
             var apiListen = builder.Configuration["Api:Listen"] ?? "http://127.0.0.1";
             builder.WebHost.UseUrls($"{apiListen}:{apiPort}");
-            builder.Services.AddSingleton(new ApiAuthentication(authUsername, authPassword));
+            builder.Services.AddSingleton(new ApiAuthentication(authUsername, authPassword, loginScope));
             if (!string.IsNullOrWhiteSpace(apiKey))
-                builder.Services.AddSingleton(new ApiKeyOptions(apiKey));
+                builder.Services.AddSingleton(new ApiKeyOptions(apiKey, apiKeyScope!));
             var allowedOrigins = builder.Configuration
                 .GetSection("Api:AllowedOrigins")
                 .Get<string[]>() ?? Array.Empty<string>();
@@ -168,24 +173,44 @@ namespace WorkerService
                 }
 
                 var auth = context.RequestServices.GetRequiredService<ApiAuthentication>();
-                bool authorized = false;
+                ApiCredentialScope? credentialScope = null;
                 if (context.Request.Headers.TryGetValue("Authorization", out var authorization) &&
                     authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
                 {
-                    authorized = auth.ValidateToken(authorization.ToString()["Bearer ".Length..].Trim());
+                    auth.TryGetTokenScope(authorization.ToString()["Bearer ".Length..].Trim(), out credentialScope);
                 }
-                if (!authorized && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied) &&
+                if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied) &&
                     context.RequestServices.GetService<ApiKeyOptions>() is { } options)
                 {
-                    authorized = CryptographicOperations.FixedTimeEquals(
+                    if (CryptographicOperations.FixedTimeEquals(
                         System.Text.Encoding.UTF8.GetBytes(supplied.ToString()),
-                        System.Text.Encoding.UTF8.GetBytes(options.Value));
+                        System.Text.Encoding.UTF8.GetBytes(options.Value)))
+                        credentialScope = options.Scope;
                 }
-                if (!authorized)
+                if (credentialScope is null)
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return;
                 }
+
+                if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
+                    !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+
+                using var authorizationScope = context.RequestServices.CreateScope();
+                var db = authorizationScope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
+                var resolvedScope = await ApiAccessContext.ResolveAsync(
+                    db, credentialScope, context.RequestAborted);
+                if (resolvedScope is null)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+
+                ApiAccessContext.Set(context, resolvedScope);
                 await next();
             });
             host.MapPost("/api/auth/login", (LoginRequest request, ApiAuthentication auth) =>
@@ -250,6 +275,27 @@ namespace WorkerService
             }
         }
 
-        private sealed record ApiKeyOptions(string Value);
+        private static ApiCredentialScope ReadApiCredentialScope(
+            IConfiguration configuration,
+            string roleKey,
+            string tenantCodeKey)
+        {
+            var roleName = configuration[roleKey] ?? "TenantOperator";
+            if (!Enum.TryParse<WaterMeterServer.Domain.Models.ApiRole>(roleName, true, out var role) ||
+                !Enum.IsDefined(role))
+                throw new InvalidOperationException($"{roleKey} must be TenantReader, TenantOperator, or SystemAdministrator.");
+
+            try
+            {
+                return ApiCredentialScope.Create(role, configuration[tenantCodeKey]);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new InvalidOperationException(
+                    $"{tenantCodeKey} must identify one active tenant unless the configured role is SystemAdministrator.", ex);
+            }
+        }
+
+        private sealed record ApiKeyOptions(string Value, ApiCredentialScope Scope);
     }
 }

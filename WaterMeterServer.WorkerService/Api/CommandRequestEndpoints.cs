@@ -15,9 +15,10 @@ public static class CommandRequestEndpoints
     {
         var api = endpoints.MapGroup("/api");
 
-        api.MapGet("/meters", async (WaterMeterDbContext db, CancellationToken ct) =>
+        api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
         {
-            var meters = await db.Devices.AsNoTracking()
+            var accessScope = ApiAccessContext.Get(http);
+            var meters = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), accessScope)
                 .OrderBy(x => x.SerialNumber)
                 .Select(x => new MeterSummary(x.Id, x.SerialNumber, x.Status, x.LastSeenAt, x.HasPendingCommands))
                 .ToListAsync(ct);
@@ -25,9 +26,10 @@ public static class CommandRequestEndpoints
         });
 
         api.MapGet("/meters/{serialNumber}/requests", async (
-            string serialNumber, WaterMeterDbContext db, CancellationToken ct) =>
+            HttpContext http, string serialNumber, WaterMeterDbContext db, CancellationToken ct) =>
         {
-            var device = await db.Devices.AsNoTracking()
+            var accessScope = ApiAccessContext.Get(http);
+            var device = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), accessScope)
                 .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
             if (device is null)
                 return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
@@ -51,9 +53,10 @@ public static class CommandRequestEndpoints
         });
 
         api.MapGet("/requests/{id:long}", async (
-            long id, WaterMeterDbContext db, CancellationToken ct) =>
+            HttpContext http, long id, WaterMeterDbContext db, CancellationToken ct) =>
         {
-            var request = await db.DeviceCommandLogs.AsNoTracking()
+            var accessScope = ApiAccessContext.Get(http);
+            var request = await ApiAccessContext.WithinScope(db.DeviceCommandLogs.AsNoTracking(), accessScope)
                 .Where(x => x.Id == id)
                 .Select(x => new
                 {
@@ -96,6 +99,7 @@ public static class CommandRequestEndpoints
             WaterMeterDbContext db, WaterMeterServer.Application.Services.CommandSubmissionService submissions,
             CancellationToken ct) =>
         {
+            var accessScope = ApiAccessContext.Get(http.HttpContext);
             var idempotencyKey = http.Headers["Idempotency-Key"].ToString();
             if (string.IsNullOrWhiteSpace(idempotencyKey))
                 return Results.BadRequest(new { message = "هدر Idempotency-Key الزامی است." });
@@ -142,7 +146,7 @@ public static class CommandRequestEndpoints
             try
             {
                 result = await submissions.SubmitAsync(serialNumber, request.FunctionCode, commands, ct,
-                    idempotencyKey);
+                    idempotencyKey, accessScope);
             }
             catch (ArgumentException ex)
             {
