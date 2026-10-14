@@ -37,7 +37,8 @@ public sealed class CommandApiTcpEndToEndTests
         var aesKey = RequiredEnvironment("TEST_WORKER_AES_KEY");
         var username = RequiredEnvironment("TEST_WORKER_USERNAME");
         var password = RequiredEnvironment("TEST_WORKER_PASSWORD");
-        ValidateTestEnvironment(connectionString, httpBase, tcpHost, tcpPort, aesKey, username, password);
+        var apiKey = RequiredEnvironment("TEST_WORKER_API_KEY");
+        ValidateTestEnvironment(connectionString, httpBase, tcpHost, tcpPort, aesKey, username, password, apiKey);
 
         var crypto = new AesCryptoService(aesKey);
         var parser = new FrameParser(crypto);
@@ -117,6 +118,21 @@ public sealed class CommandApiTcpEndToEndTests
                 operation = "read", objectId = 0x70DA
             }))
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousCommand.StatusCode);
+
+            using (var reader = new HttpClient { BaseAddress = new Uri(httpBase) })
+            {
+                reader.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
+                using var readerMeters = await reader.GetAsync("/api/meters");
+                Assert.Equal(HttpStatusCode.OK, readerMeters.StatusCode);
+                using var readerCommand = await reader.PostAsJsonAsync($"/api/meters/{meterId}/commands", new
+                {
+                    operation = "read", objectId = 0x70DA
+                });
+                Assert.Equal(HttpStatusCode.Forbidden, readerCommand.StatusCode);
+                using var readerFirmware = await reader.PostAsync(
+                    $"/api/meters/{meterId}/firmware", new ByteArrayContent(Array.Empty<byte>()));
+                Assert.Equal(HttpStatusCode.Forbidden, readerFirmware.StatusCode);
+            }
 
             using var login = await http.PostAsJsonAsync("/api/auth/login", new { username, password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
@@ -451,7 +467,8 @@ public sealed class CommandApiTcpEndToEndTests
         int tcpPort,
         string aesKey,
         string username,
-        string password)
+        string password,
+        string apiKey)
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString);
         Assert.Contains(database.Host, new[] { "127.0.0.1", "postgres-test" });
@@ -469,6 +486,7 @@ public sealed class CommandApiTcpEndToEndTests
         Assert.Equal("676F6C64636172643030323530323533", aesKey);
         Assert.Equal("test-admin", username);
         Assert.Equal("test-only-password", password);
+        Assert.Equal("test-only-api-key", apiKey);
     }
 
     private static void ValidateTestDatabase(string connectionString, string aesKey)

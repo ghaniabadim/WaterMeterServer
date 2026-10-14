@@ -36,6 +36,7 @@ services:
       Auth__InitialPassword: test-only-password
       Auth__InitialTenantCode: e2e-tenant
       Api__ApiKey: test-only-api-key
+      Api__Role: TenantReader
       Api__TenantCode: e2e-tenant
       Api__AllowedOrigins__0: http://localhost
       Api__Listen: http://0.0.0.0
@@ -78,6 +79,7 @@ services:
       TEST_WORKER_AES_KEY: 676F6C64636172643030323530323533
       TEST_WORKER_USERNAME: test-admin
       TEST_WORKER_PASSWORD: test-only-password
+      TEST_WORKER_API_KEY: test-only-api-key
     restart: "no"
 
 volumes:
