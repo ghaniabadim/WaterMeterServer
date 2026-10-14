@@ -17,6 +17,9 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
     private static readonly Meter Metrics = new("WaterMeterServer.TelemetryReports", "1.0.0");
     private static readonly Counter<long> RetryCounter = Metrics.CreateCounter<long>("telemetry.reports.db.retry");
     private static readonly Histogram<double> PersistenceLatency = Metrics.CreateHistogram<double>("telemetry.reports.db.persist.ms", "ms");
+    private static int _pipelineDegraded;
+    private static readonly ObservableGauge<int> PipelineDegraded = Metrics.CreateObservableGauge(
+        "telemetry.reports.pipeline.degraded", () => Volatile.Read(ref _pipelineDegraded));
     private readonly IDurableTelemetryReportBuffer _buffer;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<DurableTelemetryReportProcessor> _logger;
@@ -43,6 +46,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
                 var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
                 await PersistBatchAsync(db, reports, stoppingToken);
                 await _buffer.AcknowledgeAsync(reports, stoppingToken);
+                Volatile.Write(ref _pipelineDegraded, 0);
                 attempt = 0;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -51,6 +55,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
             }
             catch (Exception ex)
             {
+                Volatile.Write(ref _pipelineDegraded, 1);
                 RetryCounter.Add(1);
                 attempt = Math.Min(attempt + 1, 15);
                 _logger.LogError(ex, "Telemetry report batch remains in the durable spool; persistence failed.");

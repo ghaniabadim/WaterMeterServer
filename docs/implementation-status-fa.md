@@ -119,6 +119,7 @@
 - migration اصلاحی روی volume تست نگه‌داری‌شده اعمال شد و suite روی آن **۱۰/۱۰ integration test** سبز شد؛ آزمون واقعی `FrameDispatcher` تأیید می‌کند پاسخ با Function Code نامرتبط یا دیررس، فرمان را تغییر نمی‌دهد. آزمون‌های protocol ثبت B05C پیش از پاسخ ادامه و جدایی MIDهای هم‌محتوا را می‌سنجند. آخرین نتیجهٔ protocol **۱۰۹/۱۰۹** و build WorkerService بدون warning/error است.
 - **مرحلهٔ ۵ هنوز کامل نیست.** قطعی طولانی DB، restart worker با backlog بزرگ، DB کند، backpressure چندکنتوری و اندازه‌گیری batch/concurrency/throughput هنوز fault-injection یا load-test نشده‌اند. صف خراب عمداً حذف خودکار نمی‌شود و خطای آن تا اقدام عملیاتی پردازش را متوقف می‌کند. file index در startup از filesystem ساخته می‌شود؛ تغییر بیرونی فایل‌ها هنگام اجرای process پشتیبانی نمی‌شود.
 - دستورالعمل تشخیصی غیرمخرب برای نگهداری نسخهٔ اصلی spool، بررسی روی کپی، بازیابی ورودی‌های سالم و پرهیز از حذف فایل خراب در `docs/telemetry-spool-operations-fa.md` ثبت شد. این راهنما ابزار quarantine/repair نیست و آزمون‌های بار و fault-injection مرحلهٔ ۵ را جایگزین نمی‌کند.
+- هر دو worker دوام‌دار gaugeهای `telemetry.pipeline.degraded` و `telemetry.reports.pipeline.degraded` را عرضه می‌کنند: هنگام خطای پردازش batch برابر ۱ می‌شوند و پس از پردازش و acknowledgement موفق به صفر برمی‌گردند. این gauge مکمل counter retry است و به‌تنهایی سلامت کل API/TCP را نمی‌سنجد.
 
 ## مرحلهٔ شش — مسیر فرمان API تا پاسخ کنتور (در حال تکمیل)
 

@@ -16,6 +16,9 @@ namespace WaterMeterServer.Application.BackgroundWorkers
         private static readonly Meter Metrics = new("WaterMeterServer.Telemetry", "1.0.0");
         private static readonly Counter<long> RetryCounter = Metrics.CreateCounter<long>("telemetry.db.retry");
         private static readonly Histogram<double> PersistenceLatency = Metrics.CreateHistogram<double>("telemetry.db.persist.ms", "ms");
+        private static int _pipelineDegraded;
+        private static readonly ObservableGauge<int> PipelineDegraded = Metrics.CreateObservableGauge(
+            "telemetry.pipeline.degraded", () => Volatile.Read(ref _pipelineDegraded));
         private readonly ITelemetryBuffer _telemetryBuffer;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly ILogger<TelemetryBatchProcessor> _logger;
@@ -55,6 +58,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                             var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
                             await PersistBatchAsync(db, records, stoppingToken);
                             await _telemetryBuffer.AcknowledgeAsync(records, stoppingToken);
+                            Volatile.Write(ref _pipelineDegraded, 0);
                             _logger.LogInformation("Persisted telemetry batch of {Count} records.", records.Length);
                             break;
                         }
@@ -64,6 +68,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                         }
                         catch (Exception ex)
                         {
+                            Volatile.Write(ref _pipelineDegraded, 1);
                             RetryCounter.Add(1);
                             attempt = Math.Min(attempt + 1, 15);
                             _logger.LogError(ex,
