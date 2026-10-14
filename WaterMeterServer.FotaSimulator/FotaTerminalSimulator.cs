@@ -228,6 +228,7 @@ namespace WaterMeterServer.FotaSimulator
                     responseMid,
                     ProtocolConstants.FunCodeResponseReadData,
                     requestSequence,
+                    false,
                     new ReportedObject(requestedObjectId, _options.CommandResponsePayload)),
                 cancellationToken);
 
@@ -360,12 +361,21 @@ namespace WaterMeterServer.FotaSimulator
             byte functionCode,
             ushort requestSequence,
             params ReportedObject[] objects)
+            => BuildReport(mid, functionCode, requestSequence, true, objects);
+
+        private byte[] BuildReport(
+            byte mid,
+            byte functionCode,
+            ushort requestSequence,
+            bool includeObjectLength,
+            params ReportedObject[] objects)
         {
             using var business = new MemoryStream();
             WriteUInt32(business, _sessionId);
             WriteUInt16(business, NextTerminalFrameNumber());
 
-            int objectsLength = objects.Sum(item => 3 + item.Content.Length);
+            int objectHeaderLength = includeObjectLength ? 3 : 2;
+            int objectsLength = objects.Sum(item => objectHeaderLength + item.Content.Length);
             WriteUInt16(business, checked((ushort)(1 + objectsLength)));
             business.WriteByte(functionCode);
             WriteUInt16(business, requestSequence);
@@ -380,7 +390,8 @@ namespace WaterMeterServer.FotaSimulator
                 }
 
                 WriteUInt16(business, item.Id);
-                business.WriteByte((byte)item.Content.Length);
+                if (includeObjectLength)
+                    business.WriteByte((byte)item.Content.Length);
                 business.Write(item.Content);
             }
 

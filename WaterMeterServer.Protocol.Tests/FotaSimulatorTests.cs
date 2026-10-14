@@ -185,12 +185,13 @@ public sealed class FotaSimulatorTests
 
         var response = await ReadFrameAsync(stream, parser, cancellationToken);
         Assert.Equal(sessionId, response.SessionId);
+        Assert.Equal((ushort)4, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(6, 2)));
         Assert.Equal(ProtocolConstants.FunCodeResponseReadData, response.DecryptedData[8]);
         Assert.Equal((ushort)42, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(9, 2)));
         Assert.Equal((byte)1, response.DecryptedData[11]);
         Assert.Equal((ushort)0x70DA, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(12, 2)));
-        Assert.Equal((byte)1, response.DecryptedData[14]);
-        Assert.Equal((byte)0x02, response.DecryptedData[15]);
+        Assert.Equal(15, response.DecryptedData.Length);
+        Assert.Equal((byte)0x02, response.DecryptedData[14]);
 
         await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, response.Mid, 2, 0), cancellationToken);
     }

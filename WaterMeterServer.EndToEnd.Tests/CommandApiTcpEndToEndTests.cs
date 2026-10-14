@@ -20,6 +20,7 @@ using WaterMeterServer.Infrastructure.Security;
 using WaterMeterServer.Infrastructure.Stores;
 using WaterMeterServer.Networking;
 using WaterMeterServer.Protocol;
+using WaterMeterServer.FotaSimulator;
 
 namespace WaterMeterServer.EndToEnd.Tests;
 
@@ -28,7 +29,7 @@ public sealed class CommandApiTcpEndToEndTests
     private const string HandshakeHex = "680500003A01017EDFFC051800D1BA253D8199ABB21EDC11CD2B2D8E03FBB8F45B7815CA66C7077E28404F0B9FA99503CEE6EE31696BDAE34416";
 
     [Fact]
-    public async Task Authenticated_api_command_is_tracked_after_meter_disconnects_after_write()
+    public async Task Authenticated_api_command_is_tracked_after_disconnect_then_completed_by_terminal_simulator()
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         var httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
@@ -233,6 +234,28 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(1, attempts.GetArrayLength());
             Assert.Equal("Sent", attempts[0].GetProperty("outcome").GetString());
             Assert.Equal(sessionId, attempts[0].GetProperty("sessionId").GetUInt32());
+
+            // Age the test-only attempt so the normal retry eligibility window can be
+            // exercised immediately; production retry timing remains 30 seconds.
+            await using (var retryDb = new WaterMeterDbContext(options))
+            {
+                var pending = await retryDb.DeviceCommandLogs.SingleAsync(item => item.Id == requestId);
+                pending.SentAt = Instant.MinValue;
+                await retryDb.SaveChangesAsync();
+            }
+
+            var simulatorOptions = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 10,
+                SimulationScenario.ReadCommand, 0x70DA, [0x01]);
+            await new FotaTerminalSimulator(simulatorOptions, _ => { }).RunAsync();
+
+            using var completedTracking = JsonDocument.Parse(
+                await WaitForCommandStatusAsync(http, requestId, "Succeeded"));
+            Assert.Equal("Succeeded", completedTracking.RootElement.GetProperty("status").GetString());
+            Assert.Equal(2, completedTracking.RootElement.GetProperty("attemptCount").GetInt32());
+            var completedAttempts = completedTracking.RootElement.GetProperty("attempts");
+            Assert.Equal(2, completedAttempts.GetArrayLength());
+            Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
 
             using var firmwareForm = new MultipartFormDataContent();
             firmwareForm.Add(new ByteArrayContent([0x01, 0x02, 0x03, 0x04]), "file", "../../unsafe.bin");
@@ -457,6 +480,29 @@ public sealed class CommandApiTcpEndToEndTests
 
         throw new Xunit.Sdk.XunitException(
             $"The TCP write did not reach the Sent state within 5 seconds. Last tracking response: {lastBody}");
+    }
+
+    private static async Task<string> WaitForCommandStatusAsync(
+        HttpClient http,
+        long requestId,
+        string expectedStatus)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        string? lastBody = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            using var response = await http.GetAsync($"/api/requests/{requestId}");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            lastBody = await response.Content.ReadAsStringAsync();
+            using var json = JsonDocument.Parse(lastBody);
+            if (json.RootElement.GetProperty("status").GetString() == expectedStatus)
+                return lastBody;
+
+            await Task.Delay(50);
+        }
+
+        throw new Xunit.Sdk.XunitException(
+            $"The command did not reach {expectedStatus} within 5 seconds. Last tracking response: {lastBody}");
     }
 
     private static async Task<DeviceCommandAttempt> WaitForAttemptOutcomeAsync(
