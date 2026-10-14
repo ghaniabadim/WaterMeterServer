@@ -1,7 +1,16 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
+using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Infrastructure.Buffering;
+using WaterMeterServer.Infrastructure.Logging;
+using WaterMeterServer.Infrastructure.Security;
+using WaterMeterServer.Infrastructure.Stores;
+using WaterMeterServer.Protocol;
 
 namespace WaterMeterServer.Protocol.Tests;
 
@@ -175,5 +184,70 @@ public sealed class DurableTelemetryBufferTests
             Assert.Single(Directory.GetFiles(path, "*.json"));
         }
         finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public async Task DispatcherPersistsFrozenReportBeforeReturningContinueResponse()
+    {
+        var reportsPath = Path.Combine(Path.GetTempPath(), "mdm-report-dispatch-test-" + Guid.NewGuid());
+        var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-telemetry-dispatch-test-" + Guid.NewGuid());
+        const string serial = "durable-report-dispatch-test";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+
+        try
+        {
+            using var reportBuffer = new DurableTelemetryReportBuffer(reportsPath, 1024 * 1024);
+            using var telemetryBuffer = new DurableTelemetryBuffer(telemetryPath, 1024 * 1024);
+            using var services = new ServiceCollection()
+                .AddSingleton<IDeviceRegistry>(new DispatchDeviceRegistry())
+                .BuildServiceProvider();
+            var dispatcher = new FrameDispatcher(
+                NullLogger<FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService("676F6C64636172643030323530323533")),
+                sessions,
+                telemetryBuffer,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue(),
+                reportBuffer);
+
+            var payload = new byte[25];
+            payload[8] = 0x41; // reporting function with continuation requested
+            payload[11] = 1;
+            payload[12] = 0xB0;
+            payload[13] = 0x5C;
+            payload[14] = DailyFrozenPayloadParser.PayloadLength;
+            payload[19] = 42;
+            var frame = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 1, 0x02, payload)
+            {
+                SessionId = sessionId,
+                FrameNo = 1
+            };
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                SessionId = sessionId,
+                Device = new Device { Id = 42, SerialNumber = serial }
+            };
+
+            var response = await dispatcher.DispatchAsync(frame, context);
+
+            Assert.NotNull(response);
+            var persisted = Assert.Single(await reportBuffer.PopReportsAsync(10, CancellationToken.None));
+            Assert.Equal(42, persisted.DeviceId);
+            Assert.Equal((ushort)0xB05C, persisted.ObjectId);
+            Assert.Equal(payload.AsSpan(15, 10).ToArray(), persisted.Payload);
+        }
+        finally
+        {
+            if (Directory.Exists(reportsPath)) Directory.Delete(reportsPath, recursive: true);
+            if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
+        }
+    }
+
+    private sealed class DispatchDeviceRegistry : IDeviceRegistry
+    {
+        public Task<Device?> GetDeviceAsync(string meterId) => Task.FromResult<Device?>(null);
+        public Task UpdateDeviceAtivityAsync(Device device) => Task.CompletedTask;
     }
 }

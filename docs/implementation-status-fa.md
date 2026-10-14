@@ -4,20 +4,21 @@
 
 ## وضعیت محیط و مخزن
 
-- مخزن روی شاخهٔ `main` است و سه commit محلی جلوتر از `origin/main` قرار دارد؛ تغییرات مرحلهٔ جاری پس از آخرین commit هنوز محلی و ثبت‌نشده‌اند.
-- پیش از این بررسی، تغییرات گستردهٔ tracked و چند فایل untracked در مخزن وجود داشت؛ این تغییرات در این نوبت بازنویسی یا پاک نشدند.
+- مخزن روی شاخهٔ محلی `roadmap/stage-5-6-completion` است. تغییرات `.deploy/*` در working tree باقی مانده‌اند و در commitهای این مرحله وارد نشده‌اند.
+- هیچ شاخه‌ای push نشده و هیچ تغییری روی VPS یا دیتابیس عملیاتی انجام نشده است.
 - .NET SDK نسخهٔ `10.0.112` و Docker Engine نسخهٔ `29.8.2` در ترمینال کاربر تأیید شدند. داخل اجرای محدود workspace نیز SDK قابل اجرا بود؛ برای ارتباط با daemon و socket آزمون، دسترسی محدود محیط لازم بود.
 - `docker compose --env-file /dev/null -f docker-compose.yml config` با مقادیر آزمایشی محلی معتبر بود. هیچ فایل env یا مقدار محرمانه‌ای خوانده یا چاپ نشد.
 - هیچ اتصال یا تغییری روی VPS یا دیتابیس عملیاتی انجام نشد.
 
 ## راستی‌آزمایی پس از نصب ابزارها
 
-- `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: در آخرین اجرا موفق و بدون هشدار؛ ارجاع تکراری `Microsoft.Extensions.Hosting` حذف شد.
-- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرا ۸۰ تست موفق و بدون شکست.
+- `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
+- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرا ۱۰۸ تست موفق و بدون شکست.
+- `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرا روی PostgreSQL 17 تست، ۹ تست موفق و بدون شکست.
 - `dotnet build WaterMeterServer.slnx`: ناموفق به علت `NETSDK1100`؛ پروژهٔ `WaterMeterServer.FotaClient` برای Windows هدف‌گذاری شده و build روی Linux به `EnableWindowsTargeting` نیاز دارد.
 - تلاش مجدد با `-p:EnableWindowsTargeting=true` وارد restore طولانی شد و به علت معطل‌ماندن restore لغو شد؛ build کامل solution تأیید نشده است.
 - برای حل مانع Linux، `WaterMeterServer.FotaClient.csproj` به‌صورت شرطی `EnableWindowsTargeting=true` می‌گیرد. این تغییر اجازهٔ cross-targeting روی Linux را می‌دهد اما برنامه همچنان Windows Forms و Windows-only است. تأیید build پروژه پس از دریافت Windows Desktop targeting pack لازم است؛ restore این بسته در محیط فعلی معطل شد و لغو شد.
-- PostgreSQL 17 تست با Compose ایزوله بالا آمد؛ مجموعهٔ integration پس از تغییر مسیر مشترک ثبت فرمان **۵/۵ موفق** بود و کانتینر پس از آزمون متوقف شد (volume تست حفظ شده است).
+- سرویس PostgreSQL 17 در Compose تست پس از اجرای آزمون‌ها متوقف شد؛ volume تست حفظ شده است.
 - `git diff --check`: موفق.
 
 ## مرحلهٔ استخراج قرارداد پروتکل
@@ -115,7 +116,7 @@
 - شناسهٔ SHA-256 پایدار برای گزارش 70F2 از شناسهٔ دستگاه، Object ID و payload خام ساخته می‌شود؛ در جدول خام، صف دیسکی و replay حفظ می‌شود. ستون‌های nullable و unique-filtered index برای گزارش‌های 70F2، B05C و alarm/event به migration نسخه‌دار اضافه شده‌اند تا داده‌های قدیمی بدون شناسه باقی بمانند.
 - گزارش‌های `B05CH`, `B070H` و `70EEH` اکنون در `DurableTelemetryReportBuffer` زیر مسیر `Telemetry:SpoolPath/reports` صف می‌شوند. payload و شناسهٔ پایدار پیش از پاسخ فریم روی دیسک ثبت و flush می‌شوند؛ worker تراکنشی پس از commit فایل را acknowledge می‌کند. replay، درج logهای فریز/آلارم/رخداد و snapshotهای آلارم را دوباره‌شماری نمی‌کند. سقف جداگانهٔ spool گزارش‌ها پیش‌فرض ۶۴ MiB است؛ مجموع سقف‌های دو صف فعلاً ۳۲۰ MiB است.
 - سناریوی integration `Durable_spool_replay_after_commit_before_ack_survives_restart_without_double_aggregation` ابتدا اتصال ناموفق به localhost:55439 را پس از lease شبیه‌سازی می‌کند، فایل صف را حفظ می‌کند، سپس پس از بازگشت PostgreSQL commit می‌کند و restart میان commit و acknowledgement را با replay ایمن می‌سنجد. `Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit` تکرار `B05CH`, `B070H`, `70EEH` را بررسی می‌کند. آزمون‌های صف گزارش بازیابی پس از reopen، حذف پس از acknowledgement و برخورد شناسه با payload متفاوت را می‌پوشانند.
-- migration اصلاحی روی volume تست نگه‌داری‌شده اعمال شد و suite روی آن **۹/۹ integration test** سبز شد؛ آزمون جدید نیز با اجرای واقعی `FrameDispatcher` تأیید می‌کند پاسخ با Function Code نامرتبط، وضعیت، payload پاسخ و زمان پاسخ فرمان Pending را تغییر نمی‌دهد. volume تست حفظ می‌شود. مجموعهٔ protocol در اجرای پیشین **۱۰۷/۱۰۷ test** سبز بود و build WorkerService بدون warning/error است.
+- migration اصلاحی روی volume تست نگه‌داری‌شده اعمال شد و suite روی آن **۹/۹ integration test** سبز شد؛ آزمون واقعی `FrameDispatcher` تأیید می‌کند پاسخ با Function Code نامرتبط، فرمان Pending را تغییر نمی‌دهد. آزمون protocol جدید نیز ثابت می‌کند B05C پیش از پاسخ ادامه روی spool بادوام ثبت می‌شود. مجموعهٔ protocol **۱۰۸/۱۰۸** سبز است و build WorkerService بدون warning/error است.
 - **مرحلهٔ ۵ هنوز کامل نیست.** قطعی طولانی DB، restart worker با backlog بزرگ، DB کند، backpressure چندکنتوری و اندازه‌گیری batch/concurrency/throughput هنوز fault-injection یا load-test نشده‌اند. صف خراب عمداً حذف خودکار نمی‌شود و خطای آن تا اقدام عملیاتی پردازش را متوقف می‌کند. gaugeهای filesystem با پیمایش فایل‌ها اندازه‌گیری می‌شوند و هزینهٔ scrape آن زیر بار نامعلوم است.
 
 ## مرحلهٔ شش — مسیر فرمان API تا پاسخ کنتور (در حال تکمیل)
