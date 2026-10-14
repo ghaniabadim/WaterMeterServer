@@ -1,9 +1,16 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using Npgsql;
+using System.Buffers.Binary;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Buffering;
+using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Infrastructure.Security;
+using WaterMeterServer.Infrastructure.Stores;
 using WaterMeterServer.Protocol;
 
 namespace WaterMeterServer.Infrastructure.Tests;
@@ -141,6 +148,93 @@ public sealed class PostgresMigrationIntegrationTests
             var device = await cleanup.Devices.SingleAsync(x => x.Id == deviceId);
             cleanup.Devices.Remove(device);
             await cleanup.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Mismatched_command_response_function_does_not_change_pending_command()
+    {
+        var serial = $"mismatched-response-{Guid.NewGuid():N}";
+        long deviceId;
+        long commandId;
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+        const ushort sequenceNumber = 23;
+
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            var command = new DeviceCommandLog
+            {
+                Device = device,
+                FunctionCode = 0x04,
+                CommandId = 0x70F2,
+                Status = DeviceCommandStatus.Pending,
+                AttemptCount = 1,
+                SequenceNumber = sequenceNumber,
+                SentAt = Instant.FromUtc(2026, 10, 14, 12, 0),
+                CreatedAt = Instant.FromUtc(2026, 10, 14, 11, 59)
+            };
+            seed.Devices.Add(device);
+            seed.DeviceCommandLogs.Add(command);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+            commandId = command.Id;
+            seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            {
+                DeviceCommandLogId = commandId,
+                AttemptNumber = 1,
+                SessionId = sessionId,
+                SequenceNumber = sequenceNumber,
+                PreparedAt = Instant.FromUtc(2026, 10, 14, 12, 0),
+                SentAt = Instant.FromUtc(2026, 10, 14, 12, 0),
+                Outcome = "Sent"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var services = new ServiceCollection()
+                .AddLogging()
+                .AddDbContext<WaterMeterDbContext>(options =>
+                    options.UseNpgsql(ConnectionString, npgsql => npgsql.UseNodaTime()))
+                .BuildServiceProvider();
+            var dispatcher = new WaterMeterServer.Application.Dispatchers.FrameDispatcher(
+                NullLogger<WaterMeterServer.Application.Dispatchers.FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService("676F6C64636172643030323530323533")),
+                sessions,
+                telemetryBuffer: null!,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue());
+
+            var data = new byte[12];
+            data[8] = 0x85; // write response for a pending read request (0x04)
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(9, 2), sequenceNumber);
+            var frame = new MeterFrame(0x03, 0, 0, 1, 0x02, data) { SessionId = sessionId };
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                SessionId = sessionId,
+                CurrentState = ConnectionContext.TransportState.SendingCommand,
+                Device = new Device { Id = deviceId, SerialNumber = serial }
+            };
+
+            Assert.Null(await dispatcher.DispatchAsync(frame, context));
+            Assert.Equal(ConnectionContext.TransportState.SendingCommand, context.CurrentState);
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var stored = await verify.DeviceCommandLogs.SingleAsync(x => x.Id == commandId);
+            Assert.Equal(DeviceCommandStatus.Pending, stored.Status);
+            Assert.Null(stored.ResponsePayload);
+            Assert.Null(stored.RespondedAt);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
         }
     }
 
