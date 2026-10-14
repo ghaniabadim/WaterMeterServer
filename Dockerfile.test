@@ -1,9 +1,19 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0
 WORKDIR /src
 
-COPY . .
+COPY WaterMeterServer.Domain/WaterMeterServer.Domain.csproj WaterMeterServer.Domain/
+COPY WaterMeterServer.Protocol/WaterMeterServer.Protocol.csproj WaterMeterServer.Protocol/
+COPY WaterMeterServer.Application/WaterMeterServer.Application.csproj WaterMeterServer.Application/
+COPY WaterMeterServer.Infrastructure/WaterMeterServer.Infrastructure.csproj WaterMeterServer.Infrastructure/
+COPY WaterMeterServer.Networking/WaterMeterServer.Networking.csproj WaterMeterServer.Networking/
+COPY WaterMeterServer.FotaSimulator/WaterMeterServer.FotaSimulator.csproj WaterMeterServer.FotaSimulator/
+COPY WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj WaterMeterServer.Protocol.Tests/
+COPY WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj WaterMeterServer.Infrastructure.Tests/
+COPY WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj WaterMeterServer.EndToEnd.Tests/
 RUN dotnet restore WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj \
     && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj \
     && dotnet restore WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj
+
+COPY . .
 
 ENTRYPOINT ["/bin/sh", "scripts/run-docker-test-suite.sh"]

@@ -1,8 +1,16 @@
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
-COPY . .
+COPY WaterMeterServer.Domain/WaterMeterServer.Domain.csproj WaterMeterServer.Domain/
+COPY WaterMeterServer.Protocol/WaterMeterServer.Protocol.csproj WaterMeterServer.Protocol/
+COPY WaterMeterServer.Application/WaterMeterServer.Application.csproj WaterMeterServer.Application/
+COPY WaterMeterServer.Infrastructure/WaterMeterServer.Infrastructure.csproj WaterMeterServer.Infrastructure/
+COPY WaterMeterServer.Networking/WaterMeterServer.Networking.csproj WaterMeterServer.Networking/
+COPY WaterMeterServer.WorkerService/WorkerService.csproj WaterMeterServer.WorkerService/
 RUN dotnet restore WaterMeterServer.WorkerService/WorkerService.csproj
+
+COPY . .
+
 RUN dotnet publish WaterMeterServer.WorkerService/WorkerService.csproj \
     --configuration Release \
     --no-restore \

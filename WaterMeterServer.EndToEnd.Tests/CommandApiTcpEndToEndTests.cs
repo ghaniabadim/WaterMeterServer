@@ -108,6 +108,16 @@ public sealed class CommandApiTcpEndToEndTests
         using var tcp = new TcpClient();
         try
         {
+            using (var anonymousMeters = await http.GetAsync("/api/meters"))
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymousMeters.StatusCode);
+            using (var anonymousTracking = await http.GetAsync("/api/requests/1"))
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymousTracking.StatusCode);
+            using (var anonymousCommand = await http.PostAsJsonAsync($"/api/meters/{meterId}/commands", new
+            {
+                operation = "read", objectId = 0x70DA
+            }))
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymousCommand.StatusCode);
+
             using var login = await http.PostAsJsonAsync("/api/auth/login", new { username, password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
             using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
