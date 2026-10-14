@@ -569,7 +569,6 @@ public sealed class PostgresMigrationIntegrationTests
     public async Task Durable_spool_recovers_large_backlog_after_database_outage_and_restart()
     {
         const int backlogSize = 150;
-        const int batchSize = 25;
         var serial = $"spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-backlog-{Guid.NewGuid():N}");
         long deviceId;
@@ -585,11 +584,7 @@ public sealed class PostgresMigrationIntegrationTests
         try
         {
             var start = Instant.FromUtc(2026, 10, 13, 12, 0);
-            using var worker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
-                null!, null!, NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
-                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService());
-
-            // Queue a backlog, lease one batch during an outage, and stop before acknowledging it.
+            // Queue a backlog that remains untouched while the worker experiences repeated DB failures.
             using (var firstProcess = new DurableTelemetryBuffer(spoolPath))
             {
                 for (var index = 0; index < backlogSize; index++)
@@ -605,37 +600,65 @@ public sealed class PostgresMigrationIntegrationTests
                         ReverseCumulative = 10
                     });
                 }
-
-                var leased = await firstProcess.PopRecordsAsync(batchSize, CancellationToken.None);
-                Assert.Equal(batchSize, leased.Length);
-                var unavailableOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
-                    .UseNpgsql("Host=127.0.0.1;Port=55439;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password",
-                        options => options.UseNodaTime())
-                    .Options;
-                await using var unavailableDb = new WaterMeterDbContext(unavailableOptions);
-                await Assert.ThrowsAsync<NpgsqlException>(() =>
-                    worker.PersistBatchAsync(unavailableDb, leased, CancellationToken.None));
             }
 
-            // Reopening the durable queue recovers every item; successful database batches drain it.
-            using (var recoveredProcess = new DurableTelemetryBuffer(spoolPath))
+            var unavailableOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                .UseNpgsql("Host=127.0.0.1;Port=55439;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password",
+                    options => options.UseNodaTime())
+                .Options;
+            using var unavailableServices = CreateDbServiceProvider(unavailableOptions);
+            var retriesReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retryCount = 0;
+            using var listener = new System.Diagnostics.Metrics.MeterListener();
+            listener.InstrumentPublished = (instrument, meterListener) =>
             {
-                for (var offset = 0; offset < backlogSize; offset += batchSize)
-                {
-                    var batch = await recoveredProcess.PopRecordsAsync(batchSize, CancellationToken.None);
-                    Assert.Equal(batchSize, batch.Length);
-                    await using var db = new WaterMeterDbContext(CreateOptions());
-                    await worker.PersistBatchAsync(db, batch, CancellationToken.None);
-                    await recoveredProcess.AcknowledgeAsync(batch, CancellationToken.None);
-                }
+                if (instrument.Meter.Name == "WaterMeterServer.Telemetry" && instrument.Name == "telemetry.db.retry")
+                    meterListener.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
+            {
+                if (instrument.Name == "telemetry.db.retry" && Interlocked.Add(ref retryCount, (int)measurement) >= 3)
+                    retriesReached.TrySetResult();
+            });
+            listener.Start();
+            using (var outageBuffer = new DurableTelemetryBuffer(spoolPath))
+            using (var outageWorker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                outageBuffer, unavailableServices.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService()))
+            {
+                await outageWorker.StartAsync(CancellationToken.None);
+                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                await outageWorker.StopAsync(CancellationToken.None);
             }
 
-            await using var verify = new WaterMeterDbContext(CreateOptions());
-            Assert.Equal(backlogSize, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
-            Assert.Equal(backlogSize, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
-            Assert.Equal(backlogSize, (await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
-            Assert.Equal(backlogSize, (await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
-            Assert.Empty(Directory.EnumerateFiles(spoolPath, "*.json"));
+            await using (var verifyOutage = new WaterMeterDbContext(CreateOptions()))
+                Assert.Equal(0, await verifyOutage.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(backlogSize, Directory.GetFiles(spoolPath, "*.json").Length);
+
+            // A replacement worker with a healthy database recovers and acknowledges the full backlog.
+            using var recoveredServices = CreateDbServiceProvider(CreateOptions());
+            using (var recoveredBuffer = new DurableTelemetryBuffer(spoolPath))
+            using (var recoveredWorker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                recoveredBuffer, recoveredServices.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService()))
+            {
+                await recoveredWorker.StartAsync(CancellationToken.None);
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+                while (Directory.GetFiles(spoolPath, "*.json").Length != 0 && DateTime.UtcNow < deadline)
+                    await Task.Delay(100);
+                Assert.Empty(Directory.GetFiles(spoolPath, "*.json"));
+                await recoveredWorker.StopAsync(CancellationToken.None);
+            }
+
+            await using (var verify = new WaterMeterDbContext(CreateOptions()))
+            {
+                Assert.Equal(backlogSize, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
+                Assert.Equal(backlogSize, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+                Assert.Equal(backlogSize, (await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+                Assert.Equal(backlogSize, (await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            }
         }
         finally
         {
@@ -717,6 +740,13 @@ public sealed class PostgresMigrationIntegrationTests
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         return Convert.ToInt64(await command.ExecuteScalarAsync());
+    }
+
+    private static ServiceProvider CreateDbServiceProvider(DbContextOptions<WaterMeterDbContext> options)
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => new WaterMeterDbContext(options));
+        return services.BuildServiceProvider();
     }
 
     private static async Task<string> ScalarString(System.Data.Common.DbConnection connection, string sql)
