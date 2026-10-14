@@ -19,7 +19,7 @@ public sealed class CommandApiTcpEndToEndTests
     private const string HandshakeHex = "680500003A01017EDFFC051800D1BA253D8199ABB21EDC11CD2B2D8E03FBB8F45B7815CA66C7077E28404F0B9FA99503CEE6EE31696BDAE34416";
 
     [Fact]
-    public async Task Authenticated_api_command_is_sent_over_tcp_and_visible_in_tracking_api()
+    public async Task Authenticated_api_command_is_tracked_after_meter_disconnects_after_write()
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         var httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
@@ -90,6 +90,7 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(ProtocolConstants.ControlDistribution, commandFrame.ControlCode);
             Assert.Equal(ProtocolConstants.FunCodeReadData, commandFrame.DecryptedData[8]);
             Assert.Equal(0x70DA, BinaryPrimitives.ReadUInt16BigEndian(commandFrame.DecryptedData.AsSpan(12, 2)));
+            tcp.Dispose(); // The meter has received the complete command but disconnects before responding.
 
             using var trackingJson = JsonDocument.Parse(await WaitForSentAttemptAsync(http, requestId));
             Assert.Equal("Pending", trackingJson.RootElement.GetProperty("status").GetString());

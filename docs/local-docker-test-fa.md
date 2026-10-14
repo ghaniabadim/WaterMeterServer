@@ -26,4 +26,4 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 
 تمام گذرواژه‌ها، کلید AES و API key داخل Compose مقادیر ثابت آزمایشی هستند و نباید در محیط عملیاتی استفاده شوند. پورت‌ها فقط به loopback میزبان bind شده‌اند. Health check سرویس از مسیر HTTP داخلی `/healthz` استفاده می‌کند.
 
-آزمون E2E پیش از اتصال، connection string، آدرس/پورت API و TCP، کلید AES و credentialها را با allowlist آزمایشی تطبیق می‌دهد. این آزمون ثبت فرمان با `202`, دریافت فرمان از اتصال TCP کنتور و نتیجهٔ tracking را بررسی می‌کند.
+آزمون E2E پیش از اتصال، connection string، آدرس/پورت API و TCP، کلید AES و credentialها را با allowlist آزمایشی تطبیق می‌دهد. این آزمون ثبت فرمان با `202`, دریافت فرمان از اتصال TCP کنتور، قطع اتصال پس از دریافت کامل فریم و نتیجهٔ tracking را بررسی می‌کند.
