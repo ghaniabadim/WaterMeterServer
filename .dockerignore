@@ -3,11 +3,13 @@
 .vs
 .deploy
 .tmp
+.env
+.env.*
 **/bin
 **/obj
 **/TestResults
 *.user
 *.suo
 *.docx
-.env
 README*
+**/node_modules

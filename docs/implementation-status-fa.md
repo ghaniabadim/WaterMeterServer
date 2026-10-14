@@ -13,8 +13,8 @@
 ## راستی‌آزمایی پس از نصب ابزارها
 
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
-- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرا ۱۰۹ تست موفق و بدون شکست.
-- `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرا روی PostgreSQL 17 تست، ۱۰ تست موفق و بدون شکست.
+- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی ۱۲۰ تست موفق و بدون شکست.
+- `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی روی PostgreSQL 17، ۱۳ تست موفق و بدون شکست.
 - `dotnet build WaterMeterServer.slnx`: ناموفق به علت `NETSDK1100`؛ پروژهٔ `WaterMeterServer.FotaClient` برای Windows هدف‌گذاری شده و build روی Linux به `EnableWindowsTargeting` نیاز دارد.
 - تلاش مجدد با `-p:EnableWindowsTargeting=true` وارد restore طولانی شد و به علت معطل‌ماندن restore لغو شد؛ build کامل solution تأیید نشده است.
 - برای حل مانع Linux، `WaterMeterServer.FotaClient.csproj` به‌صورت شرطی `EnableWindowsTargeting=true` می‌گیرد. این تغییر اجازهٔ cross-targeting روی Linux را می‌دهد اما برنامه همچنان Windows Forms و Windows-only است. تأیید build پروژه پس از دریافت Windows Desktop targeting pack لازم است؛ restore این بسته در محیط فعلی معطل شد و لغو شد.
@@ -83,7 +83,7 @@
 - migration اولیهٔ EF با نام `20261013171107_InitialSchema` و `WaterMeterDbContextModelSnapshot` تولید شد. مدل snapshot با `migrations has-pending-model-changes` بررسی شد و تغییر مدلِ ثبت‌نشده ندارد.
 - migration افزایشی `20261013182628_AddCommandAttemptAndRevision` ستون‌های `AttemptCount` و `Revision` را با default صفر و index جست‌وجوی فرمان‌های منتظر افزود.
 - پس از مشاهدهٔ drift در volume محلی تست، migration افزایشی و شرطی `20261014170000_RepairDeviceCommandAttemptSessionId` اضافه شد: اگر migration قبلی در یک اجرای قدیمی بدون ستون `SessionId` ثبت شده باشد، ستون را با مقدار اولیهٔ صفر اضافه می‌کند؛ روی schema تازه no-op است و Down دادهٔ نشست را حذف نمی‌کند. مسیر ترمیم روی volume تست و مسیر no-op روی PostgreSQL موقت خالی آزموده شد؛ هیچ دیتابیس عملیاتی بررسی یا تغییر داده نشد.
-- Compose تست مستقل `docker-compose.test.yml` اضافه شد: PostgreSQL 17، پورت loopback برابر 55432، نام پروژه و volume مستقل `aria-sanjesh-mdm-test-*` و credential مخصوص تست. Compose با `config -q` معتبر است؛ کانتینر برای آزمون‌ها بالا و پس از آن متوقف می‌شود؛ volume تست حفظ می‌شود. Runner با دستور محلی `dotnet test` اجرا می‌شود و هنوز در Compose تعریف نشده است.
+- Compose تست مستقل `docker-compose.test.yml` شامل PostgreSQL 17، WorkerService و runner آزمون‌هاست. پورت‌های loopback میزبان 55432 (PostgreSQL)، 25080 (HTTP) و 25502 (TCP) هستند؛ پروژه/volumeها و credentialها مختص تست‌اند. در اجرای کامل Compose، health check سرویس موفق شد و ۱۲۰ آزمون Protocol و ۱۳ آزمون Infrastructure/PostgreSQL سبز شدند. سرویس‌ها پس از آزمون متوقف و volumeهای داده حفظ شدند. راهنمای اجرا در `docs/local-docker-test-fa.md` است.
 - پروژهٔ `WaterMeterServer.Infrastructure.Tests` به solution اضافه شد و دو آزمون PostgreSQL دارد: migration/schema (۱۸ جدول برنامه، ۱۵ FK و انواع ستون کلیدی) و round-trip مقدار دقیق در transaction rollback‌شونده. با اجرای PostgreSQL 17 محلی، نتیجه **۲/۲ موفق** بود.
 - دستورات بازتولید آزمون integration:
   ```sh
@@ -96,7 +96,7 @@
 - `EnsureCreatedAsync()` از startup حذف شد. اجرای migration در startup فقط با `Database:ApplyMigrationsOnStartup=true` فعال می‌شود و در appsettings/Compose به‌طور پیش‌فرض خاموش است؛ فعال‌سازی برای DB قدیمی تا زمان ساخت baseline و تطبیق drift مجاز نیست.
 - پیش از فعال‌سازی migration در startup، `DatabaseMigrationSafety` وجود جدول‌های برنامه بدون marker migration اولیهٔ فعلی را تشخیص می‌دهد و fail-fast می‌کند. آزمون روی schema خالی اجازهٔ ادامه و روی schema legacy بدون marker رد صریح را تأیید می‌کند؛ این guard مسیر ارتقای schema legacy نیست.
 - integration test هر بار دو schema جدا می‌سازد: migration کامل EF از schema خالی با بررسی marker/تعداد جدول‌ها و schema قدیمی synthetic که guard باید پیش از migration رد کند. هر دو schema پس از آزمون حذف می‌شوند؛ volume عمومی تست تغییر نمی‌کند.
-- معیار ارتقای schema موجود هنوز کامل نیست: ساختار live قبلی به‌صورت محلی/آفلاین قابل تأیید کامل نبود و migration initial را نباید کورکورانه روی DB دارای جدول اجرا کرد. Compose تست نیز فعلاً PostgreSQL دارد و runner/seed خودکار ندارد.
+- معیار ارتقای schema موجود هنوز کامل نیست: ساختار live قبلی به‌صورت محلی/آفلاین قابل تأیید کامل نبود و migration initial را نباید کورکورانه روی DB دارای جدول اجرا کرد. آزمون محلی Docker اکنون runner دارد؛ تطبیق schema عملیاتی همچنان نیازمند snapshot/بازبینی مستقل و خارج از این اجرای محلی است.
 
 ## بازبینی انتقال وضعیت پاسخ فرمان
 

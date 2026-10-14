@@ -21,8 +21,11 @@ namespace WorkerService
 {
     public class Program
     {
-        public static async Task Main(string[] args)
+        public static async Task<int> Main(string[] args)
         {
+            if (args is ["--healthcheck"])
+                return await CheckHealthAsync();
+
             var builder = WebApplication.CreateBuilder(args);
             var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
             if (string.IsNullOrWhiteSpace(connectionString))
@@ -191,6 +194,7 @@ namespace WorkerService
                     return Results.Unauthorized();
                 return Results.Ok(auth.IssueToken());
             });
+            host.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
             host.MapCommandRequestEndpoints();
             host.MapSmartCommandEndpoints();
 
@@ -222,6 +226,28 @@ namespace WorkerService
 
 
             await host.RunAsync();
+            return 0;
+        }
+
+        private static async Task<int> CheckHealthAsync()
+        {
+            var port = int.TryParse(Environment.GetEnvironmentVariable("Api__Port"), out var configuredPort)
+                ? configuredPort
+                : 5080;
+            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            try
+            {
+                using var response = await client.GetAsync($"http://127.0.0.1:{port}/healthz");
+                return response.IsSuccessStatusCode ? 0 : 1;
+            }
+            catch (HttpRequestException)
+            {
+                return 1;
+            }
+            catch (TaskCanceledException)
+            {
+                return 1;
+            }
         }
 
         private sealed record ApiKeyOptions(string Value);

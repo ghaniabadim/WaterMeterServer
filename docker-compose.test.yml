@@ -18,6 +18,62 @@ services:
       retries: 20
     restart: "no"
 
+  worker-test:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: water-meter-server:test
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: Host=postgres-test;Port=5432;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password
+      Database__ApplyMigrationsOnStartup: "true"
+      Protocol__AesKey: 676F6C64636172643030323530323533
+      Protocol__MaxFrameLengthBytes: 4096
+      Auth__InitialUsername: test-admin
+      Auth__InitialPassword: test-only-password
+      Api__ApiKey: test-only-api-key
+      Api__AllowedOrigins__0: http://localhost
+      Api__Listen: http://0.0.0.0
+      Api__Port: 5080
+      TcpServer__Port: 502
+      TcpServer__MaxConnections: 100
+      TcpServer__IdleTimeoutSeconds: 30
+      TcpServer__ReadBufferBytes: 4096
+      TcpServer__MaxBufferedBytes: 65536
+      Telemetry__SpoolPath: /var/lib/water-meter/telemetry-spool
+      Telemetry__MaxSpoolBytes: 16777216
+      Telemetry__MaxReportSpoolBytes: 4194304
+      Firmware__RootPath: /var/lib/water-meter/firmware
+    ports:
+      - "127.0.0.1:25502:502"
+      - "127.0.0.1:25080:5080"
+    volumes:
+      - mdm-test-worker-spool:/var/lib/water-meter/telemetry-spool
+    healthcheck:
+      test: ["CMD", "dotnet", "WorkerService.dll", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 60s
+    restart: "no"
+
+  test-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    image: water-meter-server:test-runner
+    depends_on:
+      worker-test:
+        condition: service_healthy
+    environment:
+      TEST_DATABASE_CONNECTION_STRING: Host=postgres-test;Port=5432;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password
+    restart: "no"
+
 volumes:
   mdm-test-postgres-data:
     name: aria-sanjesh-mdm-test-postgres-data
+  mdm-test-worker-spool:
+    name: aria-sanjesh-mdm-test-worker-spool

@@ -24,16 +24,18 @@ public sealed class PostgresIntegrationCollection
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class PostgresMigrationIntegrationTests
 {
-    private const string ConnectionString =
+    private static string ConnectionString =>
+        Environment.GetEnvironmentVariable("TEST_DATABASE_CONNECTION_STRING") ??
         "Host=127.0.0.1;Port=55432;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password";
 
     private static DbContextOptions<WaterMeterDbContext> CreateOptions()
     {
         var parsed = new NpgsqlConnectionStringBuilder(ConnectionString);
-        Assert.Equal("127.0.0.1", parsed.Host);
-        Assert.Equal(55432, parsed.Port);
+        Assert.Contains(parsed.Host, new[] { "127.0.0.1", "postgres-test" });
+        Assert.Equal(parsed.Host == "127.0.0.1" ? 55432 : 5432, parsed.Port);
         Assert.Equal("mdm_test", parsed.Database);
         Assert.Equal("mdm_test", parsed.Username);
+        Assert.Equal("mdm_test_only_password", parsed.Password);
 
         return new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(ConnectionString, options => options.UseNodaTime())

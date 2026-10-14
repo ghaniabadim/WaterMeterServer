@@ -1,0 +1,8 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0
+WORKDIR /src
+
+COPY . .
+RUN dotnet restore WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj \
+    && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj
+
+ENTRYPOINT ["/bin/sh", "scripts/run-docker-test-suite.sh"]
