@@ -41,6 +41,36 @@ public sealed class FotaSimulatorTests
     }
 
     [Theory]
+    [InlineData(SimulationScenario.Success, 0x01, 0x05)]
+    [InlineData(SimulationScenario.CrcRetry, 0x01, 0x05)]
+    [InlineData(SimulationScenario.Resume, 0x02, 0x05)]
+    [InlineData(SimulationScenario.InstallFailure, 0x01, 0x06)]
+    public async Task TransferScenariosCompleteAndReportExpectedStatuses(
+        SimulationScenario scenario,
+        byte expectedAcceptance,
+        byte expectedInstallation)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var server = ServeTransferAsync(listener, scenario, expectedAcceptance, expectedInstallation, timeout.Token);
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 4, 15, scenario);
+
+        try
+        {
+            await new FotaTerminalSimulator(options, _ => { }).RunAsync(timeout.Token);
+            var duplicateChunkRequested = await server.WaitAsync(timeout.Token);
+            Assert.Equal(scenario == SimulationScenario.CrcRetry, duplicateChunkRequested);
+        }
+        finally
+        {
+            timeout.Cancel();
+        }
+    }
+
+    [Theory]
     [InlineData("success")]
     [InlineData("crc-retry")]
     [InlineData("resume")]
@@ -91,6 +121,103 @@ public sealed class FotaSimulatorTests
 
         var endFrame = builder.BuildEndFrameResponse(sessionId, failureReport.Mid, 2, 0);
         await stream.WriteAsync(endFrame, cancellationToken);
+    }
+
+    private static async Task<bool> ServeTransferAsync(
+        TcpListener listener,
+        SimulationScenario scenario,
+        byte expectedAcceptance,
+        byte expectedInstallation,
+        CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        const int firmwareSize = 8;
+        var serverFrameNumber = (ushort)0;
+        var sessionId = 0x1234ABCDu;
+        var seenOffsets = new HashSet<uint>();
+        var duplicateChunkRequested = false;
+
+        using (var firstClient = await listener.AcceptTcpClientAsync(cancellationToken))
+        {
+            var stream = firstClient.GetStream();
+            await AcceptHandshakeAsync(stream, parser, builder, sessionId, cancellationToken);
+
+            var initialReport = await ReadFrameAsync(stream, parser, cancellationToken);
+            Assert.Equal(sessionId, initialReport.SessionId);
+            Assert.Equal(ProtocolConstants.ControlReporting, initialReport.ControlCode);
+            await stream.WriteAsync(builder.BuildWriteFirmwareRequest(
+                sessionId, initialReport.Mid, ++serverFrameNumber, 0, "02605302", "02605303"), cancellationToken);
+
+            var acceptanceReport = await ReadFrameAsync(stream, parser, cancellationToken);
+            Assert.True(FotaPayloadParser.TryFindReportedObject(
+                acceptanceReport.DecryptedData, FirmwareObjectIds.UpgradeStatus, out var acceptance));
+            Assert.Equal(expectedAcceptance, acceptance[0]);
+            var firmwareInfoMid = acceptanceReport.Mid;
+            await stream.WriteAsync(builder.BuildFirmwareInfo(
+                sessionId, firmwareInfoMid, ++serverFrameNumber, 0, "02605303", firmwareSize, 0x12345678), cancellationToken);
+
+            uint offset = 0;
+            while (offset < firmwareSize)
+            {
+                var segmentRequest = await ReadFrameAsync(stream, parser, cancellationToken);
+                Assert.True(FotaPayloadParser.TryFindReportedObject(
+                    segmentRequest.DecryptedData, FirmwareObjectIds.Segmentation, out var segmentation));
+                Assert.True(FotaPayloadParser.TryFindReportedObject(
+                    segmentRequest.DecryptedData, FirmwareObjectIds.FirmwareInfo, out _));
+                var requestedOffset = BinaryPrimitives.ReadUInt32BigEndian(segmentation.AsSpan(0, 4));
+                var requestedLength = BinaryPrimitives.ReadUInt32BigEndian(segmentation.AsSpan(4, 4));
+                Assert.Equal(offset, requestedOffset);
+                Assert.InRange(requestedLength, 1u, 4u);
+                duplicateChunkRequested |= !seenOffsets.Add(requestedOffset);
+                var chunk = Enumerable.Range(0, checked((int)requestedLength))
+                    .Select(index => (byte)(requestedOffset + index)).ToArray();
+                var requestSequence = BinaryPrimitives.ReadUInt16BigEndian(segmentRequest.DecryptedData.AsSpan(9, 2));
+                await stream.WriteAsync(builder.BuildFirmwareChunkResponse(
+                    sessionId, segmentRequest.Mid, ++serverFrameNumber, requestSequence,
+                    checked((int)requestedOffset), chunk), cancellationToken);
+
+                if (scenario != SimulationScenario.CrcRetry || duplicateChunkRequested)
+                    offset += requestedLength;
+            }
+
+            var downloadedReport = await ReadFrameAsync(stream, parser, cancellationToken);
+            Assert.True(FotaPayloadParser.TryFindReportedObject(
+                downloadedReport.DecryptedData, FirmwareObjectIds.UpgradeStatus, out var downloadedStatus));
+            Assert.Equal((byte)0x03, downloadedStatus[0]);
+            await stream.WriteAsync(builder.BuildEndFrameResponse(
+                sessionId, downloadedReport.Mid, ++serverFrameNumber, 0), cancellationToken);
+        }
+
+        var installationSessionId = sessionId + 1;
+        using (var installationClient = await listener.AcceptTcpClientAsync(cancellationToken))
+        {
+            var stream = installationClient.GetStream();
+            await AcceptHandshakeAsync(stream, parser, builder, installationSessionId, cancellationToken);
+            var installationReport = await ReadFrameAsync(stream, parser, cancellationToken);
+            Assert.True(FotaPayloadParser.TryFindReportedObject(
+                installationReport.DecryptedData, FirmwareObjectIds.UpgradeStatus, out var installationStatus));
+            Assert.Equal(expectedInstallation, installationStatus[0]);
+            await stream.WriteAsync(builder.BuildEndFrameResponse(
+                installationSessionId, installationReport.Mid, 1, 0), cancellationToken);
+        }
+
+        return duplicateChunkRequested;
+    }
+
+    private static async Task AcceptHandshakeAsync(
+        NetworkStream stream,
+        FrameParser parser,
+        ProtocolBuilder builder,
+        uint sessionId,
+        CancellationToken cancellationToken)
+    {
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(ProtocolConstants.TypeHandshake, handshake.Type);
+        var response = ((IProtocolBuilder)builder).BuildHandshakeResponse(
+            handshake.Mid, sessionId, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess);
+        await stream.WriteAsync(response, cancellationToken);
     }
 
     private static async Task<MeterFrame> ReadFrameAsync(
