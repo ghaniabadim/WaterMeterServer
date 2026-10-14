@@ -13,7 +13,8 @@ public static class CommandRequestEndpoints
 {
     public static IEndpointRouteBuilder MapCommandRequestEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var api = endpoints.MapGroup("/api");
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        {
 
         api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
         {
@@ -165,6 +166,8 @@ public static class CommandRequestEndpoints
                     requestId = result.RequestIds.Count == 1 ? result.RequestIds[0] : (long?)null,
                     requestIds = result.RequestIds, replayed = result.Replayed });
         });
+
+        }
 
         return endpoints;
     }

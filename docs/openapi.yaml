@@ -4,7 +4,8 @@ info:
   version: 1.0.0
   description: |
     قرارداد API سرور مدیریت کنتور آب.
-    ابتدا از `/api/auth/login` توکن بگیرید؛ مسیرهای محافظت‌شده با `Authorization: Bearer <token>` قابل استفاده هستند. برای سازگاری، `X-Api-Key` نیز پذیرفته می‌شود.
+    ابتدا از `/api/v1/auth/login` توکن بگیرید؛ مسیرهای محافظت‌شده با `Authorization: Bearer <token>` قابل استفاده هستند. برای سازگاری، `X-Api-Key` و مسیرهای `/api` نیز پذیرفته می‌شوند.
+    این عملیات با پیشوند `/api/v1` نیز در دسترس است؛ مسیرهای درج‌شده در این فایل alias سازگاری `/api` هستند.
 servers:
   - url: http://localhost:5080
     description: محیط محلی

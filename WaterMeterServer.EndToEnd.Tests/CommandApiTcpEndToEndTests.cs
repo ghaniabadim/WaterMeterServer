@@ -113,6 +113,8 @@ public sealed class CommandApiTcpEndToEndTests
         {
             using (var anonymousMeters = await http.GetAsync("/api/meters"))
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousMeters.StatusCode);
+            using (var anonymousVersionedMeters = await http.GetAsync("/api/v1/meters"))
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymousVersionedMeters.StatusCode);
             using (var anonymousTracking = await http.GetAsync("/api/requests/1"))
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousTracking.StatusCode);
             using (var anonymousCommand = await http.PostAsJsonAsync($"/api/meters/{meterId}/commands", new
@@ -124,7 +126,7 @@ public sealed class CommandApiTcpEndToEndTests
             using (var reader = new HttpClient { BaseAddress = new Uri(httpBase) })
             {
                 reader.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
-                using var readerMeters = await reader.GetAsync("/api/meters");
+                using var readerMeters = await reader.GetAsync("/api/v1/meters");
                 Assert.Equal(HttpStatusCode.OK, readerMeters.StatusCode);
                 using var readerCommand = await reader.PostAsJsonAsync($"/api/meters/{meterId}/commands", new
                 {
@@ -136,13 +138,16 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.Forbidden, readerFirmware.StatusCode);
             }
 
-            using var login = await http.PostAsJsonAsync("/api/auth/login", new { username, password });
+            using var login = await http.PostAsJsonAsync("/api/v1/auth/login", new { username, password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
             using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
             var token = loginJson.RootElement.GetProperty("accessToken").GetString();
             Assert.False(string.IsNullOrWhiteSpace(token));
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"e2e-{Guid.NewGuid():N}");
+
+            using (var versionedMeters = await http.GetAsync("/api/v1/meters"))
+                Assert.Equal(HttpStatusCode.OK, versionedMeters.StatusCode);
 
             using (var metersResponse = await http.GetAsync("/api/meters"))
             {

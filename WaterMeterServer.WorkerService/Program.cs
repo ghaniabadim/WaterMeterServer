@@ -166,7 +166,8 @@ namespace WorkerService
                     return;
                 }
 
-                if (context.Request.Path.StartsWithSegments("/api/auth/login"))
+                if (context.Request.Path.StartsWithSegments("/api/auth/login") ||
+                    context.Request.Path.StartsWithSegments("/api/v1/auth/login"))
                 {
                     await next();
                     return;
@@ -214,6 +215,12 @@ namespace WorkerService
                 await next();
             });
             host.MapPost("/api/auth/login", (LoginRequest request, ApiAuthentication auth) =>
+            {
+                if (!auth.ValidateCredentials(request.Username, request.Password))
+                    return Results.Unauthorized();
+                return Results.Ok(auth.IssueToken());
+            });
+            host.MapPost("/api/v1/auth/login", (LoginRequest request, ApiAuthentication auth) =>
             {
                 if (!auth.ValidateCredentials(request.Username, request.Password))
                     return Results.Unauthorized();

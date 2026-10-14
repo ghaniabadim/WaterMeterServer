@@ -20,7 +20,8 @@ public static class SmartCommandEndpoints
 
     public static IEndpointRouteBuilder MapSmartCommandEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        var api = endpoints.MapGroup("/api");
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        {
 
         api.MapGet("/command-catalog", () => Results.Ok(new
         {
@@ -223,6 +224,8 @@ public static class SmartCommandEndpoints
                 item.CreatedAt, item.LastUpdatedAt
             });
         });
+
+        }
 
         return endpoints;
     }
