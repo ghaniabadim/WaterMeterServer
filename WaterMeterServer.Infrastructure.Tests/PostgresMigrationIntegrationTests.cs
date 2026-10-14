@@ -71,37 +71,42 @@ public sealed class PostgresMigrationIntegrationTests
     [Fact]
     public async Task Migration_safety_allows_empty_schema_and_rejects_unbaselined_legacy_tables()
     {
-        var schema = $"migration_guard_{Guid.NewGuid():N}";
-        await using (var admin = new NpgsqlConnection(ConnectionString))
-        {
-            await admin.OpenAsync();
-            await using var create = admin.CreateCommand();
-            create.CommandText = $"CREATE SCHEMA \"{schema}\";";
-            await create.ExecuteNonQueryAsync();
-        }
+        var freshSchema = $"migration_fresh_{Guid.NewGuid():N}";
+        var legacySchema = $"migration_legacy_{Guid.NewGuid():N}";
+        await CreateSchemaAsync(freshSchema);
+        await CreateSchemaAsync(legacySchema);
 
         try
         {
-            var schemaConnection = new NpgsqlConnectionStringBuilder(ConnectionString) { SearchPath = schema }.ConnectionString;
-            var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
-                .UseNpgsql(schemaConnection, provider => provider.UseNodaTime())
-                .Options;
-            await using var db = new WaterMeterDbContext(options);
-            await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(db);
+            var freshOptions = CreateSchemaOptions(freshSchema);
+            await using (var freshDb = new WaterMeterDbContext(freshOptions))
+            {
+                await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(freshDb);
+                await freshDb.Database.MigrateAsync();
+                Assert.Empty(await freshDb.Database.GetPendingMigrationsAsync());
+                Assert.Contains(await freshDb.Database.GetAppliedMigrationsAsync(),
+                    migration => migration.EndsWith("_InitialSchema", StringComparison.Ordinal));
+                await freshDb.Database.OpenConnectionAsync();
+                Assert.Equal(19L, await ScalarLong(freshDb.Database.GetDbConnection(),
+                    "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
+                await freshDb.Database.CloseConnectionAsync();
+                await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(freshDb);
+            }
 
-            await db.Database.ExecuteSqlRawAsync("CREATE TABLE devices (\"Id\" bigint PRIMARY KEY);");
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(db));
-            Assert.Contains(DatabaseMigrationSafety.InitialMigrationId, exception.Message, StringComparison.Ordinal);
-            Assert.Contains("Refusing to run the initial migration", exception.Message, StringComparison.Ordinal);
+            await using (var legacyDb = new WaterMeterDbContext(CreateSchemaOptions(legacySchema)))
+            {
+                await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(legacyDb);
+                await legacyDb.Database.ExecuteSqlRawAsync("CREATE TABLE devices (\"Id\" bigint PRIMARY KEY);");
+                var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                    DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(legacyDb));
+                Assert.Contains(DatabaseMigrationSafety.InitialMigrationId, exception.Message, StringComparison.Ordinal);
+                Assert.Contains("Refusing to run the initial migration", exception.Message, StringComparison.Ordinal);
+            }
         }
         finally
         {
-            await using var admin = new NpgsqlConnection(ConnectionString);
-            await admin.OpenAsync();
-            await using var drop = admin.CreateCommand();
-            drop.CommandText = $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;";
-            await drop.ExecuteNonQueryAsync();
+            await DropSchemaAsync(freshSchema);
+            await DropSchemaAsync(legacySchema);
         }
     }
 
@@ -886,6 +891,32 @@ public sealed class PostgresMigrationIntegrationTests
         var services = new ServiceCollection();
         services.AddScoped(_ => new WaterMeterDbContext(options));
         return services.BuildServiceProvider();
+    }
+
+    private static DbContextOptions<WaterMeterDbContext> CreateSchemaOptions(string schema)
+    {
+        var connectionString = new NpgsqlConnectionStringBuilder(ConnectionString) { SearchPath = schema }.ConnectionString;
+        return new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, provider => provider.UseNodaTime())
+            .Options;
+    }
+
+    private static async Task CreateSchemaAsync(string schema)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE SCHEMA \"{schema}\";";
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task DropSchemaAsync(string schema)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;";
+        await command.ExecuteNonQueryAsync();
     }
 
     private static async Task DropSlowTelemetryTriggerAsync(string triggerName, string functionName)

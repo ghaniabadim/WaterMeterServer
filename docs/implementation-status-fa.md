@@ -95,6 +95,7 @@
 - migrationها از DB خالی `mdm_test` در PostgreSQL 17 کانتینر تست اعمال شدند. بررسی read-only، ۱۸ جدول برنامه، ۱۵ foreign key و انواع ستون کلیدی را تأیید کرد؛ سه integration test برای schema، دقت ذخیره‌سازی و race همگی سبزند.
 - `EnsureCreatedAsync()` از startup حذف شد. اجرای migration در startup فقط با `Database:ApplyMigrationsOnStartup=true` فعال می‌شود و در appsettings/Compose به‌طور پیش‌فرض خاموش است؛ فعال‌سازی برای DB قدیمی تا زمان ساخت baseline و تطبیق drift مجاز نیست.
 - پیش از فعال‌سازی migration در startup، `DatabaseMigrationSafety` وجود جدول‌های برنامه بدون marker migration اولیهٔ فعلی را تشخیص می‌دهد و fail-fast می‌کند. آزمون روی schema خالی اجازهٔ ادامه و روی schema legacy بدون marker رد صریح را تأیید می‌کند؛ این guard مسیر ارتقای schema legacy نیست.
+- integration test هر بار دو schema جدا می‌سازد: migration کامل EF از schema خالی با بررسی marker/تعداد جدول‌ها و schema قدیمی synthetic که guard باید پیش از migration رد کند. هر دو schema پس از آزمون حذف می‌شوند؛ volume عمومی تست تغییر نمی‌کند.
 - معیار ارتقای schema موجود هنوز کامل نیست: ساختار live قبلی به‌صورت محلی/آفلاین قابل تأیید کامل نبود و migration initial را نباید کورکورانه روی DB دارای جدول اجرا کرد. Compose تست نیز فعلاً PostgreSQL دارد و runner/seed خودکار ندارد.
 
 ## بازبینی انتقال وضعیت پاسخ فرمان
