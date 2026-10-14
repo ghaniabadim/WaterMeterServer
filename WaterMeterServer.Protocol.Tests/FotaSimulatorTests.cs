@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using WaterMeterServer.Domain.Constants;
+using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Infrastructure.Security;
 using WaterMeterServer.Protocol;
@@ -33,6 +34,33 @@ public sealed class FotaSimulatorTests
             await server.WaitAsync(timeout.Token);
             Assert.Contains(output, line => line.Contains("Download failure status accepted", StringComparison.Ordinal));
             Assert.Contains(output, line => line.Contains("Handshake accepted", StringComparison.Ordinal));
+        }
+        finally
+        {
+            timeout.Cancel();
+        }
+    }
+
+    [Fact]
+    public async Task ReadCommandScenarioRespondsToServerRequestWithoutUsingServerPacketBuilder()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var peer = ServeReadCommandAsync(listener, timeout.Token);
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 10,
+            SimulationScenario.ReadCommand, 0x70DA, [0x02]);
+
+        try
+        {
+            await Task.WhenAll(
+                new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+                peer);
+            Assert.Contains(output, line => line.Contains("Read command received", StringComparison.Ordinal));
+            Assert.Contains(output, line => line.Contains("Read response accepted", StringComparison.Ordinal));
         }
         finally
         {
@@ -76,6 +104,7 @@ public sealed class FotaSimulatorTests
     [InlineData("resume")]
     [InlineData("download-failure")]
     [InlineData("install-failure")]
+    [InlineData("read-command")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -84,11 +113,15 @@ public sealed class FotaSimulatorTests
             "--port", "502",
             "--meter-id", "000000000001",
             "--key", AesKey,
-            "--scenario", scenario
+            "--scenario", scenario,
+            "--object-id", "70DA",
+            "--response-base64", "Ag=="
         ]);
 
         var expected = Enum.Parse<SimulationScenario>(scenario.Replace("-", string.Empty, StringComparison.Ordinal), ignoreCase: true);
         Assert.Equal(expected, options.Scenario);
+        Assert.Equal((ushort)0x70DA, options.CommandObjectId);
+        Assert.Equal(new byte[] { 0x02 }, options.CommandResponsePayload);
     }
 
     private static async Task ServeDownloadFailureAsync(TcpListener listener, CancellationToken cancellationToken)
@@ -121,6 +154,45 @@ public sealed class FotaSimulatorTests
 
         var endFrame = builder.BuildEndFrameResponse(sessionId, failureReport.Mid, 2, 0);
         await stream.WriteAsync(endFrame, cancellationToken);
+    }
+
+    private static async Task ServeReadCommandAsync(TcpListener listener, CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        const uint sessionId = 0x1234ABCD;
+
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        var handshakeResponse = ((IProtocolBuilder)builder).BuildHandshakeResponse(
+            handshake.Mid, sessionId, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess);
+        await stream.WriteAsync(handshakeResponse, cancellationToken);
+
+        var initialReport = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(sessionId, initialReport.SessionId);
+        Assert.Equal(ProtocolConstants.ControlReporting, initialReport.ControlCode);
+        Assert.Equal(0, initialReport.DecryptedData[11]);
+
+        var command = builder.BuildReadCommandRequest(
+            sessionId,
+            initialReport.Mid,
+            frameNumber: 1,
+            requestNumber: 42,
+            commands: [new DeviceCommandLog { CommandId = 0x70DA }]);
+        await stream.WriteAsync(command, cancellationToken);
+
+        var response = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(sessionId, response.SessionId);
+        Assert.Equal(ProtocolConstants.FunCodeResponseReadData, response.DecryptedData[8]);
+        Assert.Equal((ushort)42, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(9, 2)));
+        Assert.Equal((byte)1, response.DecryptedData[11]);
+        Assert.Equal((ushort)0x70DA, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(12, 2)));
+        Assert.Equal((byte)1, response.DecryptedData[14]);
+        Assert.Equal((byte)0x02, response.DecryptedData[15]);
+
+        await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, response.Mid, 2, 0), cancellationToken);
     }
 
     private static async Task<bool> ServeTransferAsync(

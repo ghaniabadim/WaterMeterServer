@@ -1,9 +1,13 @@
-# FOTA Terminal Simulator
+# Meter Terminal Simulator
 
 This console application emulates the terminal side of the remote firmware
 upgrade protocol:
 
 `Handshake -> Report -> 430C -> 4304 -> 4305 -> (4305 + 4306 -> 4307)* -> 4304 -> End Frame`
+
+It also provides a general read-command scenario that performs a handshake,
+reports an empty initial batch, receives one queued read command, returns the
+configured object payload, and validates the server's normal End Frame.
 
 ## Server prerequisites
 
@@ -47,6 +51,28 @@ Supported scenarios:
 - `resume`
 - `download-failure`
 - `install-failure`
+- `read-command`
+
+For `read-command`, queue exactly one read command for the meter before starting
+the simulator. The default object is `70DA` with response payload `01`. In the
+isolated test Compose, first start PostgreSQL and WorkerService, submit a read
+command for meter `000000000001` through the test API, then run the optional
+simulator profile:
+
+```sh
+docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml --profile simulator run --rm terminal-simulator
+```
+
+To change the response, pass hexadecimal `--object-id` and Base64
+`--response-base64`, for example:
+
+```cmd
+dotnet run --project WaterMeterServer.FotaSimulator -- --meter-id 000000000001 --host 127.0.0.1 --port 502 --scenario read-command --object-id 70DA --response-base64 Ag==
+```
+
+The simulator builds and parses wire frames itself; it does not call the
+server's `ProtocolBuilder` or `FrameParser`. The protocol test peer uses those
+server components to verify the simulator's emitted response independently.
 
 The `success`, `crc-retry`, and `resume` scenarios reconnect after download
 completion and report `4304H` status `0x05` to complete installation.

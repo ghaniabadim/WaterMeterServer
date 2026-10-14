@@ -86,6 +86,21 @@ services:
       - mdm-test-firmware-data:/var/lib/water-meter/firmware
     restart: "no"
 
+  terminal-simulator:
+    profiles: ["simulator"]
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    image: water-meter-server:test-runner
+    depends_on:
+      worker-test:
+        condition: service_healthy
+    environment:
+      Protocol__AesKey: 676F6C64636172643030323530323533
+    entrypoint: ["dotnet", "run", "--project", "WaterMeterServer.FotaSimulator", "--"]
+    command: ["--meter-id", "000000000001", "--host", "worker-test", "--port", "502", "--scenario", "read-command"]
+    restart: "no"
+
 volumes:
   mdm-test-postgres-data:
     name: aria-sanjesh-mdm-test-postgres-data

@@ -33,6 +33,12 @@ namespace WaterMeterServer.FotaSimulator
 
             try
             {
+                if (_options.Scenario is SimulationScenario.ReadCommand)
+                {
+                    await RunReadCommandAsync(timeout.Token);
+                    return;
+                }
+
                 if (_options.Scenario is SimulationScenario.InstallFailure)
                 {
                     await RunTransferAsync(timeout.Token);
@@ -179,6 +185,64 @@ namespace WaterMeterServer.FotaSimulator
             _log("Download failure status accepted; server issued End Frame.");
         }
 
+        private async Task RunReadCommandAsync(CancellationToken cancellationToken)
+        {
+            using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);
+            NetworkStream stream = client.GetStream();
+
+            byte reportMid = NextMid();
+            await SendAsync(stream, BuildReport(reportMid), cancellationToken);
+
+            ReceivedFrame command = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(reportMid, command);
+            if (command.Type != ProtocolConstants.TypeTransport ||
+                command.Control != ProtocolConstants.ControlDistribution ||
+                command.Plaintext.Length < 14 ||
+                BinaryPrimitives.ReadUInt32BigEndian(command.Plaintext) != _sessionId ||
+                command.Plaintext[8] != ProtocolConstants.FunCodeReadData)
+            {
+                throw new InvalidDataException("Expected a read command for the active terminal session.");
+            }
+
+            ushort requestSequence = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(9, 2));
+            byte commandCount = command.Plaintext[11];
+            int declaredDataLength = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(6, 2));
+            if (commandCount != 1 || declaredDataLength != 1 + commandCount * 2 ||
+                command.Plaintext.Length != 12 + commandCount * 2)
+            {
+                throw new InvalidDataException("This read-command scenario expects exactly one command object.");
+            }
+
+            ushort requestedObjectId = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(12, 2));
+            if (requestedObjectId != _options.CommandObjectId)
+            {
+                throw new InvalidDataException(
+                    $"Server requested object 0x{requestedObjectId:X4}; simulator is configured for 0x{_options.CommandObjectId:X4}.");
+            }
+
+            _log($"Read command received. Object=0x{requestedObjectId:X4}, REQID={requestSequence}.");
+            byte responseMid = NextMid();
+            await SendAsync(
+                stream,
+                BuildReport(
+                    responseMid,
+                    ProtocolConstants.FunCodeResponseReadData,
+                    requestSequence,
+                    new ReportedObject(requestedObjectId, _options.CommandResponsePayload)),
+                cancellationToken);
+
+            ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(responseMid, endFrame);
+            ValidateEndFrame(endFrame);
+            if (endFrame.Plaintext.Length < 4 ||
+                BinaryPrimitives.ReadUInt32BigEndian(endFrame.Plaintext) != _sessionId)
+            {
+                throw new InvalidDataException("End Frame session ID does not match the active session.");
+            }
+
+            _log($"Read response accepted for object 0x{requestedObjectId:X4}; server ended the session normally.");
+        }
+
         private async Task ReportInstallationResultAsync(
             byte status,
             CancellationToken cancellationToken)
@@ -289,6 +353,13 @@ namespace WaterMeterServer.FotaSimulator
         }
 
         private byte[] BuildReport(byte mid, params ReportedObject[] objects)
+            => BuildReport(mid, ProtocolConstants.ControlReporting, 0, objects);
+
+        private byte[] BuildReport(
+            byte mid,
+            byte functionCode,
+            ushort requestSequence,
+            params ReportedObject[] objects)
         {
             using var business = new MemoryStream();
             WriteUInt32(business, _sessionId);
@@ -296,8 +367,8 @@ namespace WaterMeterServer.FotaSimulator
 
             int objectsLength = objects.Sum(item => 3 + item.Content.Length);
             WriteUInt16(business, checked((ushort)(1 + objectsLength)));
-            business.WriteByte(ProtocolConstants.ControlReporting);
-            WriteUInt16(business, 0x0000);
+            business.WriteByte(functionCode);
+            WriteUInt16(business, requestSequence);
             business.WriteByte(checked((byte)objects.Length));
 
             foreach (ReportedObject item in objects)

@@ -13,7 +13,7 @@ namespace WaterMeterServer.FotaSimulator
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"FOTA simulation failed: {ex.Message}");
+                Console.Error.WriteLine($"Terminal simulation failed: {ex.Message}");
                 return 1;
             }
         }

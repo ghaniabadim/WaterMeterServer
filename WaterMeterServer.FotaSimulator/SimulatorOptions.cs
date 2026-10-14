@@ -6,7 +6,8 @@ namespace WaterMeterServer.FotaSimulator
         CrcRetry,
         Resume,
         DownloadFailure,
-        InstallFailure
+        InstallFailure,
+        ReadCommand
     }
 
     public sealed class SimulatorOptions
@@ -18,6 +19,8 @@ namespace WaterMeterServer.FotaSimulator
         public int ChunkSize { get; private set; } = 256;
         public int TimeoutSeconds { get; private set; } = 120;
         public SimulationScenario Scenario { get; private set; } = SimulationScenario.Success;
+        public ushort CommandObjectId { get; private set; } = 0x70DA;
+        public byte[] CommandResponsePayload { get; private set; } = [0x01];
 
         public static SimulatorOptions Create(
             string host,
@@ -26,7 +29,9 @@ namespace WaterMeterServer.FotaSimulator
             string aesKey,
             int chunkSize,
             int timeoutSeconds,
-            SimulationScenario scenario)
+            SimulationScenario scenario,
+            ushort commandObjectId = 0x70DA,
+            byte[]? commandResponsePayload = null)
         {
             var options = new SimulatorOptions
             {
@@ -36,7 +41,9 @@ namespace WaterMeterServer.FotaSimulator
                 AesKey = aesKey,
                 ChunkSize = chunkSize,
                 TimeoutSeconds = timeoutSeconds,
-                Scenario = scenario
+                Scenario = scenario,
+                CommandObjectId = commandObjectId,
+                CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01]
             };
 
             Validate(options);
@@ -72,7 +79,9 @@ namespace WaterMeterServer.FotaSimulator
                     string.Empty,
                 ChunkSize = ParseInt(Get(values, "chunk-size"), 256, "chunk-size"),
                 TimeoutSeconds = ParseInt(Get(values, "timeout"), 120, "timeout"),
-                Scenario = ParseScenario(Get(values, "scenario"))
+                Scenario = ParseScenario(Get(values, "scenario")),
+                CommandObjectId = ParseHexUShort(Get(values, "object-id"), 0x70DA),
+                CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01])
             };
 
             Validate(options);
@@ -117,6 +126,11 @@ namespace WaterMeterServer.FotaSimulator
             {
                 throw new ArgumentOutOfRangeException(nameof(options.TimeoutSeconds));
             }
+
+            if (options.CommandObjectId == 0)
+                throw new ArgumentOutOfRangeException(nameof(options.CommandObjectId));
+            if (options.CommandResponsePayload.Length is < 1 or > byte.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(options.CommandResponsePayload));
         }
 
         private static string? Get(Dictionary<string, string> values, string key)
@@ -145,9 +159,27 @@ namespace WaterMeterServer.FotaSimulator
                 "resume" => SimulationScenario.Resume,
                 "download-failure" => SimulationScenario.DownloadFailure,
                 "install-failure" => SimulationScenario.InstallFailure,
+                "read-command" => SimulationScenario.ReadCommand,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, or install-failure.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, or read-command.")
             };
+        }
+
+        private static ushort ParseHexUShort(string? value, ushort fallback)
+        {
+            if (value == null) return fallback;
+            var text = value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? value[2..] : value;
+            return ushort.TryParse(text, System.Globalization.NumberStyles.HexNumber,
+                System.Globalization.CultureInfo.InvariantCulture, out var result)
+                ? result
+                : throw new ArgumentException("--object-id must be a hexadecimal 16-bit value.");
+        }
+
+        private static byte[] ParseBase64(string? value, byte[] fallback)
+        {
+            if (value == null) return fallback.ToArray();
+            try { return Convert.FromBase64String(value); }
+            catch (FormatException ex) { throw new ArgumentException("--response-base64 must be valid Base64.", ex); }
         }
     }
 }
