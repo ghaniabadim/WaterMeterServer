@@ -669,6 +669,108 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Slow_database_timeout_keeps_spooled_record_until_retry_succeeds()
+    {
+        var serial = $"slow-db-spool-{Guid.NewGuid():N}";
+        var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-slow-db-spool-{Guid.NewGuid():N}");
+        var suffix = Guid.NewGuid().ToString("N");
+        var triggerName = $"slow_telemetry_{suffix}";
+        var functionName = $"slow_telemetry_fn_{suffix}";
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            await using (var connection = new NpgsqlConnection(ConnectionString))
+            {
+                await connection.OpenAsync();
+                await using var command = connection.CreateCommand();
+                command.CommandText = $$"""
+                    CREATE FUNCTION public.{{functionName}}() RETURNS trigger
+                    LANGUAGE plpgsql AS $$
+                    BEGIN
+                        PERFORM pg_sleep(2);
+                        RETURN NEW;
+                    END;
+                    $$;
+                    CREATE TRIGGER {{triggerName}} BEFORE INSERT ON public.telemetry_records
+                    FOR EACH ROW EXECUTE FUNCTION public.{{functionName}}();
+                    """;
+                await command.ExecuteNonQueryAsync();
+            }
+
+            var at = Instant.FromUtc(2026, 10, 14, 12, 0);
+            using var buffer = new DurableTelemetryBuffer(spoolPath);
+            await buffer.PushRecordAsync(new TelemetryRecord
+            {
+                DeviceId = deviceId,
+                ReportId = $"slow-db-{deviceId}-{suffix}",
+                RecordedAt = at,
+                TerminalTime = at,
+                PositiveCumulative = 88
+            });
+            var shortTimeout = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 1 }.ConnectionString;
+            var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                .UseNpgsql(shortTimeout, provider => provider.UseNodaTime())
+                .Options;
+            using var services = CreateDbServiceProvider(options);
+            var retryObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var listener = new System.Diagnostics.Metrics.MeterListener();
+            listener.InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name == "WaterMeterServer.Telemetry" && instrument.Name == "telemetry.db.retry")
+                    meterListener.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
+            {
+                if (instrument.Name == "telemetry.db.retry" && measurement > 0)
+                    retryObserved.TrySetResult();
+            });
+            listener.Start();
+
+            using var worker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                buffer, services.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+            await worker.StartAsync(CancellationToken.None);
+            try
+            {
+                await retryObserved.Task.WaitAsync(TimeSpan.FromSeconds(15));
+                Assert.Single(Directory.GetFiles(spoolPath, "*.json"));
+                await DropSlowTelemetryTriggerAsync(triggerName, functionName);
+
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
+                while (Directory.GetFiles(spoolPath, "*.json").Length != 0 && DateTime.UtcNow < deadline)
+                    await Task.Delay(100);
+                Assert.Empty(Directory.GetFiles(spoolPath, "*.json"));
+            }
+            finally
+            {
+                await worker.StopAsync(CancellationToken.None);
+                await DropSlowTelemetryTriggerAsync(triggerName, functionName);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(1, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(1, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+        }
+        finally
+        {
+            await DropSlowTelemetryTriggerAsync(triggerName, functionName);
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            if (Directory.Exists(spoolPath)) Directory.Delete(spoolPath, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit()
     {
         var serial = $"report-replay-{Guid.NewGuid():N}";
@@ -747,6 +849,15 @@ public sealed class PostgresMigrationIntegrationTests
         var services = new ServiceCollection();
         services.AddScoped(_ => new WaterMeterDbContext(options));
         return services.BuildServiceProvider();
+    }
+
+    private static async Task DropSlowTelemetryTriggerAsync(string triggerName, string functionName)
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"DROP TRIGGER IF EXISTS {triggerName} ON public.telemetry_records; DROP FUNCTION IF EXISTS public.{functionName}();";
+        await command.ExecuteNonQueryAsync();
     }
 
     private static async Task<string> ScalarString(System.Data.Common.DbConnection connection, string sql)
