@@ -144,6 +144,19 @@ public sealed class CommandApiTcpEndToEndTests
             var token = loginJson.RootElement.GetProperty("accessToken").GetString();
             Assert.False(string.IsNullOrWhiteSpace(token));
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+            using (var missingIdempotencyKeyClient = new HttpClient { BaseAddress = new Uri(httpBase) })
+            {
+                missingIdempotencyKeyClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
+                using var missingKeyResponse = await missingIdempotencyKeyClient.PostAsJsonAsync(
+                    $"/api/v1/meters/{meterId}/requests", new
+                    {
+                        functionCode = 0x04,
+                        commands = new[] { new { commandId = 0x70DA, payloadBase64 = (string?)null } }
+                    });
+                Assert.Equal(HttpStatusCode.BadRequest, missingKeyResponse.StatusCode);
+            }
+
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"e2e-{Guid.NewGuid():N}");
 
             using (var versionedMeters = await http.GetAsync("/api/v1/meters"))
@@ -187,6 +200,13 @@ public sealed class CommandApiTcpEndToEndTests
                 $"Expected 202 Accepted, got {(int)submission.StatusCode}: {submissionBody}");
             using var submissionJson = JsonDocument.Parse(submissionBody);
             var requestId = submissionJson.RootElement.GetProperty("requestId").GetInt64();
+
+            using (var idempotencyConflict = await http.PostAsJsonAsync($"/api/v1/meters/{meterId}/requests", new
+            {
+                functionCode = 0x05,
+                commands = new[] { new { commandId = 0x70DA, payloadBase64 = "AQ==" } }
+            }))
+                Assert.Equal(HttpStatusCode.Conflict, idempotencyConflict.StatusCode);
 
             await tcp.ConnectAsync(tcpHost, tcpPort);
             var stream = tcp.GetStream();
