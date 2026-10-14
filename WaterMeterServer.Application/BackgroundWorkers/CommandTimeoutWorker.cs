@@ -70,22 +70,22 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             var changed = 0;
             foreach (var command in expiring)
             {
-                if (command.SentAt == Instant.MaxValue)
+                var terminalStatus = CommandRetryPolicy.GetExpiredStatus(
+                    command.SentAt != Instant.MaxValue,
+                    command.FunctionCode,
+                    command.AttemptCount);
+                if (terminalStatus is null)
+                    continue;
+
+                command.Status = terminalStatus.Value;
+                if (terminalStatus == DeviceCommandStatus.QueueExpired)
+                    command.ExecutionResult = "Command expired in queue before it was sent.";
+                else
                 {
-                    command.Status = DeviceCommandStatus.Failed;
-                    command.ExecutionResult = "QueueExpired: command was not sent within 10 minutes.";
-                }
-                else if (!CommandRetryPolicy.CanRetry(command.FunctionCode, command.AttemptCount))
-                {
-                    command.Status = DeviceCommandStatus.Timeout;
                     command.ExecutionResult = command.FunctionCode ==
                         WaterMeterServer.Domain.Constants.ProtocolConstants.FunCodeWriteData
                         ? "Timeout: write outcome is unknown; automatic retry was skipped to prevent repeating a side effect."
                         : "Timeout: no response after the configured command attempts.";
-                }
-                else
-                {
-                    continue;
                 }
 
                 changed++;
@@ -93,6 +93,21 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             if (changed == 0)
                 return;
 
+            await db.SaveChangesAsync(stoppingToken);
+            var affectedDeviceIds = expiring
+                .Where(command => command.Status == DeviceCommandStatus.QueueExpired || command.Status == DeviceCommandStatus.Timeout)
+                .Select(command => command.DeviceId)
+                .Distinct()
+                .ToArray();
+            var affectedDevices = await db.Devices
+                .Where(device => affectedDeviceIds.Contains(device.Id))
+                .ToListAsync(stoppingToken);
+            foreach (var device in affectedDevices)
+            {
+                device.HasPendingCommands = await db.DeviceCommandLogs.AnyAsync(
+                    command => command.DeviceId == device.Id && command.Status == DeviceCommandStatus.Pending,
+                    stoppingToken);
+            }
             await db.SaveChangesAsync(stoppingToken);
             _logger.LogWarning("Finalized {Count} expired or timed out pending commands.", changed);
             await _systemEventLogger.LogEventAsync(

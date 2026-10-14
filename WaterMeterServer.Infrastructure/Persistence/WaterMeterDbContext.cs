@@ -12,6 +12,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<Device> Devices { get; set; }
         public DbSet<TelemetryRecord> TelemetryRecords { get; set; }
         public DbSet<DeviceCommandLog> DeviceCommandLogs { get; set; }
+        public DbSet<DeviceCommandAttempt> DeviceCommandAttempts { get; set; }
         public DbSet<DeviceAlarmSnapshot> DeviceAlarmSnapshots { get; set; }
         public DbSet<AlarmStatusLog> AlarmStatusLogs { get; set; }
         public DbSet<DeviceDailyFrozenSnapshot> DeviceDailyFrozenSnapshots { get; set; }
@@ -45,6 +46,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
             {
                 entity.ToTable("telemetry_records");
                 entity.HasKey(x => new { x.DeviceId, x.RecordedAt });
+                entity.Property(x => x.ReportId).HasMaxLength(64);
+                entity.HasIndex(x => x.ReportId).IsUnique().HasFilter("\"ReportId\" IS NOT NULL");
                 entity.HasIndex(x => x.RecordedAt);
                 entity.HasOne(x => x.Device)
                       .WithMany(d => d.TelemetryRecords)
@@ -68,6 +71,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
             {
                 entity.ToTable("alarm_status_logs");
                 entity.HasKey(x => x.Id);
+                entity.Property(x => x.ReportId).HasMaxLength(64);
+                entity.HasIndex(x => x.ReportId).IsUnique().HasFilter("\"ReportId\" IS NOT NULL");
                 entity.HasIndex(x => x.Timestamp);
                 entity.HasOne(x => x.Device)
                       .WithMany(d => d.AlarmStatusLogs)
@@ -91,6 +96,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
             {
                 entity.ToTable("daily_frozen_logs");
                 entity.HasKey(x => x.Id);
+                entity.Property(x => x.ReportId).HasMaxLength(64);
+                entity.HasIndex(x => x.ReportId).IsUnique().HasFilter("\"ReportId\" IS NOT NULL");
                 entity.HasIndex(x => x.FrozenAt);
                 entity.HasOne(x => x.Device)
                       .WithMany(d => d.DailyFrozenLogs)
@@ -131,6 +138,21 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.RequestPayload).HasColumnType("bytea");
                 entity.Property(x => x.ResponsePayload).HasColumnType("bytea");
                 entity.HasOne(x => x.Device).WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<DeviceCommandAttempt>(entity =>
+            {
+                entity.ToTable("device_command_attempts");
+                entity.HasKey(x => x.Id);
+                entity.HasIndex(x => new { x.DeviceCommandLogId, x.AttemptNumber }).IsUnique();
+                entity.HasIndex(x => new { x.SessionId, x.SequenceNumber });
+                entity.HasIndex(x => new { x.Outcome, x.PreparedAt });
+                entity.Property(x => x.Outcome).HasMaxLength(32);
+                entity.Property(x => x.Error).HasMaxLength(1024);
+                entity.HasOne(x => x.DeviceCommandLog)
+                    .WithMany(x => x.Attempts)
+                    .HasForeignKey(x => x.DeviceCommandLogId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<FirmwareUpgradeLog>(entity =>

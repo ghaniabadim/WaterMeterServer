@@ -1,10 +1,10 @@
 # وضعیت اجرای نقشه‌راه
 
-آخرین بررسی: ۱۴۰۵/۰۷/۲۱ (۱۳ اکتبر ۲۰۲۶)
+آخرین بررسی: ۱۴۰۵/۰۷/۲۲ (۱۴ اکتبر ۲۰۲۶)
 
 ## وضعیت محیط و مخزن
 
-- مخزن روی شاخهٔ `main` است و دو commit محلی جلوتر از `origin/main` قرار دارد.
+- مخزن روی شاخهٔ `main` است و سه commit محلی جلوتر از `origin/main` قرار دارد؛ تغییرات مرحلهٔ جاری پس از آخرین commit هنوز محلی و ثبت‌نشده‌اند.
 - پیش از این بررسی، تغییرات گستردهٔ tracked و چند فایل untracked در مخزن وجود داشت؛ این تغییرات در این نوبت بازنویسی یا پاک نشدند.
 - .NET SDK نسخهٔ `10.0.112` و Docker Engine نسخهٔ `29.8.2` در ترمینال کاربر تأیید شدند. داخل اجرای محدود workspace نیز SDK قابل اجرا بود؛ برای ارتباط با daemon و socket آزمون، دسترسی محدود محیط لازم بود.
 - `docker compose --env-file /dev/null -f docker-compose.yml config` با مقادیر آزمایشی محلی معتبر بود. هیچ فایل env یا مقدار محرمانه‌ای خوانده یا چاپ نشد.
@@ -17,7 +17,7 @@
 - `dotnet build WaterMeterServer.slnx`: ناموفق به علت `NETSDK1100`؛ پروژهٔ `WaterMeterServer.FotaClient` برای Windows هدف‌گذاری شده و build روی Linux به `EnableWindowsTargeting` نیاز دارد.
 - تلاش مجدد با `-p:EnableWindowsTargeting=true` وارد restore طولانی شد و به علت معطل‌ماندن restore لغو شد؛ build کامل solution تأیید نشده است.
 - برای حل مانع Linux، `WaterMeterServer.FotaClient.csproj` به‌صورت شرطی `EnableWindowsTargeting=true` می‌گیرد. این تغییر اجازهٔ cross-targeting روی Linux را می‌دهد اما برنامه همچنان Windows Forms و Windows-only است. تأیید build پروژه پس از دریافت Windows Desktop targeting pack لازم است؛ restore این بسته در محیط فعلی معطل شد و لغو شد.
-- دسترسی Docker daemon با مجوز sandbox تأیید شد؛ هنوز محیط PostgreSQL تست یا integration test اجرا نشده است.
+- PostgreSQL 17 تست با Compose ایزوله بالا آمد؛ مجموعهٔ integration پس از تغییر مسیر مشترک ثبت فرمان **۵/۵ موفق** بود و کانتینر پس از آزمون متوقف شد (volume تست حفظ شده است).
 - `git diff --check`: موفق.
 
 ## مرحلهٔ استخراج قرارداد پروتکل
@@ -54,7 +54,7 @@
 - سقف اتصال و idle timeout قابل تنظیم اضافه شد؛ پیش‌فرض `TcpServer:MaxConnections=1000` و `TcpServer:IdleTimeoutSeconds=300` است. وقتی ظرفیت پر شود socket جدید پیش از ساخت task رد می‌شود؛ idle timeout در هر انتظار خواندن اعمال می‌شود. تنظیم‌ها در appsettings و هر دو Compose از env پشتیبانی می‌کنند.
 - حداکثر طول فریم parser از `Protocol:MaxFrameLengthBytes` خوانده می‌شود (پیش‌فرض ۴۰۹۶، بازهٔ تنظیم ۲۵۶ تا ۶۵۵۳۵) و طول بالاتر از سقف پیش از دریافت payload رد می‌شود. اندازهٔ هر قطعهٔ خواندن با `TcpServer:ReadBufferBytes` (پیش‌فرض ۴۰۹۶) و سقف بافر Pipe ورودی با `TcpServer:MaxBufferedBytes` (پیش‌فرض ۶۵۵۳۶، حداکثر ۸ MiB) تنظیم می‌شود. سقف باید حداقل برابر بیشینهٔ فریم به‌علاوهٔ یک قطعهٔ خواندن باشد. Pipe با pause/resume threshold صریح کار می‌کند و یک consumer ترتیبی backpressure را تا socket منتقل می‌کند.
 - `ConnectionContext.ResetForNewSession` شمارندهٔ درخواست، شمارهٔ فریم سرور، duplicate marker و پاسخ cache‌شده را در نشست تازه پاک می‌کند.
-- آزمون‌های unit قفل per-meter، هم‌زمانی SID و reset نشست را پوشش می‌دهند. آزمون‌های dispatcher نیز فریم SID قدیمی، replay پاسخ duplicate در همان نشست و رد MID/frame number عقب‌رفته یا جهشی را بررسی می‌کنند. تعارض قاعدهٔ MID در سند همچنان ابهام پروتکل است و نباید به‌عنوان الزام قطعی ثبت شود.
+- آزمون‌های unit قفل per-meter، هم‌زمانی SID و reset نشست را پوشش می‌دهند. آزمون‌های dispatcher نیز فریم SID قدیمی، replay پاسخ duplicate در همان نشست و رد MID/frame number عقب‌رفته یا جهشی را بررسی می‌کنند. تصمیم کاربر برای MID این است که فقط MID دقیقاً بعدی پذیرفته شود؛ کد و آزمون‌ها همین سیاست را اعمال می‌کنند.
 - handshake تکراری روی همان اتصال اکنون SID معتبر همان connection را دوباره پاسخ می‌دهد و نشست/سوکت خودش را جایگزین نمی‌کند. تست مستقلی برای این رفتار افزوده شد.
 - آزمون مستقیم dispatcher نشان می‌دهد فریم transport با SID نشست جایگزین‌شده پاسخ پایان با termination=`01` می‌گیرد؛ آزمون socket قطع TCP وسط فریم نیز graceful shutdown را تأیید می‌کند.
 - ارجاع تکراری `Microsoft.Extensions.Hosting` از `WorkerService.csproj` حذف شد؛ پس از restore تازه، build بدون هشدار موفق شد.
@@ -81,6 +81,7 @@
 
 - migration اولیهٔ EF با نام `20261013171107_InitialSchema` و `WaterMeterDbContextModelSnapshot` تولید شد. مدل snapshot با `migrations has-pending-model-changes` بررسی شد و تغییر مدلِ ثبت‌نشده ندارد.
 - migration افزایشی `20261013182628_AddCommandAttemptAndRevision` ستون‌های `AttemptCount` و `Revision` را با default صفر و index جست‌وجوی فرمان‌های منتظر افزود.
+- پس از مشاهدهٔ drift در volume محلی تست، migration افزایشی و شرطی `20261014170000_RepairDeviceCommandAttemptSessionId` اضافه شد: اگر migration قبلی در یک اجرای قدیمی بدون ستون `SessionId` ثبت شده باشد، ستون را با مقدار اولیهٔ صفر اضافه می‌کند؛ روی schema تازه no-op است و Down دادهٔ نشست را حذف نمی‌کند. مسیر ترمیم روی volume تست و مسیر no-op روی PostgreSQL موقت خالی آزموده شد؛ هیچ دیتابیس عملیاتی بررسی یا تغییر داده نشد.
 - Compose تست مستقل `docker-compose.test.yml` اضافه شد: PostgreSQL 17، پورت loopback برابر 55432، نام پروژه و volume مستقل `aria-sanjesh-mdm-test-*` و credential مخصوص تست. Compose با `config -q` معتبر است؛ کانتینر برای آزمون‌ها بالا و پس از آن متوقف می‌شود؛ volume تست حفظ می‌شود. Runner با دستور محلی `dotnet test` اجرا می‌شود و هنوز در Compose تعریف نشده است.
 - پروژهٔ `WaterMeterServer.Infrastructure.Tests` به solution اضافه شد و دو آزمون PostgreSQL دارد: migration/schema (۱۸ جدول برنامه، ۱۵ FK و انواع ستون کلیدی) و round-trip مقدار دقیق در transaction rollback‌شونده. با اجرای PostgreSQL 17 محلی، نتیجه **۲/۲ موفق** بود.
 - دستورات بازتولید آزمون integration:
@@ -103,14 +104,28 @@
 ## پیشرفت ذخیرهٔ تله‌متری
 
 - `TelemetryBatchProcessor` دیگر batch را پس از سه خطای DB کنار نمی‌گذارد؛ همان batch تا موفقیت نگه داشته و با backoff حداکثر ۳۰ ثانیه retry می‌شود. مکث پنج‌ثانیه‌ای پس از batch موفق حذف شد.
-- درج خام و تجمیع داخل تراکنش صریح انجام می‌شوند. رکوردهایی با کلید `(DeviceId, RecordedAt)` موجود، در retry دوباره aggregate نمی‌شوند؛ تکرار همان کلید درون batch نیز حذف می‌شود.
-- `ReplayingCommittedTelemetryBatchDoesNotIncreaseAggregates` یک batch تکراری را با دو DbContext مستقل روی PostgreSQL اجرا و تعداد خام و SampleCount هر سه تجمیع را بررسی می‌کند. نتیجهٔ مجموعهٔ integration: ۴/۴ موفق؛ build WorkerService بدون هشدار و خطا؛ diff check موفق.
-- معیار دوام هنوز کامل نیست: batch و صف در حافظه‌اند و در restart از دست می‌روند؛ هویت پایدار گزارش پس از reconnect، spool دیسکی، دیسک پر و fault injection قطع DB هنوز بازند. وجود رکورد خراب دائمی می‌تواند تخلیهٔ صف را متوقف کند. تست فعلی بازپخش commit موفق را پوشش می‌دهد، نه تمام سناریوهای commit مبهم شبکه.
-
-## صف دیسکی تله‌متری — پیاده‌سازی اولیه
+- درج خام و تجمیع داخل تراکنش صریح انجام می‌شوند. اولویت تشخیص تکرار شناسهٔ پایدار `ReportId` است؛ `(DeviceId, RecordedAt)` فقط برای رکوردهای قدیمی فاقد شناسه، fallback است. رکورد جدید فقط یک‌بار به aggregation می‌رسد.
+- `ReplayingCommittedTelemetryBatchDoesNotIncreaseAggregates` روی PostgreSQL با همان ReportId ولی RecordedAt متفاوت در replay اجرا می‌شود و تعداد خام و SampleCount هر سه تجمیع را بررسی می‌کند. اجرای آخر این نوبت: integration ۵/۵ موفق؛ build WorkerService بدون هشدار و خطا؛ diff check موفق.
+## صف بادوام تله‌متری و گزارش‌ها — در حال تکمیل
 
 - `DurableTelemetryBuffer` به DI سرویس متصل شد. هر رکورد ابتدا در فایل موقت نوشته و Flush(true) می‌شود، سپس با rename به فایل JSON آماده منتقل می‌شود؛ Pop فقط خواندن است و حذف با Acknowledge پس از commit انجام می‌شود. مسیر با `Telemetry:SpoolPath` و سقف با `Telemetry:MaxSpoolBytes` تنظیم می‌شود (پیش‌فرض ۲۵۶ MiB).
 - دو Compose استقرار volume اختصاصی telemetry-spool دارند. هیچ Compose استقراری اجرا نشد. صف یک مصرف‌کننده و یک مالک برای هر مسیر دارد؛ فایل قفل از مالک هم‌زمان دوم جلوگیری می‌کند.
 - ظرفیت پر، خطای دیسک یا payload غیرقابل‌سریال‌سازی باعث رد پذیرش می‌شود. خطاهای ProcessTelemetryObject دیگر بلعیده نمی‌شوند. فایل خراب هنگام بازخوانی خطای آشکار می‌دهد و حذف خودکار ندارد.
-- آزمون‌های `DurableTelemetryBufferTests` بازیابی رکورد خوانده‌شده ولی تأییدنشده پس از dispose/reopen، حذف پس از acknowledgement و رد ظرفیت را پوشش می‌دهند. مجموعه پروتکل ۹۱/۹۱ موفق؛ build WorkerService بدون هشدار؛ Compose اصلی و diff check موفق.
-- معیار نهایی دوام هنوز اثبات نشده: آزمون kill واقعی فرایند، قطع برق/دوام rename در filesystem، fault DB هم‌زمان با spool، هویت گزارش پس از reconnect، صف آلارم/فریز، متریک و بار انبوه باقی‌اند. شمارش حجم با پیمایش فایل‌ها انجام می‌شود و باید تحت بار اندازه‌گیری شود. فایل‌های موقت ناشی از crash پذیرفته‌شده محسوب نمی‌شوند و سیاست پاکسازی آن‌ها هنوز لازم است.
+- شناسهٔ SHA-256 پایدار برای گزارش 70F2 از شناسهٔ دستگاه، Object ID و payload خام ساخته می‌شود؛ در جدول خام، صف دیسکی و replay حفظ می‌شود. ستون‌های nullable و unique-filtered index برای گزارش‌های 70F2، B05C و alarm/event به migration نسخه‌دار اضافه شده‌اند تا داده‌های قدیمی بدون شناسه باقی بمانند.
+- گزارش‌های `B05CH`, `B070H` و `70EEH` اکنون در `DurableTelemetryReportBuffer` زیر مسیر `Telemetry:SpoolPath/reports` صف می‌شوند. payload و شناسهٔ پایدار پیش از پاسخ فریم روی دیسک ثبت و flush می‌شوند؛ worker تراکنشی پس از commit فایل را acknowledge می‌کند. replay، درج logهای فریز/آلارم/رخداد و snapshotهای آلارم را دوباره‌شماری نمی‌کند. سقف جداگانهٔ spool گزارش‌ها پیش‌فرض ۶۴ MiB است؛ مجموع سقف‌های دو صف فعلاً ۳۲۰ MiB است.
+- سناریوی integration `Durable_spool_replay_after_commit_before_ack_survives_restart_without_double_aggregation` ابتدا اتصال ناموفق به localhost:55439 را پس از lease شبیه‌سازی می‌کند، فایل صف را حفظ می‌کند، سپس پس از بازگشت PostgreSQL commit می‌کند و restart میان commit و acknowledgement را با replay ایمن می‌سنجد. `Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit` تکرار `B05CH`, `B070H`, `70EEH` را بررسی می‌کند. آزمون‌های صف گزارش بازیابی پس از reopen، حذف پس از acknowledgement و برخورد شناسه با payload متفاوت را می‌پوشانند.
+- migration اصلاحی روی volume تست نگه‌داری‌شده اعمال شد و suite روی آن و روی PostgreSQL موقت خالی هر دو **۷/۷ integration test** شدند؛ مجموعهٔ protocol **۹۸/۹۸ test** سبز است. build WorkerService بدون warning/error بود. کانتینر تست متوقف و volume پایدار حفظ شد؛ دیتابیس موقت پس از آزمون حذف شد.
+- **مرحلهٔ ۵ هنوز کامل نیست.** قطعی DB پیش از enqueue و در قطعی طولانی، restart worker با backlog بزرگ، DB کند، backpressure چندکنتوری و اندازه‌گیری batch/concurrency/throughput هنوز fault-injection یا load-test نشده‌اند. صف خراب عمداً حذف خودکار نمی‌شود و خطای آن تا اقدام عملیاتی پردازش را متوقف می‌کند. شمارش ظرفیت و gaugeهای filesystem با پیمایش فایل‌ها انجام می‌شود و هزینهٔ آن زیر بار اندازه‌گیری نشده است.
+
+## مرحلهٔ شش — مسیر فرمان API تا پاسخ کنتور (در حال تکمیل)
+
+- هر دو endpoint ساخت فرمان (`/requests` و `/commands`) اکنون به `CommandSubmissionService` مشترک متصل‌اند؛ تبدیل‌های مختص UI/API در endpoint می‌مانند، اما ایجاد ردیف‌های Pending و flag کنتور در یک مسیر و تراکنش انجام می‌شود.
+- سرویس مشترک تعداد فرمان‌ها، شناسهٔ ۱۶بیتی، Function Code پشتیبانی‌شده، تک‌فرمانی بودن 07H/08H و طول payloadهای آن‌ها را کنترل می‌کند.
+- انقضای فرمان ارسال‌نشده اکنون وضعیت مستقل `QueueExpired` دارد؛ پس از timeout یا queue expiry، پرچم `HasPendingCommands` از وجود فرمان‌های Pending واقعی دوباره محاسبه می‌شود.
+- آزمون PostgreSQL `Shared_command_submission_persists_pending_log_and_meter_flag_atomically` مسیر ثبت مشترک را بررسی می‌کند؛ کل مجموعهٔ integration در اجرای محلی ایزوله ۵/۵ موفق شد. WorkerService نیز با صفر warning/error build شد.
+- این فقط آغاز مرحله است: validation کامل Catalog و authorization، ثبت idempotent درخواست، ثبت هر attempt پس از socket write، retry زمان‌بندی‌شده روی اتصال ساکت، پاسخ دیررس و آزمون‌های API انتهابه‌انتها هنوز بازند. retry فعلی با گزارش بعدی کنتور فرصت اجرا می‌گیرد؛ ارسال server-initiated بدون frame کنتور نیازمند تأیید قرارداد پروتکل است.
+- در ادامه، GET جزئیات فرمان `NextActionAt` را هم برمی‌گرداند: برای فرمان ارسال‌نشده مهلت queue و برای فرمان ارسال‌شده زمان اقدام بعدی. پاسخ‌های read/write اکنون باید دقیقاً همان Object IDهای batch را یک‌بار و با طول کامل داشته باشند؛ پاسخ record/negative باید با Object ID فرمان یکی باشد. lookup پاسخ فقط فرمان Pendingای را می‌بیند که واقعاً attempt ارسال داشته؛ این مانع complete شدن یک درخواست queue‌شده با sequence قدیمی/پیش‌فرض است.
+- batch فرمان‌ها شناسهٔ تکراری یکسان را در یک frame دوبار نمی‌فرستد؛ درخواست‌های هم‌شناسه جداگانه نوبت می‌گیرند. Location پاسخ 202 برای یک فرمان به tracking URL همان فرمان اشاره می‌کند.
+- جدول `device_command_attempts` و migration مستقل اضافه شد: هر تلاش با session، sequence و وضعیت `Prepared` قبل از write ثبت می‌شود؛ پس از `FlushAsync` به `Sent` و در خطای write به `WriteFailedUnknown` تبدیل می‌شود. جزئیات attemptها از GET فرمان دیده می‌شود. پاسخ با همان session و sequence به attempt تاریخی وصل می‌شود؛ بنابراین پاسخ دیررس تلاش قبلی، اگر قبل از نهایی‌شدن فرمان برسد، به همان فرمان می‌رسد و با sequence درخواست دیگری اشتباه نمی‌شود.
+- اجرای این مرحله: build WorkerService موفق؛ migration و مجموعهٔ PostgreSQL تست محلی از volume خالی ۵/۵ موفق، شامل ذخیرهٔ attempt؛ آزمون پروتکل آخرین اجرا ۹۵/۹۵ موفق؛ کانتینر تست پس از اجرا متوقف و volume حفظ شد.
+- **مرحلهٔ ۶ هنوز کامل نیست:** retry امن read فقط با frame بعدی کنتور فعال می‌شود، زمان‌بندی retry وابسته به نرخ گزارش کنتور است، و TCP/API end-to-end برای چهار بار ارسال و قطع اتصال حین write هنوز آزموده نشده است. retry خودکار write عمداً انجام نمی‌شود چون نتیجهٔ قطع ارتباط ممکن است مبهم و تکرار آن دارای اثر جانبی باشد.

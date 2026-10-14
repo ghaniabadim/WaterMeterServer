@@ -34,6 +34,8 @@ namespace WaterMeterServer.Domain.Models
         public byte? LastTerminalMid { get; private set; }
         public ushort? LastTerminalFrameNumber { get; private set; }
         public byte[]? LastResponse { get; set; }
+        public List<long> PreparedCommandAttemptIds { get; } = new();
+        public bool PreparedCommandsFlushed { get; set; }
 
         public TerminalFrameDisposition AcceptTerminalFrame(byte mid, ushort frameNumber)
         {
@@ -68,6 +70,8 @@ namespace WaterMeterServer.Domain.Models
             LastTerminalMid = null;
             LastTerminalFrameNumber = null;
             LastResponse = null;
+            PreparedCommandAttemptIds.Clear();
+            PreparedCommandsFlushed = false;
         }
 
         public ushort NextServerFrameNumber()

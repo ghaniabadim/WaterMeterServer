@@ -7,6 +7,7 @@ namespace WaterMeterServer.Domain.Entities
     {
         public long DeviceId { get; set; }
         public Device Device { get; set; } = null!;
+        public string? ReportId { get; set; }
         public Instant RecordedAt { get; set; }
         public Instant TerminalTime { get; set; }
 

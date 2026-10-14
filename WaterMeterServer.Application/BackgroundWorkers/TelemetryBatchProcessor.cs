@@ -5,11 +5,17 @@ using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Infrastructure.Persistence;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Application.Services;
+using WaterMeterServer.Protocol;
+using System.Diagnostics.Metrics;
+using System.Text;
 
 namespace WaterMeterServer.Application.BackgroundWorkers
 {
     public class TelemetryBatchProcessor : BackgroundService
     {
+        private static readonly Meter Metrics = new("WaterMeterServer.Telemetry", "1.0.0");
+        private static readonly Counter<long> RetryCounter = Metrics.CreateCounter<long>("telemetry.db.retry");
+        private static readonly Histogram<double> PersistenceLatency = Metrics.CreateHistogram<double>("telemetry.db.persist.ms", "ms");
         private readonly ITelemetryBuffer _telemetryBuffer;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly ILogger<TelemetryBatchProcessor> _logger;
@@ -58,6 +64,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                         }
                         catch (Exception ex)
                         {
+                            RetryCounter.Add(1);
                             attempt = Math.Min(attempt + 1, 15);
                             _logger.LogError(ex,
                                 "Telemetry batch of {Count} retained for retry; database persistence failed.", records.Length);
@@ -77,16 +84,19 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             WaterMeterServer.Domain.Entities.TelemetryRecord[] records,
             CancellationToken cancellationToken)
         {
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
             var pending = new List<WaterMeterServer.Domain.Entities.TelemetryRecord>();
-            foreach (var record in records.DistinctBy(record => (record.DeviceId, record.RecordedAt)))
+            foreach (var record in records)
             {
-                if (!await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
-                        db.TelemetryRecords,
-                        existing => existing.DeviceId == record.DeviceId && existing.RecordedAt == record.RecordedAt,
-                        cancellationToken))
-                    pending.Add(record);
+                record.ReportId ??= ReportIdentity.Create(record.DeviceId, 0x70F2,
+                    Encoding.UTF8.GetBytes($"{record.TerminalTime}:{record.PositiveCumulative:R}:{record.ReverseCumulative:R}:{record.InstantaneousFlow:R}"));
             }
+            foreach (var record in records.DistinctBy(record => record.ReportId))
+                if (!await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                        db.TelemetryRecords, existing => existing.ReportId == record.ReportId ||
+                        (existing.ReportId == null && existing.DeviceId == record.DeviceId && existing.RecordedAt == record.RecordedAt), cancellationToken))
+                    pending.Add(record);
 
             if (pending.Count > 0)
             {
@@ -95,6 +105,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                 await db.SaveChangesAsync(cancellationToken);
             }
             await transaction.CommitAsync(cancellationToken);
+            PersistenceLatency.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         }
     }
 }

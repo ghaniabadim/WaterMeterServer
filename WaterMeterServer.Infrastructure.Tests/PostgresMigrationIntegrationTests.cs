@@ -2,7 +2,9 @@ using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using Npgsql;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Infrastructure.Buffering;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Protocol;
 
 namespace WaterMeterServer.Infrastructure.Tests;
 
@@ -43,9 +45,9 @@ public sealed class PostgresMigrationIntegrationTests
         await db.Database.OpenConnectionAsync();
         var connection = db.Database.GetDbConnection();
 
-        Assert.Equal(18L, await ScalarLong(connection,
+        Assert.Equal(19L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
-        Assert.Equal(15L, await ScalarLong(connection,
+        Assert.Equal(16L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.table_constraints WHERE table_schema='public' AND constraint_type='FOREIGN KEY'"));
         Assert.Equal("timestamp with time zone", await ScalarString(connection,
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='telemetry_records' AND column_name='RecordedAt'"));
@@ -53,6 +55,8 @@ public sealed class PostgresMigrationIntegrationTests
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='daily_water_usages' AND column_name='PositiveUsage'"));
         Assert.Equal("integer", await ScalarString(connection,
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_logs' AND column_name='AttemptCount'"));
+        Assert.Equal(1L, await ScalarLong(connection,
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_attempts' AND column_name='SessionId'"));
     }
 
     [Fact]
@@ -139,6 +143,74 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Shared_command_submission_persists_pending_log_and_meter_flag_atomically()
+    {
+        var serial = $"command-submit-{Guid.NewGuid():N}";
+        long deviceId;
+        long requestId;
+        await using (var db = new WaterMeterDbContext(CreateOptions()))
+        {
+            await db.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            db.Devices.Add(device);
+            await db.SaveChangesAsync();
+            deviceId = device.Id;
+
+            var service = new WaterMeterServer.Application.Services.CommandSubmissionService(db);
+            var result = await service.SubmitAsync(serial, 0x04,
+                [new WaterMeterServer.Application.Services.CommandSubmissionItem(0x70F2, Array.Empty<byte>())],
+                CancellationToken.None);
+
+            Assert.True(result.Found);
+            Assert.Equal(serial, result.SerialNumber);
+            requestId = Assert.Single(result.RequestIds);
+        }
+
+        try
+        {
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var meter = await verify.Devices.SingleAsync(x => x.Id == deviceId);
+            var request = await verify.DeviceCommandLogs.SingleAsync(x => x.Id == requestId);
+            Assert.True(meter.HasPendingCommands);
+            Assert.Equal(deviceId, request.DeviceId);
+            Assert.Equal((byte)0x04, request.FunctionCode);
+            Assert.Equal(0x70F2, request.CommandId);
+            Assert.Equal(DeviceCommandStatus.Pending, request.Status);
+            Assert.Equal(Array.Empty<byte>(), request.RequestPayload);
+
+            var preparedAt = SystemClock.Instance.GetCurrentInstant();
+            request.AttemptCount = 1;
+            request.SequenceNumber = 4;
+            request.SentAt = preparedAt;
+            verify.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            {
+                DeviceCommandLogId = request.Id,
+                AttemptNumber = 1,
+                SessionId = 123456,
+                SequenceNumber = 4,
+                PreparedAt = preparedAt,
+                Outcome = "Prepared"
+            });
+            await verify.SaveChangesAsync();
+
+            var attempt = await verify.DeviceCommandAttempts.SingleAsync(x => x.DeviceCommandLogId == requestId);
+            Assert.Equal(123456, attempt.SessionId);
+            Assert.Equal((ushort)4, attempt.SequenceNumber);
+            Assert.Equal("Prepared", attempt.Outcome);
+            var lateResponseMatch = await verify.DeviceCommandLogs.SingleAsync(x =>
+                x.DeviceId == deviceId && x.Status == DeviceCommandStatus.Pending &&
+                x.Attempts.Any(a => a.SessionId == 123456 && a.SequenceNumber == 4));
+            Assert.Equal(requestId, lateResponseMatch.Id);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task ReplayingCommittedTelemetryBatchDoesNotIncreaseAggregates()
     {
         long deviceId;
@@ -159,8 +231,8 @@ public sealed class PostgresMigrationIntegrationTests
             for (var replay = 0; replay < 2; replay++)
             {
                 await using var db = new WaterMeterDbContext(CreateOptions());
-                var record = new TelemetryRecord { DeviceId = deviceId, RecordedAt = time,
-                    TerminalTime = time, PositiveCumulative = 42 };
+                var record = new TelemetryRecord { DeviceId = deviceId, ReportId = "same-meter-report",
+                    RecordedAt = time + Duration.FromSeconds(replay), TerminalTime = time, PositiveCumulative = 42 };
                 await worker.PersistBatchAsync(db, [record, record], CancellationToken.None);
             }
             await using var verify = new WaterMeterDbContext(CreateOptions());
@@ -168,6 +240,148 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(1, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
             Assert.Equal(1, (await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
             Assert.Equal(1, (await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Durable_spool_replay_after_commit_before_ack_survives_restart_without_double_aggregation()
+    {
+        var serial = $"spool-replay-{Guid.NewGuid():N}";
+        var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-replay-{Guid.NewGuid():N}");
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var time = Instant.FromUtc(2026, 10, 13, 12, 0);
+            var record = new TelemetryRecord
+            {
+                DeviceId = deviceId,
+                ReportId = "durable-replay-" + Guid.NewGuid().ToString("N"),
+                RecordedAt = time,
+                TerminalTime = time,
+                PositiveCumulative = 42
+            };
+            using var worker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+
+            // A worker can lease the report while PostgreSQL is unavailable; closing the process must keep the file.
+            using (var firstProcess = new DurableTelemetryBuffer(spoolPath))
+            {
+                await firstProcess.PushRecordAsync(record);
+                var leased = await firstProcess.PopRecordsAsync(10, CancellationToken.None);
+                Assert.Single(leased);
+                var unavailableOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                    .UseNpgsql("Host=127.0.0.1;Port=55439;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password",
+                        options => options.UseNodaTime())
+                    .Options;
+                await using var unavailableDb = new WaterMeterDbContext(unavailableOptions);
+                await Assert.ThrowsAsync<NpgsqlException>(() =>
+                    worker.PersistBatchAsync(unavailableDb, leased, CancellationToken.None));
+            }
+
+            // PostgreSQL returns and the replacement worker commits, then crashes before acknowledging the file.
+            using (var recoveringProcess = new DurableTelemetryBuffer(spoolPath))
+            {
+                var recovered = await recoveringProcess.PopRecordsAsync(10, CancellationToken.None);
+                await using var db = new WaterMeterDbContext(CreateOptions());
+                await worker.PersistBatchAsync(db, recovered, CancellationToken.None);
+            }
+
+            // The next process replays the ambiguous commit, then acknowledges the durable file.
+            using (var restartedProcess = new DurableTelemetryBuffer(spoolPath))
+            {
+                var recovered = await restartedProcess.PopRecordsAsync(10, CancellationToken.None);
+                await using var db = new WaterMeterDbContext(CreateOptions());
+                Assert.Equal(record.ReportId, Assert.Single(recovered).ReportId);
+                await worker.PersistBatchAsync(db, recovered, CancellationToken.None);
+                await restartedProcess.AcknowledgeAsync(recovered, CancellationToken.None);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(1, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(1, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            Assert.Equal(1, (await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            Assert.Equal(1, (await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            using var emptySpool = new DurableTelemetryBuffer(spoolPath);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(
+                () => emptySpool.PopRecordsAsync(1, cancellation.Token));
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            if (Directory.Exists(spoolPath)) Directory.Delete(spoolPath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit()
+    {
+        var serial = $"report-replay-{Guid.NewGuid():N}";
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var receivedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+            var frozenPayload = new byte[DailyFrozenPayloadParser.PayloadLength];
+            frozenPayload[4] = 10;
+            var alarmPayload = new byte[] { 0x02, 0x00, 0x08 };
+            var eventPayload = new byte[TerminalEventParser.PayloadLength];
+            for (var index = 0; index < TerminalEventParser.EventCount; index++)
+            {
+                var offset = index * TerminalEventParser.EventRecordLength;
+                new byte[] { 0x26, 0x10, 0x14, 0x12, 0x00, 0x00 }.CopyTo(eventPayload, offset);
+                if (index == 0)
+                    System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(eventPayload.AsSpan(offset + 6, 2), 1);
+            }
+
+            var reports = new[]
+            {
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB05C,
+                    ReportIdentity.Create(deviceId, 0xB05C, frozenPayload, receivedAt), frozenPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB070,
+                    ReportIdentity.Create(deviceId, 0xB070, alarmPayload, receivedAt), alarmPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0x70EE,
+                    ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt), eventPayload, receivedAt, receivedAt)
+            };
+            var worker = new WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor(
+                null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor>.Instance);
+
+            for (var replay = 0; replay < 2; replay++)
+            {
+                await using var db = new WaterMeterDbContext(CreateOptions());
+                await worker.PersistBatchAsync(db, reports, CancellationToken.None);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(1, await verify.DailyFrozenLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(1, await verify.DeviceDailyFrozenSnapshots.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(3, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).MeterRemoved);
+            Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).LowBattery);
         }
         finally
         {

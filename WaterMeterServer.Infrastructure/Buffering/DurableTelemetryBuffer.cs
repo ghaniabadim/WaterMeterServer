@@ -5,12 +5,15 @@ using NodaTime;
 using NodaTime.Text;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
+using System.Diagnostics.Metrics;
 
 namespace WaterMeterServer.Infrastructure.Buffering;
 
 // Single consumer. Reading leases records; acknowledgement follows the database commit.
 public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
 {
+    private static readonly Meter Metrics = new("WaterMeterServer.TelemetrySpool", "1.0.0");
+    private static readonly Counter<long> RejectedCounter = Metrics.CreateCounter<long>("telemetry.spool.rejected");
     private readonly string _directory;
     private readonly long _maximumBytes;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -24,6 +27,13 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         Directory.CreateDirectory(_directory);
         _owner = new FileStream(Path.Combine(_directory, ".owner"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
+        Metrics.CreateObservableGauge("telemetry.spool.records", () => Directory.EnumerateFiles(_directory, "*.json").LongCount());
+        Metrics.CreateObservableGauge("telemetry.spool.bytes", () => Directory.EnumerateFiles(_directory, "*.json").Sum(file => new FileInfo(file).Length), "By");
+        Metrics.CreateObservableGauge("telemetry.spool.oldest.age", () =>
+        {
+            var oldest = Directory.EnumerateFiles(_directory, "*.json").Select(File.GetCreationTimeUtc).DefaultIfEmpty(DateTime.UtcNow).Min();
+            return Math.Max(0, (DateTime.UtcNow - oldest).TotalSeconds);
+        }, "s");
         // A temporary file is never acknowledged as accepted. It can only be left by a
         // process crash before the atomic rename, so it is safe to remove at startup.
         foreach (var temporary in Directory.EnumerateFiles(_directory, "*.json.tmp"))
@@ -41,7 +51,10 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
             var used = Directory.EnumerateFiles(_directory, "*.json")
                 .Sum(file => new FileInfo(file).Length);
             if (bytes.Length > _maximumBytes - used)
+            {
+                RejectedCounter.Add(1);
                 throw new IOException("Telemetry spool capacity reached; record was not accepted.");
+            }
             var temporary = path + ".tmp";
             try
             {
@@ -69,7 +82,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
             await _gate.WaitAsync(stoppingToken);
             try
             {
-                var files = Directory.EnumerateFiles(_directory, "*.json").Take(maxCount).ToArray();
+            var files = Directory.EnumerateFiles(_directory, "*.json").OrderBy(File.GetCreationTimeUtc).Take(maxCount).ToArray();
                 if (files.Length > 0)
                 {
                     var records = new List<TelemetryRecord>();
@@ -100,7 +113,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
 
     private string PathFor(TelemetryRecord record)
     {
-        var key = $"{record.DeviceId}:{InstantPattern.ExtendedIso.Format(record.RecordedAt)}";
+        var key = record.ReportId ?? $"{record.DeviceId}:{InstantPattern.ExtendedIso.Format(record.RecordedAt)}";
         return Path.Combine(_directory, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))) + ".json");
     }
 
@@ -111,14 +124,14 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
     }
 
     public sealed record Envelope(int Version, long DeviceId, string RecordedAt, string TerminalTime,
-        int SignalStrength, uint PumpRunningTime, double[] Values)
+        int SignalStrength, uint PumpRunningTime, double[] Values, string? ReportId = null)
     {
         public static Envelope From(TelemetryRecord r) => new(1, r.DeviceId,
             InstantPattern.ExtendedIso.Format(r.RecordedAt), InstantPattern.ExtendedIso.Format(r.TerminalTime),
             r.SignalStrength, r.PumpRunningTime,
             [r.MainVoltage, r.BackupVoltage, r.PositiveCumulative, r.ReverseCumulative,
              r.InstantaneousFlow, r.RemainingAmount, r.RemainingAllowance, r.AdditionalUsage,
-             r.MaxDailyTraffic, r.AvgDailyFlowRate]);
+             r.MaxDailyTraffic, r.AvgDailyFlowRate], r.ReportId);
 
         public TelemetryRecord ToRecord()
         {
@@ -126,7 +139,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                 throw new InvalidDataException("Unsupported telemetry spool format.");
             return new TelemetryRecord
             {
-                DeviceId = DeviceId, RecordedAt = InstantPattern.ExtendedIso.Parse(RecordedAt).Value,
+                DeviceId = DeviceId, ReportId = ReportId, RecordedAt = InstantPattern.ExtendedIso.Parse(RecordedAt).Value,
                 TerminalTime = InstantPattern.ExtendedIso.Parse(TerminalTime).Value,
                 SignalStrength = SignalStrength, PumpRunningTime = PumpRunningTime,
                 MainVoltage = Values[0], BackupVoltage = Values[1], PositiveCumulative = Values[2],

@@ -13,7 +13,12 @@ namespace WaterMeterServer.Protocol
                 throw new ArgumentException(
                     $"70F2 payload must be exactly {PayloadLength70F2} bytes.", nameof(data));
 
-            var record = new TelemetryRecord { DeviceId = deviceId, RecordedAt = Utils.DateTimeToInstant( DateTime.UtcNow) };
+            var record = new TelemetryRecord
+            {
+                DeviceId = deviceId,
+                ReportId = ReportIdentity.Create(deviceId, 0x70F2, data),
+                RecordedAt = Utils.DateTimeToInstant(DateTime.UtcNow)
+            };
 
             // 1. Terminal clock (6 Bytes - YYMMDDhhmmss BCD)
             record.TerminalTime = Utils.DateTimeToInstant(ParseBcdDateTime(data.Slice(0, 6)));

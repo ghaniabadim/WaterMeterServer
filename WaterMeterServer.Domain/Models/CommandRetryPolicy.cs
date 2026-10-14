@@ -1,4 +1,5 @@
 using WaterMeterServer.Domain.Constants;
+using WaterMeterServer.Domain.Entities;
 
 namespace WaterMeterServer.Domain.Models;
 
@@ -14,4 +15,17 @@ public static class CommandRetryPolicy
             ProtocolConstants.FunCodeReadData or
             ProtocolConstants.FunCodeReadRecordsByTime or
             ProtocolConstants.FunCodeReadRecentRecords;
+
+    public static DeviceCommandStatus? GetExpiredStatus(
+        bool wasSent,
+        byte functionCode,
+        int completedAttempts)
+    {
+        if (!wasSent)
+            return DeviceCommandStatus.QueueExpired;
+
+        return CanRetry(functionCode, completedAttempts)
+            ? null
+            : DeviceCommandStatus.Timeout;
+    }
 }

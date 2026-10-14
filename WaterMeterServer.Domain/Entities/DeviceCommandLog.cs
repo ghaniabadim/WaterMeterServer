@@ -13,6 +13,7 @@ namespace WaterMeterServer.Domain.Entities
         Cancelled,
         DuplicateResponse,
         SequenceMismatch,
+        QueueExpired
     };
     public class DeviceCommandLog
     {
@@ -31,5 +32,6 @@ namespace WaterMeterServer.Domain.Entities
         public Instant CreatedAt { get; set; } 
         public Instant SentAt { get; set; }
         public Instant? RespondedAt { get; set; }
+        public ICollection<DeviceCommandAttempt> Attempts { get; set; } = new List<DeviceCommandAttempt>();
     }
 }

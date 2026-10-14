@@ -62,12 +62,10 @@ public static class SmartCommandEndpoints
         }));
 
         api.MapPost("/meters/{serialNumber}/commands", async (
-            string serialNumber, SmartCommandRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            string serialNumber, SmartCommandRequest request,
+            WaterMeterServer.Application.Services.CommandSubmissionService submissions,
+            CancellationToken ct) =>
         {
-            var device = await db.Devices.SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
-            if (device is null)
-                return Results.NotFound(new { message = "کنتور پیدا نشد." });
-
             var operation = request.Operation?.Trim();
             if (operation is not ("read" or "write" or "readByStartTime" or "readByRecords"))
                 return Results.BadRequest(new { message = "عملیات نامعتبر است. از کاتالوگ API استفاده کنید." });
@@ -127,24 +125,18 @@ public static class SmartCommandEndpoints
                     break;
             }
 
-            var now = SystemClock.Instance.GetCurrentInstant();
-            var log = new DeviceCommandLog
-            {
-                DeviceId = device.Id,
-                FunctionCode = functionCode,
-                CommandId = definition.Id,
-                RequestPayload = payload,
-                Status = DeviceCommandStatus.Pending,
-                CreatedAt = now,
-                SentAt = Instant.MaxValue
-            };
-            db.DeviceCommandLogs.Add(log);
-            device.HasPendingCommands = true;
-            await db.SaveChangesAsync(ct);
+            var result = await submissions.SubmitAsync(
+                serialNumber,
+                functionCode,
+                [new WaterMeterServer.Application.Services.CommandSubmissionItem(definition.Id, payload)],
+                ct);
+            if (!result.Found)
+                return Results.NotFound(new { message = "کنتور پیدا نشد." });
+            var requestId = result.RequestIds[0];
 
-            return Results.Accepted($"/api/requests/{log.Id}", new
+            return Results.Accepted($"/api/requests/{requestId}", new
             {
-                requestId = log.Id, meter = serialNumber, operation,
+                requestId, meter = serialNumber, operation,
                 objectName = definition.Name, objectId = $"0x{definition.Id:X4}",
                 status = "Pending"
             });

@@ -93,6 +93,7 @@ namespace WorkerService
 
             builder.Services.AddScoped<IDeviceRegistry, DeviceRegistry>();
             builder.Services.AddScoped<IFirmwareStorageService, PhysicalFirmwareStorageService>();
+            builder.Services.AddScoped<CommandSubmissionService>();
 
             // 2. سرویس‌های یکتای لایه زیرساخت (Thread-Safe برای ۵۰۰۰ دستگاه)
             builder.Services.AddSingleton<ICryptoService>(_ => new AesCryptoService(aesKey));
@@ -100,6 +101,9 @@ namespace WorkerService
             builder.Services.AddSingleton<ITelemetryBuffer>(_ => new DurableTelemetryBuffer(
                 builder.Configuration["Telemetry:SpoolPath"] ?? "/var/lib/water-meter/telemetry-spool",
                 builder.Configuration.GetValue<long?>("Telemetry:MaxSpoolBytes") ?? 268435456));
+            builder.Services.AddSingleton<IDurableTelemetryReportBuffer>(_ => new DurableTelemetryReportBuffer(
+                Path.Combine(builder.Configuration["Telemetry:SpoolPath"] ?? "/var/lib/water-meter/telemetry-spool", "reports"),
+                builder.Configuration.GetValue<long?>("Telemetry:MaxReportSpoolBytes") ?? 67108864));
 
             // 3. سرویس‌های لایه پروتکل
             builder.Services.AddSingleton(sp => new FrameParser(
@@ -125,11 +129,13 @@ namespace WorkerService
                     tcpMaxConnections,
                     TimeSpan.FromSeconds(tcpIdleTimeoutSeconds),
                     tcpReadBufferBytes,
-                    tcpMaxBufferedBytes));
+                    tcpMaxBufferedBytes,
+                    sp.GetRequiredService<IServiceScopeFactory>()));
 
             // 6. پردازشگرهای پس‌زمینه (بدون تکرار و اورلپ)
             builder.Services.AddHostedService<ServerWorker>();
             builder.Services.AddHostedService<TelemetryBatchProcessor>();
+            builder.Services.AddHostedService<DurableTelemetryReportProcessor>();
             builder.Services.AddHostedService<CommunicationLogWorker>();
             builder.Services.AddHostedService<CommandTimeoutWorker>();
         

@@ -40,7 +40,12 @@ public static class CommandRequestEndpoints
                     x.Id, x.FunctionCode, x.CommandId, x.Status.ToString(), x.AttemptCount,
                     x.ExecutionResult, x.CreatedAt,
                     x.SentAt == Instant.MaxValue ? null : x.SentAt,
-                    x.RespondedAt))
+                    x.RespondedAt,
+                    x.Status == DeviceCommandStatus.Pending
+                        ? (x.SentAt == Instant.MaxValue
+                            ? x.CreatedAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.QueueLifetime)
+                            : x.SentAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.RetryInterval))
+                        : (Instant?)null))
                 .ToListAsync(ct);
             return Results.Ok(requests);
         });
@@ -56,14 +61,29 @@ public static class CommandRequestEndpoints
                     x.Device.SerialNumber,
                     x.FunctionCode,
                     x.CommandId,
-                    x.Status,
+                    Status = x.Status.ToString(),
                     x.AttemptCount,
                     x.ExecutionResult,
                     x.RequestPayload,
                     x.ResponsePayload,
+                    Attempts = x.Attempts.OrderBy(attempt => attempt.AttemptNumber).Select(attempt => new
+                    {
+                        attempt.AttemptNumber,
+                        attempt.SessionId,
+                        attempt.SequenceNumber,
+                        attempt.PreparedAt,
+                        attempt.SentAt,
+                        attempt.Outcome,
+                        attempt.Error
+                    }).ToList(),
                     x.CreatedAt,
                     SentAt = x.SentAt == Instant.MaxValue ? (Instant?)null : x.SentAt,
-                    x.RespondedAt
+                    x.RespondedAt,
+                    NextActionAt = x.Status == DeviceCommandStatus.Pending
+                        ? (x.SentAt == Instant.MaxValue
+                            ? x.CreatedAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.QueueLifetime)
+                            : x.SentAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.RetryInterval))
+                        : (Instant?)null
                 })
                 .SingleOrDefaultAsync(ct);
             return request is null
@@ -73,7 +93,8 @@ public static class CommandRequestEndpoints
 
         api.MapPost("/meters/{serialNumber}/requests", async (
             string serialNumber, CreateCommandRequest request,
-            WaterMeterDbContext db, CancellationToken ct) =>
+            WaterMeterDbContext db, WaterMeterServer.Application.Services.CommandSubmissionService submissions,
+            CancellationToken ct) =>
         {
             if (request.Commands is null || request.Commands.Count == 0 || request.Commands.Count > 5)
                 return Results.BadRequest(new { message = "تعداد درخواست‌ها باید بین ۱ تا ۵ باشد." });
@@ -85,12 +106,7 @@ public static class CommandRequestEndpoints
             if (request.FunctionCode is 0x07 or 0x08 && request.Commands.Count != 1)
                 return Results.BadRequest(new { message = "برای خواندن رکورد (FunctionCode 7/8) در هر درخواست فقط یک فرمان مجاز است." });
 
-            var device = await db.Devices.SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
-            if (device is null)
-                return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
-
-            var now = SystemClock.Instance.GetCurrentInstant();
-            var logs = new List<DeviceCommandLog>();
+            var commands = new List<WaterMeterServer.Application.Services.CommandSubmissionItem>();
             foreach (var item in request.Commands)
             {
                 if (item.CommandId is < 0 or > ushort.MaxValue)
@@ -115,25 +131,28 @@ public static class CommandRequestEndpoints
                 if (request.FunctionCode == 0x08 && payload.Length != 1)
                     return Results.BadRequest(new { message = "برای FunctionCode=8، payload باید یک بایت تعداد رکورد باشد." });
 
-                logs.Add(new DeviceCommandLog
-                {
-                    DeviceId = device.Id,
-                    FunctionCode = request.FunctionCode,
-                    CommandId = item.CommandId,
-                    RequestPayload = payload,
-                    Status = DeviceCommandStatus.Pending,
-                    CreatedAt = now,
-                    SentAt = Instant.MaxValue
-                });
+                commands.Add(new WaterMeterServer.Application.Services.CommandSubmissionItem(item.CommandId, payload));
             }
 
-            await db.DeviceCommandLogs.AddRangeAsync(logs, ct);
-            device.HasPendingCommands = true;
-            await db.SaveChangesAsync(ct);
+            WaterMeterServer.Application.Services.CommandSubmissionResult result;
+            try
+            {
+                result = await submissions.SubmitAsync(serialNumber, request.FunctionCode, commands, ct);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+            if (!result.Found)
+                return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
 
             return Results.Accepted(
-                $"/api/meters/{Uri.EscapeDataString(serialNumber)}/requests",
-                new { meter = device.SerialNumber, status = "Pending", requestIds = logs.Select(x => x.Id) });
+                result.RequestIds.Count == 1
+                    ? $"/api/requests/{result.RequestIds[0]}"
+                    : $"/api/meters/{Uri.EscapeDataString(serialNumber)}/requests",
+                new { meter = result.SerialNumber, status = "Pending",
+                    requestId = result.RequestIds.Count == 1 ? result.RequestIds[0] : (long?)null,
+                    requestIds = result.RequestIds });
         });
 
         return endpoints;
@@ -143,5 +162,5 @@ public static class CommandRequestEndpoints
     public sealed record CommandItem(int CommandId, string? PayloadBase64);
     public sealed record MeterSummary(long Id, string SerialNumber, short Status, Instant? LastSeenAt, bool HasPendingCommands);
     public sealed record CommandRequestSummary(long Id, byte FunctionCode, int CommandId, string Status,
-        int AttemptCount, string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt);
+        int AttemptCount, string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt, Instant? NextActionAt);
 }

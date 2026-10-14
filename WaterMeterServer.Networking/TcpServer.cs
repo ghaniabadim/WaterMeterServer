@@ -1,4 +1,6 @@
 ﻿using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.EntityFrameworkCore;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -12,6 +14,8 @@ using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Protocol;
+using WaterMeterServer.Infrastructure.Persistence;
+using NodaTime;
 
 namespace WaterMeterServer.Networking
 {
@@ -24,6 +28,7 @@ namespace WaterMeterServer.Networking
         private readonly LogQueue _logQueue;
         private readonly SystemEventLogger _systemEventLogger;
         private readonly ISessionManager _sessionManager;
+        private readonly IServiceScopeFactory? _scopeFactory;
         private readonly SemaphoreSlim _connectionSlots;
         private readonly TimeSpan _idleTimeout;
         private readonly int _readBufferBytes;
@@ -41,7 +46,8 @@ namespace WaterMeterServer.Networking
             int maxConnections,
             TimeSpan idleTimeout,
             int readBufferBytes,
-            int maxBufferedBytes = 65536)
+            int maxBufferedBytes = 65536,
+            IServiceScopeFactory? scopeFactory = null)
         {
             if (maxConnections <= 0)
                 throw new ArgumentOutOfRangeException(nameof(maxConnections));
@@ -60,6 +66,7 @@ namespace WaterMeterServer.Networking
             _logQueue = logQueue;
             _systemEventLogger = systemEventLogger;
             _sessionManager = sessionManager;
+            _scopeFactory = scopeFactory;
             _connectionSlots = new SemaphoreSlim(maxConnections, maxConnections);
             _idleTimeout = idleTimeout;
             _readBufferBytes = readBufferBytes;
@@ -178,6 +185,8 @@ namespace WaterMeterServer.Networking
             }
             catch (Exception ex)
             {
+                await FinalizePreparedCommandAttemptsAsync(
+                    context, sent: context.PreparedCommandsFlushed, error: ex.Message);
                 _logger.LogError(ex, "Connection error for {Ip}", context.RemoteEndPoint);
                 await _systemEventLogger.LogEventAsync(
                     WaterMeterServer.Domain.Entities.LogLevel.Error,
@@ -324,6 +333,8 @@ namespace WaterMeterServer.Networking
                             {
                                 await context.Writer.WriteAsync(response, cancellationToken);
                                 await context.Writer.FlushAsync(cancellationToken);
+                                context.PreparedCommandsFlushed = context.PreparedCommandAttemptIds.Count > 0;
+                                await FinalizePreparedCommandAttemptsAsync(context, sent: true, error: null);
 
                                 await _logQueue.Writer.WriteAsync(new CommunicationLog
                                 {
@@ -367,6 +378,41 @@ namespace WaterMeterServer.Networking
                 {
                     context.Reader.AdvanceTo(buffer.Start, buffer.End);
                 }
+            }
+        }
+
+        private async Task FinalizePreparedCommandAttemptsAsync(ConnectionContext context, bool sent, string? error)
+        {
+            if (context.PreparedCommandAttemptIds.Count == 0) return;
+            if (_scopeFactory is null)
+                throw new InvalidOperationException("A service scope factory is required to finalize command attempts.");
+            var attemptIds = context.PreparedCommandAttemptIds.ToArray();
+            try
+            {
+                using var scope = _scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
+                var attempts = await db.DeviceCommandAttempts
+                    .Include(x => x.DeviceCommandLog)
+                    .Where(x => attemptIds.Contains(x.Id) && x.Outcome == "Prepared")
+                    .ToListAsync();
+                var now = SystemClock.Instance.GetCurrentInstant();
+                foreach (var attempt in attempts)
+                {
+                    attempt.Outcome = sent ? "Sent" : "WriteFailedUnknown";
+                    attempt.SentAt = sent ? now : null;
+                    attempt.Error = sent ? null : error;
+                    if (sent) attempt.DeviceCommandLog.SentAt = now;
+                }
+                await db.SaveChangesAsync();
+                context.PreparedCommandAttemptIds.Clear();
+                context.PreparedCommandsFlushed = false;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex,
+                    "Could not finalize {Count} prepared command attempt(s); their outcome remains ambiguous.",
+                    attemptIds.Length);
+                throw;
             }
         }
 

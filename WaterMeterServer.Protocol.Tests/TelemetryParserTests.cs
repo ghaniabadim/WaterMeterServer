@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using WaterMeterServer.Domain.Constants;
+using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Protocol;
 
@@ -25,6 +27,18 @@ public sealed class TelemetryParserTests
         Assert.Equal(4, CommandRetryPolicy.MaximumAttempts);
         Assert.Equal(TimeSpan.FromSeconds(30), CommandRetryPolicy.RetryInterval);
         Assert.Equal(TimeSpan.FromMinutes(10), CommandRetryPolicy.QueueLifetime);
+    }
+
+    [Fact]
+    public void CommandRetryPolicy_DistinguishesQueueExpiryFromResponseTimeout()
+    {
+        Assert.Equal(DeviceCommandStatus.QueueExpired,
+            CommandRetryPolicy.GetExpiredStatus(false, ProtocolConstants.FunCodeReadData, 0));
+        Assert.Null(CommandRetryPolicy.GetExpiredStatus(true, ProtocolConstants.FunCodeReadData, 1));
+        Assert.Equal(DeviceCommandStatus.Timeout,
+            CommandRetryPolicy.GetExpiredStatus(true, ProtocolConstants.FunCodeReadData, CommandRetryPolicy.MaximumAttempts));
+        Assert.Equal(DeviceCommandStatus.Timeout,
+            CommandRetryPolicy.GetExpiredStatus(true, ProtocolConstants.FunCodeWriteData, 1));
     }
 
     [Theory]
@@ -78,6 +92,21 @@ public sealed class TelemetryParserTests
         Assert.Equal(0.2, result.AdditionalUsage, 6);
         Assert.Equal(-0.03, result.MaxDailyTraffic, 6);
         Assert.Equal(16.0, result.AvgDailyFlowRate, 6);
+    }
+
+    [Fact]
+    public void Parse70F2_ReportIdIsStableAcrossReconnectsWhileReceiveTimeChanges()
+    {
+        var payload = new byte[TelemetryParser.PayloadLength70F2];
+        new byte[] { 0x24, 0x01, 0x02, 0x03, 0x04, 0x05 }.CopyTo(payload, 0);
+        var first = TelemetryParser.Parse70F2(payload, 42);
+        Thread.Sleep(2);
+        var replay = TelemetryParser.Parse70F2(payload, 42);
+        var otherDevice = TelemetryParser.Parse70F2(payload, 43);
+
+        Assert.NotEqual(first.RecordedAt, replay.RecordedAt);
+        Assert.Equal(first.ReportId, replay.ReportId);
+        Assert.NotEqual(first.ReportId, otherDevice.ReportId);
     }
 
     [Theory]
