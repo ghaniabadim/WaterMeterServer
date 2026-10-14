@@ -1,0 +1,69 @@
+# آمادگی تحویل و عملیات — وضعیت محلی
+
+این سند وضعیت کد و روش‌های قابل‌آزمون محلی را ثبت می‌کند؛ دستورالعمل تغییر VPS یا دیتابیس عملیاتی نیست. محیط اجراشده برای اعتبارسنجی این گزارش، Composeهای تست و داده‌های synthetic بوده‌اند.
+
+## Schema و migration
+
+EF model در `WaterMeterServer.Infrastructure/Persistence/WaterMeterDbContext.cs` است؛ migrationهای نسخه‌دار در `WaterMeterServer.Infrastructure/Persistence/Migrations/` نگهداری می‌شوند. فهرست جاری:
+
+1. `20261013171107_InitialSchema`
+2. `20261013182628_AddCommandAttemptAndRevision`
+3. `20261014120000_AddStableReportIds`
+4. `20261014150000_AddDeviceCommandAttempts`
+5. `20261014170000_RepairDeviceCommandAttemptSessionId`
+6. `20261014200000_AddCommandIdempotency`
+
+Compose تست `Database__ApplyMigrationsOnStartup=true` دارد و روی DB خالی اجرا شده است. Compose عادی و Compose سرور مقدار پیش‌فرض `false` دارند. اگر گزینه روی startup فعال شود، برنامه migrationهای ثبت‌شده را با `MigrateAsync` اجرا می‌کند و safety check migration اولیه را اعمال می‌کند. اجرای موفق روی DB خالی، اثبات upgrade از schema عملیاتی legacy نیست؛ snapshot قابل‌اعتماد از آن schema هنوز در دسترس نیست. پیش از هر upgrade از دیتابیس موجود، baseline و تطبیق schema لازم است.
+
+## Backup و restore برای Compose محلی
+
+نمونهٔ زیر فقط برای دیتابیس محلیِ Compose عادی است. ابتدا سرویس‌ها را بالا بیاورید و سپس dump را بگیرید؛ backup را قبل از `down` تهیه کنید:
+
+```sh
+docker compose up -d --wait
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  > ./watermeter-local-backup.sql
+test -s ./watermeter-local-backup.sql
+```
+
+restore را فقط به یک PostgreSQL تازه و خالی که مختص restore آزمایشی است انجام دهید؛ فرمان زیر را روی دیتابیس Compose موجود یا دارای جدول اجرا نکنید. dump باید از source مورداعتماد باشد:
+
+```sh
+docker compose exec -T postgres sh -c \
+  'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' \
+  < ./watermeter-local-backup.sql
+```
+
+پس از اتمام کار، سرویس‌ها را بدون حذف volumeها متوقف کنید:
+
+```sh
+docker compose down
+```
+
+این dump فقط PostgreSQL را پوشش می‌دهد؛ volumeهای `firmware-data` و `telemetry-spool` جدا هستند. راهبرد backup/restore هماهنگ و آزموده‌شده برای دیتابیس و این volumeها هنوز آمادهٔ تحویل عملیاتی نیست. فایل dump ممکن است دادهٔ حساس داشته باشد؛ آن را در Git یا پوشهٔ اشتراکی commit نکنید.
+
+## Rollback و recovery
+
+rollback نسخهٔ برنامه باید با سازگاری schema بررسی شود. در وضعیت فعلی، migration از schema legacy روی snapshot عملیاتی آزمایش نشده و runbook rollback عملیاتی وجود ندارد. روش بازیابی قابل‌آزمون فعلی، restore dump در DB محلی تازه و تطبیق application/tests روی آن است؛ `down -v` جایگزین rollback نیست و فقط volumeهای test project disposable را حذف می‌کند.
+
+## Security و API audit
+
+- API key و login اولیه از configuration می‌آیند؛ مقدار secret را در source، log، README، shell history مشترک یا Compose committed نگذارید. فایل‌های `.env`/`.env.server` محلی‌اند.
+- endpointهای API scope نقش و tenant فعال دارند؛ Reader فقط GET/HEAD مجاز است. E2E کنترل جداسازی tenant، نقش Reader و ثبت فرمان/firmware را بررسی می‌کند.
+- audit فعلی عملیات پذیرفته‌شدهٔ فرمان و firmware، ردهای authentication/role/tenant و ردهای حساس HTTP 400/409 را در `system_event_logs` ثبت می‌کند. بدنه و payload درخواست در rejection audit درج نمی‌شود.
+- retention رخدادها، raw telemetry و communication logs هنوز policy ندارد؛ job پاکسازی هم پیاده‌سازی نشده است. قبل از تعیین دورهٔ نگهداری یا اجرای delete job، مالک داده باید مدت/استثنا/دسترسی/نیاز قانونی را مشخص کند. هیچ عدد retention از روی فرض انتخاب نشده است.
+- دادهٔ audit از API فعلی برای مصرف‌کنندهٔ عمومی expose نشده است؛ role و دسترسی DB برای اپراتورها باید هنگام تحویل واقعی جداگانه بازبینی شود.
+
+## Health، metrics و alerting
+
+- `/healthz` پاسخ زنده‌بودن HTTP process را می‌دهد؛ readiness دیتابیس، TCP listener و pipeline را ارزیابی نمی‌کند.
+- `TelemetryBatchProcessor`, `DurableTelemetryReportProcessor` و spoolها `System.Diagnostics.Metrics` برای retry، latency، degraded state، تعداد/حجم/سن spool و rejection تعریف می‌کنند.
+- در WorkerService فعلی Meter exporter یا scrape endpoint نصب/ثبت نشده است؛ ابزار بیرونی این instrumentها را از process جمع نمی‌کند. حدآستانه و alert عملیاتی هم تعریف نشده‌اند.
+- آزمون بار آخر در Compose ایزوله ۵۰۰۰ session هم‌زمان و ۱۴۵۰۰ report را persist کرد. cadence هدف ۲۰ ثانیه در اجرا ۶۸٫۷ ثانیه شد؛ این خروجی ظرفیت مشاهده‌شده است، نه SLO تأییدشده.
+
+## خروجی‌های معتبر و باز
+
+- آزمون Compose استاندارد: Protocol **۱۲۲/۱۲۲**، Infrastructure **۱۳/۱۳** و E2E **۲/۲**؛ آزمون بار ۱/۱ موفق و فقط با wrapper مستقل اجرا می‌شود.
+- دستور Compose load: `./scripts/run-docker-load-test.sh`. این wrapper فقط container/volumeهای دارای project `aria-sanjesh-mdm-load` را reset می‌کند.
+- migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، retention، exporter/alerting، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
+- تصمیم retry روی اتصال read ساکت هنوز نیازمند انتخاب محصول است. تا آن تصمیم، رفتار فعلی با فریم بعدی کنتور می‌ماند.

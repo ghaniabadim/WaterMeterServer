@@ -1,0 +1,45 @@
+# معماری جاری سامانه
+
+این دیاگرام وضعیت source در ۱۵ اکتبر ۲۰۲۶ را نشان می‌دهد. فایل PDF موجود در `Protocol Docs/` مرجع معماری هدف است؛ این دیاگرام جریان پیاده‌سازی جاری را مستند می‌کند.
+
+```mermaid
+flowchart LR
+    Meter[کنتور / Terminal]
+    Client[کاربر API]
+    Tcp[TcpServer]
+    Parser[FrameParser و Protocol]
+    Session[SessionManager singleton]
+    Dispatcher[FrameDispatcher]
+    TelemetryBuffer[صف بادوام telemetry/report]
+    TelemetryWorker[TelemetryBatchProcessor و DurableTelemetryReportProcessor]
+    Api[HTTP API و middleware احراز هویت/tenant]
+    Submit[CommandSubmissionService]
+    Timeout[CommandTimeoutWorker]
+    Firmware[Firmware storage]
+    Db[(PostgreSQL)]
+    Audit[system_event_logs / ApiAudit]
+
+    Meter <-->|TCP frames| Tcp
+    Tcp --> Parser --> Session --> Dispatcher
+    Dispatcher --> TelemetryBuffer --> TelemetryWorker --> Db
+    Dispatcher <--> Db
+    Client --> Api --> Submit --> Db
+    Api --> Audit
+    Timeout --> Db
+    Db --> Dispatcher
+    Api --> Firmware
+    Firmware --> Dispatcher
+```
+
+## مرزهای اجرا
+
+- **TCP و پروتکل:** `WaterMeterServer.Networking/TcpServer.cs` اتصال‌ها، buffering و shutdown را مدیریت می‌کند؛ `WaterMeterServer.Protocol` قاب‌بندی و parsing را مستقل از ذخیره‌سازی نگه می‌دارد.
+- **نشست و dispatch:** `SessionManager` به‌صورت singleton در process ثبت شده است. `FrameDispatcher` handshake، telemetry، فرمان و FOTA را هماهنگ می‌کند. state نشست در حافظهٔ همان process است.
+- **دوام telemetry:** ورودی‌های telemetry/report در bufferهای محلی بادوام صف می‌شوند و workerها آن‌ها را در PostgreSQL persist/aggregate می‌کنند. spool روی volume محلی کانتینر نگهداری می‌شود؛ backup دیتابیس به‌تنهایی backup فایل‌های spool و firmware نیست.
+- **API و فرمان:** middleware نقش و tenant فعال را resolve می‌کند. هر دو endpoint ثبت فرمان به `CommandSubmissionService` مشترک می‌رسند؛ HTTP 202 یعنی درخواست پذیرفته شده و نتیجهٔ کنتور هنوز Pending می‌تواند باشد.
+- **Timeout و retry فرمان:** worker وضعیت فرمان‌های منقضی را به‌روز می‌کند. read retry کنونی با frame جدید کنتور فعال می‌شود؛ retry server-initiated روی اتصال ساکت تصمیم باز کاربر است.
+- **Firmware و audit:** فایل firmware در storage جداگانه نگهداری می‌شود و مسیر/درخواست در PostgreSQL است. رخدادهای پایهٔ عملیات حساس API در `system_event_logs` ثبت می‌شوند؛ retention و سایر تغییرات مدیریتی هنوز تعیین/پیاده‌سازی نشده‌اند.
+
+## محدودیت‌های معماری جاری
+
+PostgreSQL یک dependency مشترک برای API و WorkerService است؛ مرزبندی schemaهای کامل کاربران/اولتراسونیک هنوز در محدودهٔ فعلی نیست. endpoint `/healthz` فقط پاسخ HTTP process را نشان می‌دهد و health check وابستگی PostgreSQL یا سلامت صف را تضمین نمی‌کند. .NET `System.Diagnostics.Metrics` instrumentهایی برای retry، persistence و spool تعریف کرده است، ولی در برنامه exporter/scrape endpoint ثبت نشده؛ `/metrics` وجود ندارد.

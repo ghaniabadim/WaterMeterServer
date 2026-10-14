@@ -1,0 +1,62 @@
+# Aria Sanjesh MDM
+
+سرور TCP برای کنتورهای آب الکترومغناطیسی، API مدیریت فرمان، ذخیره‌سازی PostgreSQL و ابزارهای شبیه‌سازی. محدودهٔ فعلی پروتکل راه‌دور V0.3 است؛ جزئیات وضعیت و موارد باز در [نقشه‌راه](docs/agent-implementation-roadmap-fa.md) و [گزارش وضعیت](docs/implementation-status-fa.md) آمده است.
+
+## پیش‌نیاز
+
+- .NET SDK 10 برای build/test پروژه‌های سرور و پروتکل
+- Docker Engine و Docker Compose plugin برای اجرای PostgreSQL و آزمون‌های ایزوله
+- Windows برای build و اجرای `WaterMeterServer.FotaClient` (WinForms)
+
+## Build و آزمون سریع
+
+از ریشهٔ مخزن:
+
+```sh
+dotnet restore WaterMeterServer.slnx
+dotnet build WaterMeterServer.WorkerService/WorkerService.csproj
+dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj
+```
+
+آزمون‌های PostgreSQL و API-to-TCP را در Compose تست اجرا کنید:
+
+```sh
+docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml \
+  up --build --abort-on-container-exit --exit-code-from test-runner
+```
+
+آزمون بار ۵۰۰۰ کنتور از Compose، دیتابیس و volumeهای جداگانه استفاده می‌کند. wrapper قبل از اجرا فقط volumeهای disposable همان پروژهٔ load را reset می‌کند:
+
+```sh
+./scripts/run-docker-load-test.sh
+```
+
+راهنمای جزئی‌تر در [آزمون Docker](docs/local-docker-test-fa.md) است.
+
+## اجرای محلی با Docker
+
+برای اجرای محلی، از `.env.example` یک `.env` بسازید و همهٔ مقادیر نمونه را با secrets مستقل و آزمایشی جایگزین کنید:
+
+```sh
+cp .env.example .env
+# .env را ویرایش کنید و مقادیر CHANGE_ME را جایگزین کنید
+docker compose up --build -d
+docker compose logs -f water-meter-server
+```
+
+سرویس API مسیر `/healthz` و API نسخه‌دار `/api/v1` را ارائه می‌کند؛ TCP و API روی پورت‌های تنظیم‌شده در `.env` گوش می‌دهند. migration در Compose عادی خاموش است. برای دیتابیس خالی و محلی می‌توان `APPLY_DATABASE_MIGRATIONS_ON_STARTUP=true` را صریحاً فعال کرد؛ برای دیتابیسی که قبلاً schema یا داده دارد، ابتدا snapshot و تطبیق مستقل لازم است.
+
+فرمان `docker compose down` سرویس‌های محلی را متوقف می‌کند و volumeها را نگه می‌دارد. `down -v` داده‌های volumeها را حذف می‌کند؛ آن را فقط برای پروژهٔ تستی که volumeهایش disposable هستند اجرا کنید. راهنمای backup/restore محلی و محدودیت‌های عملیاتی در [آمادگی تحویل و عملیات](docs/operations-readiness-fa.md) آمده است.
+
+## شبیه‌ساز
+
+`WaterMeterServer.FotaSimulator` ابزار CLI شبیه‌ساز terminal/FOTA است. سناریوها، گزینه‌ها و پیش‌نیازها در [راهنمای شبیه‌ساز](WaterMeterServer.FotaSimulator/README.md) آمده‌اند. آن را فقط به WorkerService و دیتابیس آزمایشی وصل کنید.
+
+## اسناد اصلی
+
+- [معماری جاری](docs/architecture-current-fa.md)
+- [وضعیت پیاده‌سازی](docs/implementation-status-fa.md)
+- [راهنمای توسعه محلی](docs/راهنمای-مهاجرت-و-بازیابی-سامانه.md)
+- [آمادگی تحویل و عملیات](docs/operations-readiness-fa.md)
+- [ماتریس قرارداد پروتکل](docs/protocol-contract-matrix-fa.md)
+- [محیط آزمون Docker](docs/local-docker-test-fa.md)

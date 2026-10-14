@@ -31,18 +31,23 @@ curl -H "X-Api-Key: YOUR_API_KEY" http://localhost:5080/api/meters
 docker compose cp ./my-firmware.bin water-meter-server:/var/lib/water-meter/firmware/
 ```
 
-## توقف و پشتیبان‌گیری
+## پشتیبان‌گیری و توقف محیط محلی
 
 ```bash
+docker compose up -d --wait
+docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > watermeter-local-backup.sql
+test -s watermeter-local-backup.sql
 docker compose down
-docker compose exec postgres pg_dump -U watermeter watermeter > watermeter-backup.sql
 ```
 
-برای حذف داده‌های دیتابیس و Firmware، باید به‌صورت صریح volumeها را حذف کنید:
+این dump فقط PostgreSQL را پوشش می‌دهد؛ Firmware و telemetry spool در volumeهای جدا هستند. restore را فقط به یک PostgreSQL تازه و خالی که مختص restore آزمایشی است انجام دهید؛ دستور زیر روی دیتابیس Compose موجود، اگر دارای جدول باشد، اجرا نشود. پیش از restore از معتبر و مورداعتماد بودن dump مطمئن شوید:
 
 ```bash
-docker compose down -v
+docker compose up -d --wait
+docker compose exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < watermeter-local-backup.sql
 ```
+
+`docker compose down -v` حجم‌های PostgreSQL، firmware و spool را حذف می‌کند. از آن برای Compose عادی یا محیط استقرار استفاده نکنید؛ فقط پروژهٔ تستی با volumeهای disposable را reset کنید.
 
 ## آزمون PostgreSQL ایزوله
 
@@ -60,4 +65,4 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down -v
 ```
 
-در محیط استقرار `Database:ApplyMigrationsOnStartup` به‌طور پیش‌فرض خاموش است. migration اولیه فقط روی دیتابیس خالی آزمایش شده است؛ روی دیتابیسی که جدول دارد، تا زمان baseline و تطبیق schema فعالش نکنید.
+در Compose عادی/سرور `Database:ApplyMigrationsOnStartup` به‌طور پیش‌فرض خاموش است؛ Compose تست آن را روشن می‌کند. برنامه در صورت فعال بودن migrationهای EF را با `MigrateAsync` اجرا می‌کند. migration اولیه روی DB خالی آزمایش شده است؛ upgrade از schema legacy عملیاتی هنوز ثابت نشده و تا زمان baseline و تطبیق schema گزینه را برای DB دارای جدول فعال نکنید. جزئیات migration، backup، امنیت و موارد باز در `docs/operations-readiness-fa.md` آمده است.

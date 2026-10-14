@@ -10,6 +10,21 @@
 - `docker compose --env-file /dev/null -f docker-compose.yml config` با مقادیر آزمایشی محلی معتبر بود. هیچ فایل env یا مقدار محرمانه‌ای خوانده یا چاپ نشد.
 - هیچ اتصال یا تغییری روی VPS یا دیتابیس عملیاتی انجام نشد.
 
+## مرحلهٔ ۱۰ — مستندات وضعیت و runbook محلی
+
+- README فارسی‌محور برای پیش‌نیازها، build/test محلی، Compose عادی و آزمون بار disposable اضافه شد؛ هشدار reset فقط به volumeهای test project محدود است.
+- دیاگرام معماری جاری و سند آمادگی عملیات اضافه شدند؛ migrationهای واقعی، health/metrics، محدودیت‌های backup، audit و کارهای باز را مطابق کد شرح می‌دهند.
+- DOCKER.md ترتیب backup پیش از توقف سرویس را اصلاح می‌کند و restore را صریحاً به PostgreSQL تازه و خالی محدود می‌کند.
+- راهنمای توسعه، ادعای قدیمی `EnsureCreatedAsync` را اصلاح کرده و زمان بازبینی را به ۱۵ اکتبر ۲۰۲۶ رسانده است.
+- round-trip مستند backup/restore در PostgreSQL 17 موقت و بدون volume پایدار تأیید شد: dump از جدول synthetic گرفته و در DB تازه restore شد؛ ردیف بازیابی‌شده با مقدار مبدأ برابر بود. کانتینر و فایل dump پس از بررسی حذف شدند. این آزمون، backup هماهنگ firmware/spool یا روی DB عملیاتی را پوشش نمی‌دهد.
+
+## مرحلهٔ ۱۰ — مستندات وضعیت و runbook محلی
+
+- README فارسی‌محور برای پیش‌نیازها، build/test محلی، Compose عادی و آزمون بار disposable اضافه شد؛ هشدار reset فقط به volumeهای test project محدود است.
+- دیاگرام معماری جاری و سند آمادگی عملیات اضافه شدند؛ migrationهای واقعی، health/metrics، محدودیت‌های backup، audit و کارهای باز را مطابق کد شرح می‌دهند.
+- DOCKER.md ترتیب backup پیش از توقف سرویس را اصلاح می‌کند و restore را صریحاً به PostgreSQL تازه و خالی محدود می‌کند.
+- راهنمای توسعه، ادعای قدیمی `EnsureCreatedAsync` را اصلاح کرده و زمان بازبینی را به ۱۵ اکتبر ۲۰۲۶ رسانده است.
+
 ## راستی‌آزمایی پس از نصب ابزارها
 
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
