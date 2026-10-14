@@ -398,6 +398,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<string>("ExecutionResult")
                         .HasColumnType("text");
 
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(67)
+                        .HasColumnType("character varying(67)");
+
                     b.Property<byte>("FunctionCode")
                         .HasColumnType("smallint");
 
@@ -428,6 +432,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("DeviceId", "Status", "SentAt");
+
+                    b.HasIndex("DeviceId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
 
                     b.ToTable("device_command_logs", (string)null);
                 });

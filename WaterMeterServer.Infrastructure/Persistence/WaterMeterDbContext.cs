@@ -134,7 +134,11 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Revision)
                     .HasDefaultValue(0)
                     .IsConcurrencyToken();
+                entity.Property(x => x.IdempotencyKey).HasMaxLength(67);
                 entity.HasIndex(x => new { x.DeviceId, x.Status, x.SentAt });
+                entity.HasIndex(x => new { x.DeviceId, x.IdempotencyKey })
+                    .IsUnique()
+                    .HasFilter("\"IdempotencyKey\" IS NOT NULL");
                 entity.Property(x => x.RequestPayload).HasColumnType("bytea");
                 entity.Property(x => x.ResponsePayload).HasColumnType("bytea");
                 entity.HasOne(x => x.Device).WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);

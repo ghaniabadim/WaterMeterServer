@@ -92,10 +92,14 @@ public static class CommandRequestEndpoints
         });
 
         api.MapPost("/meters/{serialNumber}/requests", async (
-            string serialNumber, CreateCommandRequest request,
+            HttpRequest http, string serialNumber, CreateCommandRequest request,
             WaterMeterDbContext db, WaterMeterServer.Application.Services.CommandSubmissionService submissions,
             CancellationToken ct) =>
         {
+            var idempotencyKey = http.Headers["Idempotency-Key"].ToString();
+            if (string.IsNullOrWhiteSpace(idempotencyKey))
+                return Results.BadRequest(new { message = "هدر Idempotency-Key الزامی است." });
+
             if (request.Commands is null || request.Commands.Count == 0 || request.Commands.Count > 5)
                 return Results.BadRequest(new { message = "تعداد درخواست‌ها باید بین ۱ تا ۵ باشد." });
 
@@ -137,7 +141,8 @@ public static class CommandRequestEndpoints
             WaterMeterServer.Application.Services.CommandSubmissionResult result;
             try
             {
-                result = await submissions.SubmitAsync(serialNumber, request.FunctionCode, commands, ct);
+                result = await submissions.SubmitAsync(serialNumber, request.FunctionCode, commands, ct,
+                    idempotencyKey);
             }
             catch (ArgumentException ex)
             {
@@ -145,6 +150,8 @@ public static class CommandRequestEndpoints
             }
             if (!result.Found)
                 return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
+            if (result.IdempotencyConflict)
+                return Results.Conflict(new { message = "Idempotency-Key قبلاً برای محتوای دیگری استفاده شده است." });
 
             return Results.Accepted(
                 result.RequestIds.Count == 1
@@ -152,7 +159,7 @@ public static class CommandRequestEndpoints
                     : $"/api/meters/{Uri.EscapeDataString(serialNumber)}/requests",
                 new { meter = result.SerialNumber, status = "Pending",
                     requestId = result.RequestIds.Count == 1 ? result.RequestIds[0] : (long?)null,
-                    requestIds = result.RequestIds });
+                    requestIds = result.RequestIds, replayed = result.Replayed });
         });
 
         return endpoints;

@@ -57,6 +57,8 @@ public sealed class PostgresMigrationIntegrationTests
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_logs' AND column_name='AttemptCount'"));
         Assert.Equal(1L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_attempts' AND column_name='SessionId'"));
+        Assert.Equal(1L, await ScalarLong(connection,
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_logs' AND column_name='IdempotencyKey'"));
     }
 
     [Fact]
@@ -201,6 +203,56 @@ public sealed class PostgresMigrationIntegrationTests
                 x.DeviceId == deviceId && x.Status == DeviceCommandStatus.Pending &&
                 x.Attempts.Any(a => a.SessionId == 123456 && a.SequenceNumber == 4));
             Assert.Equal(requestId, lateResponseMatch.Id);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_command_submissions_with_same_idempotency_key_return_one_request()
+    {
+        var serial = $"command-idempotency-{Guid.NewGuid():N}";
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var item = new WaterMeterServer.Application.Services.CommandSubmissionItem(0x70DA, [1]);
+            await using var firstDb = new WaterMeterDbContext(CreateOptions());
+            await using var secondDb = new WaterMeterDbContext(CreateOptions());
+            var firstService = new WaterMeterServer.Application.Services.CommandSubmissionService(firstDb);
+            var secondService = new WaterMeterServer.Application.Services.CommandSubmissionService(secondDb);
+            var submissions = await Task.WhenAll(
+                firstService.SubmitAsync(serial, 0x05, [item], CancellationToken.None, "retryable-client-operation"),
+                secondService.SubmitAsync(serial, 0x05, [item], CancellationToken.None, "retryable-client-operation"));
+
+            var requestId = Assert.Single(submissions[0].RequestIds);
+            Assert.Equal(requestId, Assert.Single(submissions[1].RequestIds));
+
+            await using var replayDb = new WaterMeterDbContext(CreateOptions());
+            var replay = await new WaterMeterServer.Application.Services.CommandSubmissionService(replayDb)
+                .SubmitAsync(serial, 0x05, [item], CancellationToken.None, "retryable-client-operation");
+            Assert.True(replay.Replayed);
+            Assert.Equal(requestId, Assert.Single(replay.RequestIds));
+
+            var conflictingReuse = await new WaterMeterServer.Application.Services.CommandSubmissionService(replayDb)
+                .SubmitAsync(serial, 0x05,
+                    [new WaterMeterServer.Application.Services.CommandSubmissionItem(0x70DA, [2])],
+                    CancellationToken.None, "retryable-client-operation");
+            Assert.True(conflictingReuse.IdempotencyConflict);
+
+            Assert.Equal(1, await replayDb.DeviceCommandLogs.CountAsync(x => x.DeviceId == deviceId));
         }
         finally
         {

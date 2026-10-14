@@ -62,10 +62,14 @@ public static class SmartCommandEndpoints
         }));
 
         api.MapPost("/meters/{serialNumber}/commands", async (
-            string serialNumber, SmartCommandRequest request,
+            HttpRequest http, string serialNumber, SmartCommandRequest request,
             WaterMeterServer.Application.Services.CommandSubmissionService submissions,
             CancellationToken ct) =>
         {
+            var idempotencyKey = http.Headers["Idempotency-Key"].ToString();
+            if (string.IsNullOrWhiteSpace(idempotencyKey))
+                return Results.BadRequest(new { message = "هدر Idempotency-Key الزامی است." });
+
             var operation = request.Operation?.Trim();
             if (operation is not ("read" or "write" or "readByStartTime" or "readByRecords"))
                 return Results.BadRequest(new { message = "عملیات نامعتبر است. از کاتالوگ API استفاده کنید." });
@@ -125,20 +129,31 @@ public static class SmartCommandEndpoints
                     break;
             }
 
-            var result = await submissions.SubmitAsync(
-                serialNumber,
-                functionCode,
-                [new WaterMeterServer.Application.Services.CommandSubmissionItem(definition.Id, payload)],
-                ct);
+            WaterMeterServer.Application.Services.CommandSubmissionResult result;
+            try
+            {
+                result = await submissions.SubmitAsync(
+                    serialNumber,
+                    functionCode,
+                    [new WaterMeterServer.Application.Services.CommandSubmissionItem(definition.Id, payload)],
+                    ct,
+                    idempotencyKey);
+            }
+            catch (ArgumentException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
             if (!result.Found)
                 return Results.NotFound(new { message = "کنتور پیدا نشد." });
+            if (result.IdempotencyConflict)
+                return Results.Conflict(new { message = "Idempotency-Key قبلاً برای محتوای دیگری استفاده شده است." });
             var requestId = result.RequestIds[0];
 
             return Results.Accepted($"/api/requests/{requestId}", new
             {
                 requestId, meter = serialNumber, operation,
                 objectName = definition.Name, objectId = $"0x{definition.Id:X4}",
-                status = "Pending"
+                status = "Pending", replayed = result.Replayed
             });
         });
 

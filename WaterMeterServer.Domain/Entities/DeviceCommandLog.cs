@@ -26,6 +26,7 @@ namespace WaterMeterServer.Domain.Entities
         public byte[]? ResponsePayload { get; set; }
         public DeviceCommandStatus Status { get; set; }
         public string? ExecutionResult { get; set; }
+        public string? IdempotencyKey { get; set; }
         public ushort SequenceNumber { get; set; }
         public int AttemptCount { get; set; }
         public int Revision { get; set; }
