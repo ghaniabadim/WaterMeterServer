@@ -566,6 +566,86 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Durable_spool_recovers_large_backlog_after_database_outage_and_restart()
+    {
+        const int backlogSize = 150;
+        const int batchSize = 25;
+        var serial = $"spool-backlog-{Guid.NewGuid():N}";
+        var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-backlog-{Guid.NewGuid():N}");
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var start = Instant.FromUtc(2026, 10, 13, 12, 0);
+            using var worker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                null!, null!, NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+
+            // Queue a backlog, lease one batch during an outage, and stop before acknowledging it.
+            using (var firstProcess = new DurableTelemetryBuffer(spoolPath))
+            {
+                for (var index = 0; index < backlogSize; index++)
+                {
+                    var at = start + Duration.FromSeconds(index);
+                    await firstProcess.PushRecordAsync(new TelemetryRecord
+                    {
+                        DeviceId = deviceId,
+                        ReportId = $"backlog-{deviceId}-{index:D4}",
+                        RecordedAt = at,
+                        TerminalTime = at,
+                        PositiveCumulative = 1000 + index,
+                        ReverseCumulative = 10
+                    });
+                }
+
+                var leased = await firstProcess.PopRecordsAsync(batchSize, CancellationToken.None);
+                Assert.Equal(batchSize, leased.Length);
+                var unavailableOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                    .UseNpgsql("Host=127.0.0.1;Port=55439;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password",
+                        options => options.UseNodaTime())
+                    .Options;
+                await using var unavailableDb = new WaterMeterDbContext(unavailableOptions);
+                await Assert.ThrowsAsync<NpgsqlException>(() =>
+                    worker.PersistBatchAsync(unavailableDb, leased, CancellationToken.None));
+            }
+
+            // Reopening the durable queue recovers every item; successful database batches drain it.
+            using (var recoveredProcess = new DurableTelemetryBuffer(spoolPath))
+            {
+                for (var offset = 0; offset < backlogSize; offset += batchSize)
+                {
+                    var batch = await recoveredProcess.PopRecordsAsync(batchSize, CancellationToken.None);
+                    Assert.Equal(batchSize, batch.Length);
+                    await using var db = new WaterMeterDbContext(CreateOptions());
+                    await worker.PersistBatchAsync(db, batch, CancellationToken.None);
+                    await recoveredProcess.AcknowledgeAsync(batch, CancellationToken.None);
+                }
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(backlogSize, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(backlogSize, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            Assert.Equal(backlogSize, (await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            Assert.Equal(backlogSize, (await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId)).SampleCount);
+            Assert.Empty(Directory.EnumerateFiles(spoolPath, "*.json"));
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            if (Directory.Exists(spoolPath)) Directory.Delete(spoolPath, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit()
     {
         var serial = $"report-replay-{Guid.NewGuid():N}";
