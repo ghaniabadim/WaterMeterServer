@@ -21,6 +21,7 @@
 
 ## راستی‌آزمایی پس از نصب ابزارها
 
+- اجرای مجدد fresh build در ۱۵ اکتبر ۲۰۲۶ با `docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up -d --build --wait` و سپس `docker compose ... run --rm test-runner`: Protocol **۱۲۲/۱۲۲**، Infrastructure/PostgreSQL **۱۳/۱۳**، E2E **۲/۲**؛ تست load اختیاری **۱ مورد skip** شد. پس از اجرا `docker compose ... down` بدون `-v` انجام شد و volumeها حفظ شدند.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
 - `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی ۱۲۲ تست موفق و بدون شکست.
 - `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی روی PostgreSQL 17، ۱۳ تست موفق و بدون شکست.
