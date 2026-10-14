@@ -75,6 +75,67 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Fact]
+    public async Task ConcurrentMetersKeepAcceptedRecordsWhenSharedSpoolCapacityIsReached()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-spool-concurrent-capacity-" + Guid.NewGuid());
+        var recordedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+        var capacitySample = new TelemetryRecord
+        {
+            DeviceId = 1001,
+            ReportId = "meter-1001-report-000",
+            RecordedAt = recordedAt,
+            TerminalTime = recordedAt,
+            PositiveCumulative = 12.5
+        };
+        var fileBytes = JsonSerializer.SerializeToUtf8Bytes(DurableTelemetryBuffer.Envelope.From(capacitySample)).LongLength;
+
+        try
+        {
+            using var buffer = new DurableTelemetryBuffer(path, maximumBytes: fileBytes * 6);
+            await buffer.PushRecordAsync(capacitySample);
+            await buffer.PushRecordAsync(new TelemetryRecord
+            {
+                DeviceId = 1002,
+                ReportId = "meter-1002-report-000",
+                RecordedAt = recordedAt,
+                TerminalTime = recordedAt,
+                PositiveCumulative = 12.5
+            });
+
+            var rejected = 0;
+            var producers = Enumerable.Range(1, 2).Select(meter => Task.Run(async () =>
+            {
+                var deviceId = 1000 + meter;
+                for (var index = 1; index <= 30; index++)
+                {
+                    var record = new TelemetryRecord
+                    {
+                        DeviceId = deviceId,
+                        ReportId = $"meter-{deviceId}-report-{index:D3}",
+                        RecordedAt = recordedAt + Duration.FromSeconds(index),
+                        TerminalTime = recordedAt + Duration.FromSeconds(index),
+                        PositiveCumulative = 12.5 + index
+                    };
+                    try { await buffer.PushRecordAsync(record); }
+                    catch (IOException) { Interlocked.Increment(ref rejected); }
+                }
+            }));
+
+            await Task.WhenAll(producers);
+
+            var files = Directory.GetFiles(path, "*.json");
+            Assert.InRange(files.Length, 2, 6);
+            Assert.True(rejected > 0);
+            var accepted = await buffer.PopRecordsAsync(100, CancellationToken.None);
+            Assert.Equal(files.Length, accepted.Length);
+            Assert.Equal(files.Length, accepted.Select(record => record.ReportId).Distinct().Count());
+            Assert.Contains(accepted, record => record.DeviceId == 1001);
+            Assert.Contains(accepted, record => record.DeviceId == 1002);
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
     public async Task StableReportIdDeduplicatesReplayAndSurvivesRestart()
     {
         var path = Path.Combine(Path.GetTempPath(), "mdm-spool-test-" + Guid.NewGuid());
