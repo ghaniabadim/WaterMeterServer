@@ -1512,7 +1512,8 @@ namespace WaterMeterServer.Application.Dispatchers
                             if (len == TelemetryParser.PayloadLength70F2)
                             {
                                 var telemetryData = frame.DecryptedData.AsSpan(currentOffset, TelemetryParser.PayloadLength70F2);
-                                var record = TelemetryParser.Parse70F2(telemetryData, deviceId);
+                                var record = TelemetryParser.Parse70F2(
+                                    telemetryData, deviceId, frame.SessionId, frame.Mid);
 
                                 // Log behavior: Push to non-blocking telemetry batch buffer
                                 await _telemetryBuffer.PushRecordAsync(record);
@@ -1550,7 +1551,8 @@ namespace WaterMeterServer.Application.Dispatchers
                             {
                                 _ = DailyFrozenPayloadParser.ParseB05C(frame.DecryptedData.AsSpan(currentOffset, len));
                                 await EnqueueDurableReportAsync(deviceId, 0xB05C,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime);
+                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
+                                    frame.SessionId, frame.Mid);
                             }
                             currentOffset += len;
                             break;
@@ -1560,7 +1562,8 @@ namespace WaterMeterServer.Application.Dispatchers
                             {
                                 _ = AlarmStatusPayloadParser.ParseB070(frame.DecryptedData.AsSpan(currentOffset, len));
                                 await EnqueueDurableReportAsync(deviceId, 0xB070,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime);
+                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
+                                    frame.SessionId, frame.Mid);
                             }
                             currentOffset += len;
                             break;
@@ -1570,7 +1573,8 @@ namespace WaterMeterServer.Application.Dispatchers
                             {
                                 _ = TerminalEventParser.Parse70EE(frame.DecryptedData.AsSpan(currentOffset, len));
                                 await EnqueueDurableReportAsync(deviceId, 0x70EE,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime);
+                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
+                                    frame.SessionId, frame.Mid);
                             }
                             currentOffset += len;
                             break;
@@ -1625,12 +1629,15 @@ namespace WaterMeterServer.Application.Dispatchers
             ushort objectId,
             byte[] payload,
             Instant receivedAt,
-            Instant? terminalTime)
+            Instant? terminalTime,
+            uint sessionId,
+            byte mid)
         {
             if (_reportBuffer == null)
                 throw new InvalidOperationException("Durable telemetry report buffer is not configured.");
 
-            var reportId = ReportIdentity.Create(deviceId, objectId, payload, terminalTime);
+            var reportId = ReportIdentity.Create(deviceId, objectId, payload, terminalTime,
+                sessionId: sessionId, mid: mid);
             await _reportBuffer.PushReportAsync(new DurableTelemetryReport(
                 deviceId, objectId, reportId, payload, receivedAt, terminalTime));
         }

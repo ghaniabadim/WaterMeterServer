@@ -510,6 +510,9 @@ public sealed class PostgresMigrationIntegrationTests
                     ReportIdentity.Create(deviceId, 0xB05C, frozenPayload, receivedAt), frozenPayload, receivedAt, receivedAt),
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB070,
                     ReportIdentity.Create(deviceId, 0xB070, alarmPayload, receivedAt), alarmPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB070,
+                    ReportIdentity.Create(deviceId, 0xB070, alarmPayload, receivedAt, sessionId: 100, mid: 2),
+                    alarmPayload, receivedAt, receivedAt),
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0x70EE,
                     ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt), eventPayload, receivedAt, receivedAt)
             };
@@ -525,7 +528,10 @@ public sealed class PostgresMigrationIntegrationTests
             await using var verify = new WaterMeterDbContext(CreateOptions());
             Assert.Equal(1, await verify.DailyFrozenLogs.CountAsync(x => x.DeviceId == deviceId));
             Assert.Equal(1, await verify.DeviceDailyFrozenSnapshots.CountAsync(x => x.DeviceId == deviceId));
-            Assert.Equal(3, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(5, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(2, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId && x.LogType == "StatusReport"));
+            Assert.Equal(2, await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "StatusReport")
+                .Select(x => x.ReportId).Distinct().CountAsync());
             Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).MeterRemoved);
             Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).LowBattery);
         }

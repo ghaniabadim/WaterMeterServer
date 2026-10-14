@@ -264,12 +264,25 @@ public sealed class DurableTelemetryBufferTests
             };
 
             var response = await dispatcher.DispatchAsync(frame, context);
-
             Assert.NotNull(response);
-            var persisted = Assert.Single(await reportBuffer.PopReportsAsync(10, CancellationToken.None));
-            Assert.Equal(42, persisted.DeviceId);
-            Assert.Equal((ushort)0xB05C, persisted.ObjectId);
-            Assert.Equal(payload.AsSpan(15, 10).ToArray(), persisted.Payload);
+            Assert.Equal(response, await dispatcher.DispatchAsync(frame, context));
+
+            var nextMidFrame = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 2, 0x02, payload)
+            {
+                SessionId = sessionId,
+                FrameNo = 2
+            };
+            Assert.NotNull(await dispatcher.DispatchAsync(nextMidFrame, context));
+
+            var persisted = await reportBuffer.PopReportsAsync(10, CancellationToken.None);
+            Assert.Equal(2, persisted.Length);
+            Assert.NotEqual(persisted[0].ReportId, persisted[1].ReportId);
+            Assert.All(persisted, report =>
+            {
+                Assert.Equal(42, report.DeviceId);
+                Assert.Equal((ushort)0xB05C, report.ObjectId);
+                Assert.Equal(payload.AsSpan(15, 10).ToArray(), report.Payload);
+            });
         }
         finally
         {

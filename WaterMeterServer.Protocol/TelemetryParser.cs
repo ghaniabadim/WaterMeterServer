@@ -7,7 +7,11 @@ namespace WaterMeterServer.Protocol
     {
         public const int PayloadLength70F2 = 50;
 
-        public static TelemetryRecord Parse70F2(ReadOnlySpan<byte> data, long deviceId)
+        public static TelemetryRecord Parse70F2(
+            ReadOnlySpan<byte> data,
+            long deviceId,
+            uint? sessionId = null,
+            byte? mid = null)
         {
             if (data.Length != PayloadLength70F2)
                 throw new ArgumentException(
@@ -16,7 +20,8 @@ namespace WaterMeterServer.Protocol
             var record = new TelemetryRecord
             {
                 DeviceId = deviceId,
-                ReportId = ReportIdentity.Create(deviceId, 0x70F2, data),
+                ReportId = ReportIdentity.Create(deviceId, 0x70F2, data,
+                    sessionId: sessionId, mid: mid),
                 RecordedAt = Utils.DateTimeToInstant(DateTime.UtcNow)
             };
 

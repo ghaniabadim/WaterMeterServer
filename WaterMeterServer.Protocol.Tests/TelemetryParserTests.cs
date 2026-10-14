@@ -95,17 +95,21 @@ public sealed class TelemetryParserTests
     }
 
     [Fact]
-    public void Parse70F2_ReportIdIsStableAcrossReconnectsWhileReceiveTimeChanges()
+    public void Parse70F2_ReportIdUsesSessionAndMidAsFrameIdentity()
     {
         var payload = new byte[TelemetryParser.PayloadLength70F2];
         new byte[] { 0x24, 0x01, 0x02, 0x03, 0x04, 0x05 }.CopyTo(payload, 0);
-        var first = TelemetryParser.Parse70F2(payload, 42);
+        var first = TelemetryParser.Parse70F2(payload, 42, sessionId: 101, mid: 7);
         Thread.Sleep(2);
-        var replay = TelemetryParser.Parse70F2(payload, 42);
-        var otherDevice = TelemetryParser.Parse70F2(payload, 43);
+        var replay = TelemetryParser.Parse70F2(payload, 42, sessionId: 101, mid: 7);
+        var nextMid = TelemetryParser.Parse70F2(payload, 42, sessionId: 101, mid: 8);
+        var reconnect = TelemetryParser.Parse70F2(payload, 42, sessionId: 202, mid: 7);
+        var otherDevice = TelemetryParser.Parse70F2(payload, 43, sessionId: 101, mid: 7);
 
         Assert.NotEqual(first.RecordedAt, replay.RecordedAt);
         Assert.Equal(first.ReportId, replay.ReportId);
+        Assert.NotEqual(first.ReportId, nextMid.ReportId);
+        Assert.NotEqual(first.ReportId, reconnect.ReportId);
         Assert.NotEqual(first.ReportId, otherDevice.ReportId);
     }
 

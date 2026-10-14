@@ -138,6 +138,20 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         CancellationToken cancellationToken)
     {
         var status = AlarmStatusPayloadParser.ParseB070(report.Payload);
+        if (!await db.AlarmStatusLogs.AnyAsync(x => x.ReportId == report.ReportId, cancellationToken))
+        {
+            db.AlarmStatusLogs.Add(new AlarmStatusLog
+            {
+                DeviceId = report.DeviceId,
+                ReportId = report.ReportId,
+                Timestamp = report.ReceivedAt,
+                LogType = "StatusReport",
+                Code = "B070",
+                IsActive = true,
+                Description = Convert.ToHexString(report.Payload)
+            });
+        }
+
         var snapshot = await db.DeviceAlarmSnapshots.FindAsync([report.DeviceId], cancellationToken);
         if (snapshot == null)
         {
@@ -178,8 +192,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         string code,
         CancellationToken cancellationToken)
     {
-        var reportId = ReportIdentity.Create(report.DeviceId, report.ObjectId, report.Payload,
-            report.TerminalTime, discriminator);
+        var reportId = ReportIdentity.CreateChild(report.ReportId, discriminator);
         if (await db.AlarmStatusLogs.AnyAsync(x => x.ReportId == reportId, cancellationToken)) return;
         db.AlarmStatusLogs.Add(new AlarmStatusLog
         {
@@ -202,8 +215,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         {
             var terminalEvent = events[eventIndex];
             if (terminalEvent.EventCode == 0) continue;
-            var reportId = ReportIdentity.Create(report.DeviceId, report.ObjectId, report.Payload,
-                report.TerminalTime, eventIndex);
+            var reportId = ReportIdentity.CreateChild(report.ReportId, eventIndex);
             if (await db.AlarmStatusLogs.AnyAsync(x => x.ReportId == reportId, cancellationToken)) continue;
             db.AlarmStatusLogs.Add(new AlarmStatusLog
             {
