@@ -138,6 +138,16 @@ public sealed class CommandApiTcpEndToEndTests
                     $"/api/meters/{meterId}/firmware", new ByteArrayContent(Array.Empty<byte>()));
                 Assert.Equal(HttpStatusCode.Forbidden, readerFirmware.StatusCode);
             }
+            await using (var deniedAuditDb = new WaterMeterDbContext(options))
+            {
+                var deniedAudits = await deniedAuditDb.SystemEventLogs.AsNoTracking()
+                    .Where(entry => entry.Category == "ApiAudit" && entry.Message.Contains("role_read_only") &&
+                        entry.Message.Contains(meterId))
+                    .Select(entry => entry.Message)
+                    .ToListAsync();
+                Assert.Equal(2, deniedAudits.Count);
+                Assert.All(deniedAudits, message => Assert.DoesNotContain(apiKey, message));
+            }
 
             using var login = await http.PostAsJsonAsync("/api/v1/auth/login", new { username, password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
@@ -201,6 +211,15 @@ public sealed class CommandApiTcpEndToEndTests
                 $"Expected 202 Accepted, got {(int)submission.StatusCode}: {submissionBody}");
             using var submissionJson = JsonDocument.Parse(submissionBody);
             var requestId = submissionJson.RootElement.GetProperty("requestId").GetInt64();
+            await using (var auditDb = new WaterMeterDbContext(options))
+            {
+                var audit = await auditDb.SystemEventLogs.AsNoTracking()
+                    .SingleAsync(entry => entry.Category == "ApiAudit" && entry.Message.Contains("command.batch_submit") &&
+                        entry.Message.Contains(meterId) && entry.Message.Contains(requestId.ToString()));
+                Assert.Contains(meterId, audit.Message);
+                Assert.Contains(requestId.ToString(), audit.Message);
+                Assert.DoesNotContain(http.DefaultRequestHeaders.GetValues("Idempotency-Key").Single(), audit.Message);
+            }
 
             using (var idempotencyConflict = await http.PostAsJsonAsync($"/api/v1/meters/{meterId}/requests", new
             {
@@ -257,6 +276,22 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(2, completedAttempts.GetArrayLength());
             Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
 
+            using (var smartCommandClient = new HttpClient { BaseAddress = new Uri(httpBase) })
+            {
+                smartCommandClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
+                smartCommandClient.DefaultRequestHeaders.Add("Idempotency-Key", $"smart-{Guid.NewGuid():N}");
+                using var smartSubmission = await smartCommandClient.PostAsJsonAsync(
+                    $"/api/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA });
+                Assert.Equal(HttpStatusCode.Accepted, smartSubmission.StatusCode);
+                using var smartJson = JsonDocument.Parse(await smartSubmission.Content.ReadAsStringAsync());
+                var smartRequestId = smartJson.RootElement.GetProperty("requestId").GetInt64();
+                await using var auditDb = new WaterMeterDbContext(options);
+                var audit = await auditDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
+                    entry.Category == "ApiAudit" && entry.Message.Contains("command.submit") &&
+                    entry.Message.Contains(meterId) && entry.Message.Contains(smartRequestId.ToString()));
+                Assert.DoesNotContain("smart-", audit.Message);
+            }
+
             using var firmwareForm = new MultipartFormDataContent();
             firmwareForm.Add(new ByteArrayContent([0x01, 0x02, 0x03, 0x04]), "file", "../../unsafe.bin");
             firmwareForm.Add(new StringContent("../release/1.2"), "targetVersion");
@@ -270,6 +305,10 @@ public sealed class CommandApiTcpEndToEndTests
 
             await using (var firmwareDb = new WaterMeterDbContext(options))
             {
+                var audit = await firmwareDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
+                    entry.Category == "ApiAudit" && entry.Message.Contains("firmware.submit") &&
+                    entry.Message.Contains(meterId) && entry.Message.Contains(firmwareRequestId.ToString()));
+                Assert.DoesNotContain("unsafe.bin", audit.Message);
                 var firmwareRequest = await firmwareDb.FirmwareUpgradeRequests.AsNoTracking()
                     .SingleAsync(item => item.Id == firmwareRequestId);
                 var root = Path.GetFullPath(firmwareRoot) + Path.DirectorySeparatorChar;

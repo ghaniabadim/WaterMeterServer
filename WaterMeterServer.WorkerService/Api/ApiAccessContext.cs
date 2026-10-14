@@ -1,8 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Infrastructure.Logging;
+using System.Text.Json;
 
 namespace WorkerService.Api;
 
@@ -15,6 +18,57 @@ public static class ApiAccessContext
         ?? throw new InvalidOperationException("The API authorization middleware did not resolve an access scope.");
 
     public static void Set(HttpContext context, ApiAccessScope scope) => context.Items[ItemName] = scope;
+
+    public static async Task AuditSensitiveOperationAsync(
+        WaterMeterDbContext db, HttpContext context, string action, string meter,
+        object outcome, CancellationToken cancellationToken)
+    {
+        var scope = Get(context);
+        db.SystemEventLogs.Add(new SystemEventLog
+        {
+            Level = WaterMeterServer.Domain.Entities.LogLevel.Info,
+            Category = "ApiAudit",
+            Message = JsonSerializer.Serialize(new
+            {
+                action,
+                meter,
+                outcome,
+                role = scope.Role.ToString(),
+                tenantId = scope.TenantId,
+                clientIp = context.Connection.RemoteIpAddress?.ToString(),
+                traceId = context.TraceIdentifier
+            }),
+            Timestamp = DateTime.UtcNow
+        });
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    public static async Task AuditSensitiveAuthorizationFailureAsync(
+        HttpContext context, SystemEventLogger logger, ApiCredentialScope? credentialScope, string reason)
+    {
+        try
+        {
+            await logger.LogEventAsync(
+                WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                "ApiAudit",
+                JsonSerializer.Serialize(new
+                {
+                    action = $"{context.Request.Method} {context.Request.Path}",
+                    outcome = "denied",
+                    reason,
+                    role = credentialScope?.Role.ToString(),
+                    tenantCode = credentialScope?.TenantCode,
+                    clientIp = context.Connection.RemoteIpAddress?.ToString(),
+                    traceId = context.TraceIdentifier
+                }));
+        }
+        catch (Exception exception)
+        {
+            context.RequestServices.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("ApiAudit")
+                .LogError(exception, "Failed to persist API authorization audit event.");
+        }
+    }
 
     public static async Task<ApiAccessScope?> ResolveAsync(
         WaterMeterDbContext db,

@@ -158,6 +158,9 @@ public static class CommandRequestEndpoints
             if (result.IdempotencyConflict)
                 return Results.Conflict(new { message = "Idempotency-Key قبلاً برای محتوای دیگری استفاده شده است." });
 
+            await ApiAccessContext.AuditSensitiveOperationAsync(db, http.HttpContext, "command.batch_submit", serialNumber,
+                new { requestIds = result.RequestIds, functionCode = request.FunctionCode, commandCount = commands.Count, replayed = result.Replayed }, ct);
+
             return Results.Accepted(
                 result.RequestIds.Count == 1
                     ? $"/api/requests/{result.RequestIds[0]}"

@@ -190,6 +190,12 @@ namespace WorkerService
                 }
                 if (credentialScope is null)
                 {
+                    if (IsSensitiveApiMutation(context))
+                        await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
+                            context,
+                            context.RequestServices.GetRequiredService<SystemEventLogger>(),
+                            null,
+                            "authentication_required");
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     return;
                 }
@@ -197,6 +203,12 @@ namespace WorkerService
                 if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
                     !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
                 {
+                    if (IsSensitiveApiMutation(context))
+                        await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
+                            context,
+                            context.RequestServices.GetRequiredService<SystemEventLogger>(),
+                            credentialScope,
+                            "role_read_only");
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
                 }
@@ -207,6 +219,12 @@ namespace WorkerService
                     db, credentialScope, context.RequestAborted);
                 if (resolvedScope is null)
                 {
+                    if (IsSensitiveApiMutation(context))
+                        await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
+                            context,
+                            context.RequestServices.GetRequiredService<SystemEventLogger>(),
+                            credentialScope,
+                            "tenant_unavailable");
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
                 }
@@ -259,6 +277,18 @@ namespace WorkerService
 
             await host.RunAsync();
             return 0;
+        }
+
+        private static bool IsSensitiveApiMutation(HttpContext context)
+        {
+            if (!HttpMethods.IsPost(context.Request.Method))
+                return false;
+
+            var path = context.Request.Path.Value;
+            return path is not null &&
+                (path.EndsWith("/commands", StringComparison.OrdinalIgnoreCase) ||
+                 path.EndsWith("/requests", StringComparison.OrdinalIgnoreCase) ||
+                 path.EndsWith("/firmware", StringComparison.OrdinalIgnoreCase));
         }
 
         private static async Task<int> CheckHealthAsync()

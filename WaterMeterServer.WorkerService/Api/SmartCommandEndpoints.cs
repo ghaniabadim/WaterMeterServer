@@ -42,6 +42,7 @@ public static class SmartCommandEndpoints
 
         api.MapPost("/meters/{serialNumber}/commands", async (
             HttpRequest http, string serialNumber, SmartCommandRequest request,
+            WaterMeterDbContext db,
             WaterMeterServer.Application.Services.CommandSubmissionService submissions,
             CancellationToken ct) =>
         {
@@ -129,6 +130,8 @@ public static class SmartCommandEndpoints
             if (result.IdempotencyConflict)
                 return Results.Conflict(new { message = "Idempotency-Key قبلاً برای محتوای دیگری استفاده شده است." });
             var requestId = result.RequestIds[0];
+            await ApiAccessContext.AuditSensitiveOperationAsync(db, http.HttpContext, "command.submit", serialNumber,
+                new { requestId, operation, objectId = definition.Id, replayed = result.Replayed }, ct);
 
             return Results.Accepted($"/api/requests/{requestId}", new
             {
@@ -195,6 +198,8 @@ public static class SmartCommandEndpoints
                 db.FirmwareUpgradeRequests.Add(request);
                 await db.SaveChangesAsync(ct);
                 persisted = true;
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http.HttpContext, "firmware.submit", serialNumber,
+                    new { requestId = request.Id, targetVersion, fileSize = request.FileSize, crc32 = $"0x{crc:X8}" }, ct);
                 return Results.Accepted($"/api/firmware/{request.Id}", new
                 {
                     requestId = request.Id, meter = serialNumber, targetVersion,
