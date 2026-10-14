@@ -63,7 +63,9 @@ namespace WaterMeterServer.Application.Dispatchers
             }
             else if (frame.Type == ProtocolConstants.TypeTransport)
             {
-                if (context.SessionId != frame.SessionId)
+                if (context.SessionId != frame.SessionId ||
+                    context.MeterId == null ||
+                    !_sessionManager.ValidateSession(context.MeterId, frame.SessionId))
                 {
                     _logger.LogWarning("Session ID mismatch. Expected: {Expected}, Received: {Received}", context.SessionId, frame.SessionId);
                     data = _protocolBuilder.BuildEndFrameResponse(
@@ -133,6 +135,29 @@ namespace WaterMeterServer.Application.Dispatchers
                         .Substring(0, meterIdLength);
                     frame.MeterId = meterId;
 
+                    await using var handshakeLock = await _sessionManager
+                        .AcquireHandshakeLockAsync(
+                            meterId,
+                            context.ConnectionCancellation?.Token ?? CancellationToken.None)
+                        .ConfigureAwait(false);
+
+                    // A repeated handshake on the owning live connection is a retry,
+                    // not a request to replace and cancel that same connection.
+                    if (string.Equals(context.MeterId, meterId, StringComparison.Ordinal) &&
+                        context.SessionId is uint existingSessionId &&
+                        _sessionManager.ValidateSession(meterId, existingSessionId))
+                    {
+                        _logger.LogInformation(
+                            "Repeated handshake acknowledged for the active connection. Meter={MeterId}, SessionId={SessionId}",
+                            meterId,
+                            existingSessionId);
+                        return _protocolBuilder.BuildHandshakeResponse(
+                            frame.Mid,
+                            existingSessionId,
+                            frame.DecryptedData,
+                            ProtocolConstants.HandshakeSuccess);
+                    }
+
                     if (_sessionManager.GetSession(meterId) != null)
                     {
                         _sessionManager.RemoveSession(meterId);
@@ -155,13 +180,18 @@ namespace WaterMeterServer.Application.Dispatchers
 
                         var sessionId = _sessionManager.GenerateSessionId(meterId);
                         context.MeterId = meterId;
-                        context.SessionId = sessionId;
-                        context.CurrentState = ConnectionContext.TransportState.WaitForReporting;
-                        context.LastResponse = null;
+                        context.ResetForNewSession(sessionId);
                         device.LastSessionId = sessionId;
                         device.LastSeenAt = Utils.DateTimeToInstant(DateTime.Now);
                         await deviceRegistry.UpdateDeviceAtivityAsync(device);
                         context.Device = device;
+                        if (context.ConnectionCancellation != null)
+                        {
+                            _sessionManager.RegisterActiveConnection(
+                                meterId,
+                                sessionId,
+                                context.ConnectionCancellation);
+                        }
 
                         return _protocolBuilder.BuildHandshakeResponse(
                             frame.Mid,
@@ -222,7 +252,8 @@ namespace WaterMeterServer.Application.Dispatchers
                 case ConnectionContext.TransportState.SendingCommand:
                     _logger.LogInformation("Processing active Uplink response command confirmation for Meter {Serial}", context.MeterId);
 
-                    await ProcessCommandResponseObject(frame, context.Device.Id, context);
+                    if (!await ProcessCommandResponseObject(frame, context.Device.Id, context))
+                        return null;
 
                     using (var scope = _scopeFactory.CreateScope())
                     {
@@ -721,18 +752,31 @@ namespace WaterMeterServer.Application.Dispatchers
             using (var scope = _scopeFactory.CreateScope())
             {
                 var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
+                var now = SystemClock.Instance.GetCurrentInstant();
+                var retryCutoff = now - NodaTime.Duration.FromTimeSpan(CommandRetryPolicy.RetryInterval);
+                byte[] retryableFunctions =
+                [
+                    ProtocolConstants.FunCodeReadData,
+                    ProtocolConstants.FunCodeReadRecordsByTime,
+                    ProtocolConstants.FunCodeReadRecentRecords
+                ];
 
                 var pendingCommand = await db.DeviceCommandLogs
-                    .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending)
+                    .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending &&
+                        (x.SentAt == Instant.MaxValue ||
+                         (x.SentAt <= retryCutoff && retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts)))
                     .OrderBy(x => x.Id)
                     .FirstOrDefaultAsync();
 
                 if (pendingCommand != null)
                 {
                     var pendingCommands = await db.DeviceCommandLogs
-                        .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending && x.FunctionCode == pendingCommand.FunctionCode)
+                        .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending &&
+                            x.FunctionCode == pendingCommand.FunctionCode &&
+                            (x.SentAt == Instant.MaxValue ||
+                             (x.SentAt <= retryCutoff && retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts)))
                         .OrderBy(x => x.Id)
-                        .Take(5)
+                        .Take(pendingCommand.FunctionCode is 0x07 or 0x08 ? 1 : 5)
                         .ToListAsync();
 
                     if (pendingCommands.Any())
@@ -742,7 +786,8 @@ namespace WaterMeterServer.Application.Dispatchers
                         foreach (var command in pendingCommands)
                         {
                             command.SequenceNumber = (ushort)context.SequenceNumber;
-                            command.SentAt = Utils.DateTimeToInstant(DateTime.UtcNow);
+                            command.SentAt = now;
+                            command.AttemptCount++;
                         }
 
                         await db.SaveChangesAsync();
@@ -795,18 +840,19 @@ namespace WaterMeterServer.Application.Dispatchers
                 }
                 else
                 {
-                    context.Device.HasPendingCommands = false;
+                    context.Device.HasPendingCommands = await db.DeviceCommandLogs
+                        .AnyAsync(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending);
                 }
             }
 
             return result;
         }
 
-        private async Task ProcessCommandResponseObject(MeterFrame frame, long deviceId, ConnectionContext context)
+        private async Task<bool> ProcessCommandResponseObject(MeterFrame frame, long deviceId, ConnectionContext context)
         {
             try
             {
-                if (frame.DecryptedData == null || frame.DecryptedData.Length < 12) return;
+                if (frame.DecryptedData == null || frame.DecryptedData.Length < 12) return false;
 
                 int offset = 8;
                 byte responseFunctionCode = frame.DecryptedData[offset++];
@@ -824,7 +870,17 @@ namespace WaterMeterServer.Application.Dispatchers
                     if (!commandBatch.Any())
                     {
                         _logger.LogWarning("No pending command batch found for SequenceNumber: {Seq}", responseSeq);
-                        return;
+                        return false;
+                    }
+
+                    if (commandBatch.Any(command =>
+                            !ResponseFunctionCodeRules.IsExpectedResponse(command.FunctionCode, responseFunctionCode)))
+                    {
+                        _logger.LogWarning(
+                            "Ignoring response function 0x{ResponseFunction:X2} for sequence {Seq}; it does not match the pending command function.",
+                            responseFunctionCode,
+                            responseSeq);
+                        return false;
                     }
 
                     var nowInstant = NodaTime.Instant.FromDateTimeUtc(DateTime.UtcNow);
@@ -835,64 +891,72 @@ namespace WaterMeterServer.Application.Dispatchers
                         commandLog.RespondedAt = nowInstant;
                     }
 
-                    byte objectCount = frame.DecryptedData[offset++];
-
-                    if (objectCount == 0xFF || objectCount == 0)
+                    if (responseFunctionCode is 0x87 or 0x88)
                     {
-                        foreach (var cmd in commandBatch)
-                        {
-                            cmd.Status = DeviceCommandStatus.Failed;
-                            cmd.ExecutionResult = "Failed: Terminal does not recognize or rejected these read data object IDs.";
-                        }
+                        await HandleRecordResponseBatch(
+                            frame.DecryptedData,
+                            responseFunctionCode,
+                            commandBatch,
+                            deviceId,
+                            db);
+                    }
+                    else if (responseFunctionCode is ProtocolConstants.FunCodeNegativeReadRecordsByTime
+                        or ProtocolConstants.FunCodeNegativeReadRecentRecords)
+                    {
+                        HandleNegativeRecordResponse(
+                            frame.DecryptedData,
+                            responseFunctionCode,
+                            commandBatch);
                     }
                     else
                     {
-                        switch (responseFunctionCode)
+                        if (offset >= frame.DecryptedData.Length)
                         {
-                            case 0x84:
+                            foreach (var cmd in commandBatch)
+                            {
+                                cmd.Status = DeviceCommandStatus.Failed;
+                                cmd.ExecutionResult = "Failed: Response object count is missing.";
+                            }
+                        }
+                        else
+                        {
+                            byte objectCount = frame.DecryptedData[offset];
+                            if (objectCount is 0xFF or 0)
+                            {
+                                foreach (var cmd in commandBatch)
+                                {
+                                    cmd.Status = DeviceCommandStatus.Failed;
+                                    cmd.ExecutionResult = "Failed: Terminal does not recognize or rejected these read data object IDs.";
+                                }
+                            }
+                            else if (responseFunctionCode == 0x84)
+                            {
                                 await HandleReadObjectsBatch(frame.DecryptedData, objectCount, commandBatch, db, context.Device);
-                                break;
-
-                            case 0x85:
+                            }
+                            else if (responseFunctionCode == 0x85)
+                            {
                                 await HandleWriteObjectsBatch(frame.DecryptedData, objectCount, commandBatch, db, deviceId);
-                                break;
-
-                            case 0x87:
-                            case 0x88:
-                                await HandleRecordResponseBatch(
-                                    frame.DecryptedData,
-                                    responseFunctionCode,
-                                    commandBatch,
-                                    objectCount,
-                                    deviceId,
-                                    db);
-                                break;
-
-                            case ProtocolConstants.FunCodeNegativeReadRecordsByTime:
-                            case ProtocolConstants.FunCodeNegativeReadRecentRecords:
-                                HandleNegativeRecordResponse(
-                                    frame.DecryptedData,
-                                    responseFunctionCode,
-                                    commandBatch);
-                                break;
-
-                            default:
+                            }
+                            else
+                            {
                                 foreach (var cmd in commandBatch)
                                 {
                                     cmd.Status = DeviceCommandStatus.Failed;
                                     cmd.ExecutionResult = $"Critical Mismatch: Unknown function response code 0x{responseFunctionCode:X2}";
                                 }
-                                break;
+                            }
                         }
                     }
-                    context.SequenceNumber++;
                     await db.SaveChangesAsync();
+                    context.SequenceNumber++;
                     _logger.LogInformation("Batch commands for ReqID {Seq} processed and synchronized successfully.", responseSeq);
+                    return true;
                 }
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Critical error decoding downstream response verification byte loop.");
+                return false;
             }
         }
 
@@ -962,63 +1026,49 @@ namespace WaterMeterServer.Application.Dispatchers
             byte[] data,
             byte functionCode,
             List<DeviceCommandLog> batch,
-            byte objectCount,
             long deviceId,
             WaterMeterDbContext db)
         {
             var mainCmd = batch.First();
 
-            if (objectCount == 0xFF || data.Length < 15)
+            ParsedRecordResponse parsed;
+            try
+            {
+                parsed = RecordResponseParser.Parse(data);
+            }
+            catch (ArgumentException ex)
             {
                 mainCmd.Status = DeviceCommandStatus.Failed;
-                mainCmd.ExecutionResult = "Failed: Terminal does not recognize requested history file or record parameters.";
+                mainCmd.ExecutionResult = $"Failed: Invalid record response. {ex.Message}";
+                return;
             }
-            else
+
+            if (parsed.IsRejected)
             {
-                ushort recordObjectId = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(12, 2));
-                byte recordCount = data[14];
-                if (recordCount == 0xFF)
-                {
-                    mainCmd.Status = DeviceCommandStatus.Failed;
-                    mainCmd.ExecutionResult = "Failed: Terminal rejected the requested record range.";
-                    return;
-                }
-
-                int offset = 15;
-                int recordLength = GetRecordLength(recordObjectId, data.Length - offset, recordCount);
-                if (recordCount > 0 && recordLength <= 0)
-                {
-                    mainCmd.Status = DeviceCommandStatus.Failed;
-                    mainCmd.ExecutionResult = $"Failed: Unknown record object 0x{recordObjectId:X4}.";
-                    return;
-                }
-
-                int stored = 0;
-                for (int i = 0; i < recordCount; i++)
-                {
-                    if (offset + recordLength > data.Length)
-                        break;
-
-                    byte[] raw = data.AsSpan(offset, recordLength).ToArray();
-                    Instant? recordTime = TryGetRecordTime(recordObjectId, raw);
-                    await db.WaterUsageRecords.AddAsync(new WaterUsageRecord
-                    {
-                        DeviceId = deviceId,
-                        RecordObjectId = recordObjectId,
-                        RecordIndex = i,
-                        ReceivedAt = NodaTime.Instant.FromDateTimeUtc(DateTime.UtcNow),
-                        RecordTime = recordTime,
-                        RawData = raw
-                    });
-                    offset += recordLength;
-                    stored++;
-                }
-
-                mainCmd.Status = DeviceCommandStatus.Succeeded;
-                mainCmd.ExecutionResult = functionCode == 0x87
-                    ? $"Record Read Success: Retrieved and stored {stored}/{recordCount} records starting from requested BCD timestamp."
-                    : $"Recent Log Success: Stored {stored}/{recordCount} historical log data structures from flash.";
+                mainCmd.Status = DeviceCommandStatus.Failed;
+                mainCmd.ExecutionResult = "Failed: Terminal rejected the requested record object or range.";
+                return;
             }
+
+            for (int index = 0; index < parsed.Records.Count; index++)
+            {
+                byte[] raw = parsed.Records[index];
+                Instant? recordTime = TryGetRecordTime(parsed.RecordObjectId, raw);
+                await db.WaterUsageRecords.AddAsync(new WaterUsageRecord
+                {
+                    DeviceId = deviceId,
+                    RecordObjectId = parsed.RecordObjectId,
+                    RecordIndex = index,
+                    ReceivedAt = NodaTime.Instant.FromDateTimeUtc(DateTime.UtcNow),
+                    RecordTime = recordTime,
+                    RawData = raw
+                });
+            }
+
+            mainCmd.Status = DeviceCommandStatus.Succeeded;
+            mainCmd.ExecutionResult = functionCode == 0x87
+                ? $"Record Read Success: Retrieved and stored {parsed.Records.Count}/{parsed.RecordCount} records starting from requested BCD timestamp."
+                : $"Recent Log Success: Stored {parsed.Records.Count}/{parsed.RecordCount} historical log data structures from flash.";
         }
 
         private static void HandleNegativeRecordResponse(
@@ -1060,29 +1110,14 @@ namespace WaterMeterServer.Application.Dispatchers
             }
         }
 
-        private static int GetRecordLength(ushort recordObjectId, int remaining, int recordCount)
-        {
-            if (recordCount == 0)
-                return 0;
-
-            return recordObjectId switch
-            {
-                0xB06B => 25,
-                0xB033 or 0xB034 => 250,
-                0xB035 or 0xB036 => 97,
-                _ when remaining % recordCount == 0 => remaining / recordCount,
-                _ => 0
-            };
-        }
-
         private static NodaTime.Instant? TryGetRecordTime(ushort recordObjectId, byte[] raw)
         {
             try
             {
                 if (recordObjectId == 0xB06B && raw.Length >= 5)
                 {
-                    var time = Utils.ParseBcdDateTimeMinute(raw.AsSpan(0, 5));
-                    return Utils.DateTimeToInstant(time);
+                    var record = RecordPayloadParser.ParseB06B(raw);
+                    return Utils.DateTimeToInstant(record.TimestampUtc);
                 }
 
                 if ((recordObjectId == 0xB033 || recordObjectId == 0xB034) &&
@@ -1094,7 +1129,7 @@ namespace WaterMeterServer.Application.Dispatchers
                         new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc));
                 }
             }
-            catch (ArgumentOutOfRangeException)
+            catch (ArgumentException)
             {
                 return null;
             }
@@ -1387,9 +1422,9 @@ namespace WaterMeterServer.Application.Dispatchers
                     switch (objId)
                     {
                         case 0x70F2: // Terminal real-time data
-                            if (len == 49)
+                            if (len == TelemetryParser.PayloadLength70F2)
                             {
-                                var telemetryData = frame.DecryptedData.AsSpan(currentOffset, 49);
+                                var telemetryData = frame.DecryptedData.AsSpan(currentOffset, TelemetryParser.PayloadLength70F2);
                                 var record = TelemetryParser.Parse70F2(telemetryData, deviceId);
 
                                 // Log behavior: Push to non-blocking telemetry batch buffer
@@ -1409,6 +1444,13 @@ namespace WaterMeterServer.Application.Dispatchers
                                     context.Device.LastSeenAt = nowInstant;
                                 }
                             }
+                            else
+                            {
+                                _logger.LogWarning(
+                                    "Ignoring 70F2 object with invalid payload length {Length}; expected {ExpectedLength}.",
+                                    len,
+                                    TelemetryParser.PayloadLength70F2);
+                            }
                             currentOffset += len;
                             break;
 
@@ -1419,12 +1461,11 @@ namespace WaterMeterServer.Application.Dispatchers
                         case 0xB05C: // Daily frozen data 
                             if (len == 10)
                             {
-                                var frozenData = frame.DecryptedData.AsSpan(currentOffset, 10);
-                                long rawPositive = Utils.ReadUint40BigEndian(frozenData.Slice(0, 5));
-                                long rawReverse = Utils.ReadUint40BigEndian(frozenData.Slice(5, 5));
+                                var frozenData = DailyFrozenPayloadParser.ParseB05C(
+                                    frame.DecryptedData.AsSpan(currentOffset, len));
 
-                                double positiveM3 = (rawPositive * 10.0) / 1000.0;
-                                double reverseM3 = (rawReverse * 10.0) / 1000.0;
+                                double positiveM3 = (frozenData.PositiveCumulativeRaw * 10.0) / 1000.0;
+                                double reverseM3 = (frozenData.ReverseCumulativeRaw * 10.0) / 1000.0;
 
                                 using (var scope = _scopeFactory.CreateScope())
                                 {
@@ -1459,9 +1500,8 @@ namespace WaterMeterServer.Application.Dispatchers
                         case 0xB070: // Alarm status word 
                             if (len == 3)
                             {
-                                byte byte0 = frame.DecryptedData[currentOffset];
-                                byte byte1 = frame.DecryptedData[currentOffset + 1];
-                                byte byte2 = frame.DecryptedData[currentOffset + 2];
+                                var alarmStatus = AlarmStatusPayloadParser.ParseB070(
+                                    frame.DecryptedData.AsSpan(currentOffset, len));
 
                                 using (var scope = _scopeFactory.CreateScope())
                                 {
@@ -1475,25 +1515,25 @@ namespace WaterMeterServer.Application.Dispatchers
                                     }
 
                                     // Byte 0: Physical alarms
-                                    alarmSnap.PumpOff = (byte0 & 0x01) != 0;
-                                    alarmSnap.MeterRemoved = (byte0 & 0x02) != 0;
-                                    alarmSnap.MagneticInterference = (byte0 & 0x04) != 0;
-                                    alarmSnap.RelayFault = (byte0 & 0x08) != 0;
+                                    alarmSnap.PumpOff = alarmStatus.PumpOff;
+                                    alarmSnap.MeterRemoved = alarmStatus.MeterRemoved;
+                                    alarmSnap.MagneticInterference = alarmStatus.MagneticInterference;
+                                    alarmSnap.RelayFault = alarmStatus.RelayFault;
 
                                     // Byte 1: Hydraulic alarms
-                                    alarmSnap.EmptyPipe = (byte1 & 0x01) != 0;
-                                    alarmSnap.ExcitationAlarm = (byte1 & 0x02) != 0;
-                                    alarmSnap.LowSignal = (byte1 & 0x08) != 0;
-                                    alarmSnap.MeasurementError = (byte1 & 0x10) != 0;
-                                    alarmSnap.Backflow = (byte1 & 0x20) != 0;
-                                    alarmSnap.AbnormallyHighFlow = (byte1 & 0x40) != 0;
+                                    alarmSnap.EmptyPipe = alarmStatus.EmptyPipe;
+                                    alarmSnap.ExcitationAlarm = alarmStatus.ExcitationAlarm;
+                                    alarmSnap.LowSignal = alarmStatus.LowSignal;
+                                    alarmSnap.MeasurementError = alarmStatus.MeasurementError;
+                                    alarmSnap.Backflow = alarmStatus.Backflow;
+                                    alarmSnap.AbnormallyHighFlow = alarmStatus.AbnormallyHighFlow;
 
                                     // Byte 2: System alarms
-                                    alarmSnap.StorageError = (byte2 & 0x01) != 0;
-                                    alarmSnap.TrafficCollectionError = (byte2 & 0x02) != 0;
-                                    alarmSnap.LowBattery = (byte2 & 0x08) != 0;
-                                    alarmSnap.PowerLockout = (byte2 & 0x10) != 0;
-                                    alarmSnap.ExternalPowerConnected = (byte2 & 0x80) != 0;
+                                    alarmSnap.StorageError = alarmStatus.StorageError;
+                                    alarmSnap.TrafficCollectionError = alarmStatus.TrafficCollectionError;
+                                    alarmSnap.LowBattery = alarmStatus.LowBattery;
+                                    alarmSnap.PowerLockout = alarmStatus.PowerLockout;
+                                    alarmSnap.ExternalPowerConnected = alarmStatus.ExternalPowerConnected;
 
                                     alarmSnap.UpdatedAt = nowInstant;
 
@@ -1528,31 +1568,26 @@ namespace WaterMeterServer.Application.Dispatchers
                             break;
 
                         case 0x70EE: 
-                            if (len == 90)
+                            if (len == TerminalEventParser.PayloadLength)
                             {
+                                var terminalEvents = TerminalEventParser.Parse70EE(
+                                    frame.DecryptedData.AsSpan(currentOffset, len));
                                 using (var scope = _scopeFactory.CreateScope())
                                 {
                                     var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
 
-                                    for (int eventIdx = 0; eventIdx < 10; eventIdx++)
+                                    foreach (var terminalEvent in terminalEvents)
                                     {
-                                        int eventBaseOffset = currentOffset + (eventIdx * 9);
-                                        var eventChunk = frame.DecryptedData.AsSpan(eventBaseOffset, 9);
-
-                                        var eventTimeRaw = Utils.ParseBcdDateTime(eventChunk.Slice(0, 6));
-                                        ushort masterEventCode = BinaryPrimitives.ReadUInt16BigEndian(eventChunk.Slice(6, 2));
-                                        byte subEventCode = eventChunk[8];
-
-                                        if (masterEventCode != 0)
+                                        if (terminalEvent.EventCode != 0)
                                         {
                                             var eventLog = new AlarmStatusLog
                                             {
                                                 DeviceId = deviceId,
-                                                Timestamp = Utils.DateTimeToInstant(DateTime.SpecifyKind(eventTimeRaw, DateTimeKind.Utc)),
+                                                Timestamp = Utils.DateTimeToInstant(terminalEvent.TimestampUtc),
                                                 LogType = "Event",
-                                                Code = $"0x{masterEventCode:X4}",
+                                                Code = $"0x{terminalEvent.EventCode:X4}",
                                                 IsActive = true,
-                                                Description = $"SubCode: 0x{subEventCode:X2}"
+                                                Description = $"SubCode: 0x{terminalEvent.SubEventCode:X2}"
                                             };
                                             await db.AlarmStatusLogs.AddAsync(eventLog);
                                         }
@@ -1582,6 +1617,7 @@ namespace WaterMeterServer.Application.Dispatchers
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Critical error parsing multi-object packet for Mid {Mid}", frame.Mid);
+                throw;
             }
         }
         private static string DescribeFirmwareFailure(byte status, byte failureReason)

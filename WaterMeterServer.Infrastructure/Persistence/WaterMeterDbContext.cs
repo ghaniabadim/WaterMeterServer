@@ -123,6 +123,11 @@ namespace WaterMeterServer.Infrastructure.Persistence
             {
                 entity.ToTable("device_command_logs");
                 entity.HasKey(x => x.Id);
+                entity.Property(x => x.AttemptCount).HasDefaultValue(0);
+                entity.Property(x => x.Revision)
+                    .HasDefaultValue(0)
+                    .IsConcurrencyToken();
+                entity.HasIndex(x => new { x.DeviceId, x.Status, x.SentAt });
                 entity.Property(x => x.RequestPayload).HasColumnType("bytea");
                 entity.Property(x => x.ResponsePayload).HasColumnType("bytea");
                 entity.HasOne(x => x.Device).WithMany().HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
@@ -203,6 +208,27 @@ namespace WaterMeterServer.Infrastructure.Persistence
                       .HasForeignKey(x => x.DeviceId)
                       .OnDelete(DeleteBehavior.Cascade);
             });
+        }
+
+        public override int SaveChanges(bool acceptAllChangesOnSuccess)
+        {
+            AdvanceCommandRevisions();
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+        {
+            AdvanceCommandRevisions();
+            return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        private void AdvanceCommandRevisions()
+        {
+            foreach (var entry in ChangeTracker.Entries<DeviceCommandLog>()
+                         .Where(entry => entry.State == EntityState.Modified))
+            {
+                entry.Entity.Revision++;
+            }
         }
     }
 }

@@ -5,6 +5,7 @@
     <Project Path="WaterMeterServer.FotaClient/WaterMeterServer.FotaClient.csproj" />
     <Project Path="WaterMeterServer.FotaSimulator/WaterMeterServer.FotaSimulator.csproj" />
     <Project Path="WaterMeterServer.Infrastructure/WaterMeterServer.Infrastructure.csproj" />
+    <Project Path="WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj" />
     <Project Path="WaterMeterServer.Networking/WaterMeterServer.Networking.csproj" Id="dca41799-eecd-4a4c-93d4-710fe138bc7c" />
     <Project Path="WaterMeterServer.Protocol/WaterMeterServer.Protocol.csproj" Id="daa99809-efa4-4048-aa23-c802607d18c9" />
     <Project Path="WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj" />

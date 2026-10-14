@@ -8,15 +8,25 @@ services:
     network_mode: host
     environment:
       ConnectionStrings__DefaultConnection: ${CONNECTION_STRING:?Set CONNECTION_STRING in .env.server}
+      Database__ApplyMigrationsOnStartup: ${APPLY_DATABASE_MIGRATIONS_ON_STARTUP:-false}
       Protocol__AesKey: ${PROTOCOL_AES_KEY:?Set PROTOCOL_AES_KEY in .env.server}
+      Protocol__MaxFrameLengthBytes: ${PROTOCOL_MAX_FRAME_LENGTH_BYTES:-4096}
       Api__ApiKey: ${API_KEY:?Set API_KEY in .env.server}
       Api__AllowedOrigins__0: ${API_ALLOWED_ORIGINS:?Set API_ALLOWED_ORIGINS in .env.server}
       Api__Listen: http://0.0.0.0
       Api__Port: ${API_PORT:-5080}
       TcpServer__Port: ${TCP_PORT:-502}
+      TcpServer__MaxConnections: ${TCP_MAX_CONNECTIONS:-1000}
+      TcpServer__IdleTimeoutSeconds: ${TCP_IDLE_TIMEOUT_SECONDS:-300}
+      TcpServer__ReadBufferBytes: ${TCP_READ_BUFFER_BYTES:-4096}
+      TcpServer__MaxBufferedBytes: ${TCP_MAX_BUFFERED_BYTES:-65536}
+      Telemetry__SpoolPath: /var/lib/water-meter/telemetry-spool
+      Telemetry__MaxSpoolBytes: 268435456
       Firmware__RootPath: /var/lib/water-meter/firmware
     volumes:
+      - telemetry-spool:/var/lib/water-meter/telemetry-spool
       - firmware-data:/var/lib/water-meter/firmware
 
 volumes:
   firmware-data:
+  telemetry-spool:

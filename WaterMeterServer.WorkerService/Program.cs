@@ -43,6 +43,21 @@ namespace WorkerService
             {
                 throw new InvalidOperationException("TcpServer:Port must be between 1 and 65535.");
             }
+            var tcpMaxConnections = builder.Configuration.GetValue<int?>("TcpServer:MaxConnections") ?? 1000;
+            if (tcpMaxConnections <= 0)
+                throw new InvalidOperationException("TcpServer:MaxConnections must be greater than zero.");
+            var tcpIdleTimeoutSeconds = builder.Configuration.GetValue<int?>("TcpServer:IdleTimeoutSeconds") ?? 300;
+            if (tcpIdleTimeoutSeconds <= 0)
+                throw new InvalidOperationException("TcpServer:IdleTimeoutSeconds must be greater than zero.");
+            var tcpReadBufferBytes = builder.Configuration.GetValue<int?>("TcpServer:ReadBufferBytes") ?? 4096;
+            if (tcpReadBufferBytes is < 256 or > 65536)
+                throw new InvalidOperationException("TcpServer:ReadBufferBytes must be between 256 and 65536.");
+            var maximumFrameLengthBytes = builder.Configuration.GetValue<int?>("Protocol:MaxFrameLengthBytes") ?? 4096;
+            if (maximumFrameLengthBytes is < 256 or > ushort.MaxValue)
+                throw new InvalidOperationException("Protocol:MaxFrameLengthBytes must be between 256 and 65535.");
+            var tcpMaxBufferedBytes = builder.Configuration.GetValue<int?>("TcpServer:MaxBufferedBytes") ?? 65536;
+            if (tcpMaxBufferedBytes < maximumFrameLengthBytes + tcpReadBufferBytes || tcpMaxBufferedBytes > 8 * 1024 * 1024)
+                throw new InvalidOperationException("TcpServer:MaxBufferedBytes must fit MaxFrameLengthBytes plus ReadBufferBytes and be at most 8388608.");
 
             var apiKey = builder.Configuration["Api:ApiKey"];
             var authUsername = builder.Configuration["Auth:InitialUsername"];
@@ -82,10 +97,14 @@ namespace WorkerService
             // 2. سرویس‌های یکتای لایه زیرساخت (Thread-Safe برای ۵۰۰۰ دستگاه)
             builder.Services.AddSingleton<ICryptoService>(_ => new AesCryptoService(aesKey));
             builder.Services.AddSingleton<ISessionManager, SessionManager>();
-            builder.Services.AddSingleton<ITelemetryBuffer, TelemetryBuffer>();
+            builder.Services.AddSingleton<ITelemetryBuffer>(_ => new DurableTelemetryBuffer(
+                builder.Configuration["Telemetry:SpoolPath"] ?? "/var/lib/water-meter/telemetry-spool",
+                builder.Configuration.GetValue<long?>("Telemetry:MaxSpoolBytes") ?? 268435456));
 
             // 3. سرویس‌های لایه پروتکل
-            builder.Services.AddSingleton<FrameParser>();
+            builder.Services.AddSingleton(sp => new FrameParser(
+                sp.GetRequiredService<ICryptoService>(),
+                maximumFrameLengthBytes));
             builder.Services.AddSingleton<IProtocolBuilder, ProtocolBuilder>();
 
             // 4. سرویس‌های لایه اپلیکیشن
@@ -101,7 +120,12 @@ namespace WorkerService
                     sp.GetRequiredService<FrameDispatcher>(),
                     sp.GetRequiredService<ILogger<TcpServer>>(),
                     sp.GetRequiredService<LogQueue>(),
-                    sp.GetRequiredService<SystemEventLogger>()));
+                    sp.GetRequiredService<SystemEventLogger>(),
+                    sp.GetRequiredService<ISessionManager>(),
+                    tcpMaxConnections,
+                    TimeSpan.FromSeconds(tcpIdleTimeoutSeconds),
+                    tcpReadBufferBytes,
+                    tcpMaxBufferedBytes));
 
             // 6. پردازشگرهای پس‌زمینه (بدون تکرار و اورلپ)
             builder.Services.AddHostedService<ServerWorker>();
@@ -170,9 +194,16 @@ namespace WorkerService
                 try
                 {
                     var context = services.GetRequiredService<WaterMeterDbContext>();
-                    // این دستور بررسی میکند؛ اگر دیتابیس یا جدولی روی VPS نباشد، فوراً آن را خلق میکند
-                    await context.Database.EnsureCreatedAsync();
-                    Console.WriteLine("Database and tables created successfully on VPS!");
+                    if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
+                    {
+                        await context.Database.MigrateAsync();
+                    }
+                    else
+                    {
+                        var logger = services.GetRequiredService<ILogger<Program>>();
+                        logger.LogInformation(
+                            "Database migrations were not applied at startup; set Database:ApplyMigrationsOnStartup=true to enable them.");
+                    }
                 }
                 catch (Exception ex)
                 {

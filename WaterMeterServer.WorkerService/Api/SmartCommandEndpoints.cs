@@ -23,7 +23,7 @@ public static class SmartCommandEndpoints
         new("Clock", "ساعت سیستم", 0x0002, "read,write", 6, "datetime", null),
         new("SecurityKey", "کلید امنیتی", 0x0067, "write", 16, "hex", null),
         new("DailyFreezeInterval", "دوره فریز روزانه", 0xB055, "read,write", 1, "byte", null),
-        new("ValveState", "وضعیت شیر/پمپ", 0x70DA, "read,write", 1, "enum", new[] { "0", "1" }),
+        new("ValveState", "وضعیت شیر/پمپ", 0x70DA, "read,write", 1, "enum", new[] { "0", "1", "2" }),
         new("SafetyValveMask", "ماسک شیر ایمنی", 0x70B6, "read,write", 2, "uint16", null),
         new("HighFrequencyUpload", "ارسال پرتواتر", 0xB061, "read,write", 3, "hex", null),
         new("DaylightSaving", "ساعت تابستانی", 0x70C0, "read,write", 7, "hex", null),
@@ -107,6 +107,8 @@ public static class SmartCommandEndpoints
                         return Results.BadRequest(new { message = "برای write، payloadBase64 الزامی است." });
                     if (definition.PayloadLength > 0 && payload.Length != definition.PayloadLength)
                         return Results.BadRequest(new { message = $"طول مقدار باید دقیقاً {definition.PayloadLength} بایت باشد." });
+                    if (!RemoteDataObjectRules.IsValidWritePayload(definition.Id, payload, out var payloadError))
+                        return Results.BadRequest(new { message = payloadError });
                     break;
                 case "readByStartTime":
                     functionCode = ProtocolConstants.FunCodeReadRecordsByTime;

@@ -1,4 +1,7 @@
-﻿using System.Collections.Concurrent;
+﻿using System;
+using System.Collections.Concurrent;
+using System.Threading;
+using System.Threading.Tasks;
 using WaterMeterServer.Domain.Interfaces;
 
 namespace WaterMeterServer.Infrastructure.Stores
@@ -9,6 +12,9 @@ namespace WaterMeterServer.Infrastructure.Stores
         private readonly ConcurrentDictionary<uint, string> _sessionToMeterMap = new();
         private readonly ConcurrentDictionary<string, byte> _lastMids = new();
         private readonly ConcurrentDictionary<string, DateTimeOffset> _lastActivity = new();
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> _handshakeLocks = new(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, (uint SessionId, CancellationTokenSource Cancellation)> _activeConnections = new(StringComparer.Ordinal);
+        private readonly object _sessionMutationLock = new();
         private readonly TimeSpan _sessionTtl;
         private readonly Func<DateTimeOffset> _now;
 
@@ -20,27 +26,104 @@ namespace WaterMeterServer.Infrastructure.Stores
             _now = now ?? (() => DateTimeOffset.UtcNow);
         }
 
+        public async ValueTask<IAsyncDisposable> AcquireHandshakeLockAsync(
+            string meterSerialNumber,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(meterSerialNumber);
+            var semaphore = _handshakeLocks.GetOrAdd(
+                meterSerialNumber,
+                static _ => new SemaphoreSlim(1, 1));
+
+            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new SemaphoreLease(semaphore);
+        }
+
         public uint GenerateSessionId(string meterSerialNumber)
         {
-            if (_activeSessions.TryRemove(meterSerialNumber, out var previousSid))
+            CancellationTokenSource? previousConnection;
+            uint sessionId;
+            lock (_sessionMutationLock)
             {
-                _sessionToMeterMap.TryRemove(previousSid, out _);
-                _lastMids.TryRemove(meterSerialNumber, out _);
-                _lastActivity.TryRemove(meterSerialNumber, out _);
+                previousConnection = RemoveSessionCore(meterSerialNumber);
+
+                uint sid;
+                do
+                {
+                    sid = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(
+                        0x10000000,
+                        int.MaxValue);
+                }
+                while (!_sessionToMeterMap.TryAdd(sid, meterSerialNumber));
+
+                _activeSessions[meterSerialNumber] = sid;
+                _lastActivity[meterSerialNumber] = _now();
+                sessionId = sid;
             }
 
-            uint sid;
-            do
-            {
-                sid = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(
-                    0x10000000,
-                    int.MaxValue);
-            }
-            while (!_sessionToMeterMap.TryAdd(sid, meterSerialNumber));
+            previousConnection?.Cancel();
+            return sessionId;
+        }
 
-            _activeSessions[meterSerialNumber] = sid;
-            _lastActivity[meterSerialNumber] = _now();
-            return sid;
+        public void RegisterActiveConnection(
+            string meterSerialNumber,
+            uint sessionId,
+            CancellationTokenSource cancellation)
+        {
+            CancellationTokenSource? previousConnection = null;
+            var sessionIsCurrent = true;
+            lock (_sessionMutationLock)
+            {
+                if (!_activeSessions.TryGetValue(meterSerialNumber, out var activeSessionId) ||
+                    activeSessionId != sessionId)
+                {
+                    sessionIsCurrent = false;
+                }
+                else if (_activeConnections.TryGetValue(meterSerialNumber, out var current) &&
+                         current.SessionId == sessionId &&
+                         ReferenceEquals(current.Cancellation, cancellation))
+                {
+                    return;
+                }
+                else
+                {
+                    if (_activeConnections.TryGetValue(meterSerialNumber, out current))
+                        previousConnection = current.Cancellation;
+
+                    _activeConnections[meterSerialNumber] = (sessionId, cancellation);
+                }
+            }
+
+            if (!sessionIsCurrent)
+            {
+                cancellation.Cancel();
+                return;
+            }
+
+            if (!ReferenceEquals(previousConnection, cancellation))
+                previousConnection?.Cancel();
+        }
+
+        public void UnregisterActiveConnection(
+            string meterSerialNumber,
+            uint sessionId,
+            CancellationTokenSource cancellation)
+        {
+            CancellationTokenSource? detachedConnection = null;
+            lock (_sessionMutationLock)
+            {
+                if (_activeSessions.TryGetValue(meterSerialNumber, out var activeSessionId) &&
+                    activeSessionId == sessionId &&
+                    _activeConnections.TryGetValue(meterSerialNumber, out var current) &&
+                    current.SessionId == sessionId &&
+                    ReferenceEquals(current.Cancellation, cancellation))
+                {
+                    _activeConnections.TryRemove(meterSerialNumber, out _);
+                    detachedConnection = RemoveSessionCore(meterSerialNumber);
+                }
+            }
+
+            detachedConnection?.Cancel();
         }
 
         public bool ValidateSession(string meterId, uint sessionId)
@@ -77,11 +160,36 @@ namespace WaterMeterServer.Infrastructure.Stores
 
         public void RemoveSession(string meterId)
         {
+            CancellationTokenSource? connection;
+            lock (_sessionMutationLock)
+            {
+                connection = RemoveSessionCore(meterId);
+            }
+
+            connection?.Cancel();
+        }
+
+        private CancellationTokenSource? RemoveSessionCore(string meterId)
+        {
+            _activeConnections.TryRemove(meterId, out var activeConnection);
             if (_activeSessions.TryRemove(meterId, out var sid))
             {
                 _sessionToMeterMap.TryRemove(sid, out _);
                 _lastMids.TryRemove(meterId, out _);
                 _lastActivity.TryRemove(meterId, out _);
+            }
+
+            return activeConnection.Cancellation;
+        }
+
+        private sealed class SemaphoreLease(SemaphoreSlim semaphore) : IAsyncDisposable
+        {
+            private SemaphoreSlim? _semaphore = semaphore;
+
+            public ValueTask DisposeAsync()
+            {
+                Interlocked.Exchange(ref _semaphore, null)?.Release();
+                return ValueTask.CompletedTask;
             }
         }
 

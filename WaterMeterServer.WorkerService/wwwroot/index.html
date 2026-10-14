@@ -51,7 +51,11 @@
   </section>
 
   <section>
-    <div class="grid"><div><label>شناسه درخواست</label><input id="requestId"></div><div><label>سریال انتخابی</label><input id="selectedSerial" readonly></div></div>
+    <div class="grid">
+      <div><label>شناسه درخواست</label><input id="requestId" inputmode="numeric"></div>
+      <div><label>نوع درخواست</label><select id="requestType"><option value="command">فرمان</option><option value="firmware">ارتقای فریمور</option></select></div>
+      <div><label>سریال انتخابی</label><input id="selectedSerial" readonly></div>
+    </div>
     <button class="secondary" onclick="checkStatus()">بررسی وضعیت درخواست</button>
     <button class="secondary" onclick="loadHistory()">مشاهده تاریخچه کنتور</button>
   </section>
@@ -62,8 +66,8 @@ const $=id=>document.getElementById(id), base=`${location.protocol}//${location.
 let catalog=null, accessToken=localStorage.getItem("waterMeterAccessToken")||"";
 function out(x){$("result").textContent=typeof x==="string"?x:JSON.stringify(x,null,2)}
 function hdr(){return accessToken ? {"Authorization":`Bearer ${accessToken}`} : {}}
-async function api(path,opt={}){if(!accessToken)throw Error("Login is required");let r=await fetch(base+path,{...opt,headers:{...hdr(),...(opt.headers||{})}});let t=await r.text(),d;try{d=t?JSON.parse(t):null}catch{d=t}if(!r.ok)throw Error(`${r.status}: ${t}`);return d}
-async function login(){try{let r=await fetch(`${base}/api/auth/login`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:$("username").value,password:$("password").value})});let d=await r.json();if(!r.ok)throw Error("Invalid username or password");accessToken=d.accessToken;localStorage.setItem("waterMeterAccessToken",accessToken);await loadMeters()}catch(e){out(e.message)}}
+async function api(path,opt={}){if(!accessToken)throw Error("ابتدا وارد سامانه شوید.");let r=await fetch(base+path,{...opt,headers:{...hdr(),...(opt.headers||{})}});let t=await r.text(),d;try{d=t?JSON.parse(t):null}catch{d=t}if(r.status===401){logout();throw Error("نشست شما منقضی شده است؛ دوباره وارد شوید.")}if(!r.ok)throw Error(`${r.status}: ${t}`);return d}
+async function login(){try{let r=await fetch(`${base}/api/auth/login`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:$("username").value,password:$("password").value})});let d=await r.json();if(!r.ok)throw Error("نام کاربری یا گذرواژه نادرست است.");accessToken=d.accessToken;localStorage.setItem("waterMeterAccessToken",accessToken);$("password").value="";await loadMeters()}catch(e){out(e.message)}}
 function logout(){accessToken="";localStorage.removeItem("waterMeterAccessToken");out("Logged out")}
 async function loadMeters(){try{let [meters,cat]=await Promise.all([api("/api/meters"),api("/api/command-catalog")]);catalog=cat;$("meter").innerHTML=meters.map(x=>`<option>${x.serialNumber}</option>`).join("");$("selectedSerial").value=$("meter").value;renderFields();out({meters,catalog:cat})}catch(e){out(e.message)}}
 $("meter").onchange=()=>$("selectedSerial").value=$("meter").value;
@@ -89,17 +93,17 @@ async function submitOperation(){
   if(op==="firmware"){
    let f=$("file").files[0];if(!f)throw Error("فایل Firmware را انتخاب کنید");
    let form=new FormData();form.append("file",f);form.append("currentVersion",$("currentVersion").value);form.append("targetVersion",$("targetVersion").value);
-   let r=await fetch(`${base}/api/meters/${serial}/firmware`,{method:"POST",headers:hdr(),body:form});let d=await r.json();if(!r.ok)throw Error(JSON.stringify(d));$("requestId").value=d.requestId;out(d);return;
+   let r=await fetch(`${base}/api/meters/${encodeURIComponent(serial)}/firmware`,{method:"POST",headers:hdr(),body:form});let d=await r.json();if(r.status===401){logout();throw Error("نشست شما منقضی شده است؛ دوباره وارد شوید.")}if(!r.ok)throw Error(d.message||JSON.stringify(d));$("requestId").value=d.requestId;$("requestType").value="firmware";out(d);return;
   }
   let body={operation:op,objectName:$("object").value,value:$("value").value};
   if(op==="readByStartTime"){body.startTime=new Date($("start").value).toISOString();body.recordLimit=Number($("limit").value)}
   if(op==="readByRecords")body.recordCount=Number($("count").value);
-  let d=await api(`/api/meters/${serial}/commands`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
-  $("requestId").value=d.requestId;out(d);
+  let d=await api(`/api/meters/${encodeURIComponent(serial)}/commands`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+  $("requestId").value=d.requestId;$("requestType").value="command";out(d);
  }catch(e){out(e.message)}
 }
-async function checkStatus(){try{out(await api(`/api/requests/${$("requestId").value}`))}catch(e){out(e.message)}}
-async function loadHistory(){try{out(await api(`/api/meters/${$("meter").value}/requests`))}catch(e){out(e.message)}}
+async function checkStatus(){try{let id=$("requestId").value.trim();if(!/^\d+$/.test(id))throw Error("شناسهٔ عددی درخواست را وارد کنید.");let path=$("requestType").value==="firmware"?`/api/firmware/${id}`:`/api/requests/${id}`;out(await api(path))}catch(e){out(e.message)}}
+async function loadHistory(){try{let serial=$("meter").value;if(!serial)throw Error("ابتدا کنتور را انتخاب کنید.");out(await api(`/api/meters/${encodeURIComponent(serial)}/requests`))}catch(e){out(e.message)}}
 renderFields();
 </script>
 </body>

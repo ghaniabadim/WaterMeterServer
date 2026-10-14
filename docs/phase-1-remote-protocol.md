@@ -35,9 +35,9 @@ Failed: 0
 Skipped: 0
 ```
 
-## Remaining Phase 1 work
+## Phase 1 completion
 
-- Appendix B handshake request, handshake response, and periodic-reporting first-frame vectors are now parsed as automated contract tests.
-- Added explicit response builders for negative read/write/record responses.
-- Added a 30-minute inactivity TTL policy and deterministic expiry coverage.
-- Validate every catalog entry against the approved Remote column in the Data ID workbook.
+- [x] Appendix B handshake request, handshake response, and periodic-reporting first-frame vectors are parsed as automated contract tests.
+- [x] Explicit response builders are implemented for negative read/write/record responses.
+- [x] A 30-minute inactivity TTL policy has deterministic expiry coverage.
+- [x] All nine entries in `RemoteDataObjectCatalog.Current` match the Remote column in `Protocol Docs/Overseas water meter - Iranian electromagnetic water meter - Data IDV04_20260203.xlsx`: `70F2`, `B05C`, `B070`, and `70EE` are listed in `Dataset ID`; `4304`, `4305`, `4306`, `4307`, and `430C` are listed in `Firmware upgrade`. Each row has a `√` in the Remote column.

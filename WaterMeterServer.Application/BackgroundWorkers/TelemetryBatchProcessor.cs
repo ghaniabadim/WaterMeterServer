@@ -1,4 +1,4 @@
-﻿using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using WaterMeterServer.Domain.Interfaces;
@@ -32,59 +32,69 @@ namespace WaterMeterServer.Application.BackgroundWorkers
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            while (!stoppingToken.IsCancellationRequested)
+            try
             {
-                try
+                while (!stoppingToken.IsCancellationRequested)
                 {
                     var records = await _telemetryBuffer.PopRecordsAsync(100, stoppingToken);
+                    if (records.Length == 0)
+                        continue;
 
-                    if (records != null && records.Length > 0)
+                    var attempt = 0;
+                    while (!stoppingToken.IsCancellationRequested)
                     {
-                        Exception? lastException = null;
-                        var persisted = false;
-                        for (var attempt = 1; attempt <= 3 && !persisted; attempt++)
+                        try
                         {
-                            try
-                            {
-                                using var scope = _scopeFactory.CreateScope();
-                                var dbContext = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
-                                await dbContext.TelemetryRecords.AddRangeAsync(records, stoppingToken);
-                                await _usageAggregationService.AggregateAsync(dbContext, records, stoppingToken);
-                                await dbContext.SaveChangesAsync(stoppingToken);
-                                persisted = true;
-                                _logger.LogInformation(
-                                    "{Count} telemetry records written to remote database via SSH on attempt {Attempt}.",
-                                    records.Length, attempt);
-                            }
-                            catch (Exception ex) when (attempt < 3)
-                            {
-                                lastException = ex;
-                                await Task.Delay(TimeSpan.FromSeconds(attempt * 2), stoppingToken);
-                            }
-                            catch (Exception ex)
-                            {
-                                lastException = ex;
-                            }
+                            using var scope = _scopeFactory.CreateScope();
+                            var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
+                            await PersistBatchAsync(db, records, stoppingToken);
+                            await _telemetryBuffer.AcknowledgeAsync(records, stoppingToken);
+                            _logger.LogInformation("Persisted telemetry batch of {Count} records.", records.Length);
+                            break;
                         }
-
-                        if (!persisted && lastException != null)
+                        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                         {
-                            _logger.LogError(lastException, "Telemetry batch of {Count} could not be persisted after retries.", records.Length);
-                            await _systemEventLogger.LogEventAsync(
-                                WaterMeterServer.Domain.Entities.LogLevel.Error,
-                                "Telemetry",
-                                $"Telemetry batch of {records.Length} records was not persisted after 3 attempts.",
-                                lastException.ToString());
+                            throw;
+                        }
+                        catch (Exception ex)
+                        {
+                            attempt = Math.Min(attempt + 1, 15);
+                            _logger.LogError(ex,
+                                "Telemetry batch of {Count} retained for retry; database persistence failed.", records.Length);
+                            await Task.Delay(TimeSpan.FromSeconds(attempt * 2), stoppingToken);
                         }
                     }
-
-                    await Task.Delay(5000, stoppingToken); 
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error occurred during telemetry batch insertion to Database.");
                 }
             }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                // Durable recovery across shutdown requires a persistent input queue.
+            }
+        }
+
+        public async Task PersistBatchAsync(
+            WaterMeterDbContext db,
+            WaterMeterServer.Domain.Entities.TelemetryRecord[] records,
+            CancellationToken cancellationToken)
+        {
+            await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+            var pending = new List<WaterMeterServer.Domain.Entities.TelemetryRecord>();
+            foreach (var record in records.DistinctBy(record => (record.DeviceId, record.RecordedAt)))
+            {
+                if (!await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+                        db.TelemetryRecords,
+                        existing => existing.DeviceId == record.DeviceId && existing.RecordedAt == record.RecordedAt,
+                        cancellationToken))
+                    pending.Add(record);
+            }
+
+            if (pending.Count > 0)
+            {
+                await db.TelemetryRecords.AddRangeAsync(pending, cancellationToken);
+                await _usageAggregationService.AggregateAsync(db, pending.ToArray(), cancellationToken);
+                await db.SaveChangesAsync(cancellationToken);
+            }
+            await transaction.CommitAsync(cancellationToken);
         }
     }
 }

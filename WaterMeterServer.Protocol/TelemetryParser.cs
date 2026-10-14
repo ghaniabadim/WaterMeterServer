@@ -5,15 +5,18 @@ namespace WaterMeterServer.Protocol
 {
     public static class TelemetryParser
     {
+        public const int PayloadLength70F2 = 50;
+
         public static TelemetryRecord Parse70F2(ReadOnlySpan<byte> data, long deviceId)
         {
-            // کل طول طبق جدول شما: 49 بایت
-            if (data.Length < 49) throw new ArgumentException("Data length must be at least 49 bytes.");
+            if (data.Length != PayloadLength70F2)
+                throw new ArgumentException(
+                    $"70F2 payload must be exactly {PayloadLength70F2} bytes.", nameof(data));
 
             var record = new TelemetryRecord { DeviceId = deviceId, RecordedAt = Utils.DateTimeToInstant( DateTime.UtcNow) };
 
             // 1. Terminal clock (6 Bytes - YYMMDDhhmmss BCD)
-            record.TerminalTime = Utils.DateTimeToInstant(Utils.ParseBcdDateTime(data.Slice(0, 6)));
+            record.TerminalTime = Utils.DateTimeToInstant(ParseBcdDateTime(data.Slice(0, 6)));
 
             // 2. Main voltage (2 Bytes - Unit 0.001V) - Offset 6
             record.MainVoltage = BinaryPrimitives.ReadUInt16BigEndian(data.Slice(6, 2)) / 1000.0;
@@ -34,25 +37,46 @@ namespace WaterMeterServer.Protocol
             // این فیلد Signed (علامت‌دار) است
             record.InstantaneousFlow = Utils.ReadInt24BigEndian(data.Slice(21, 3)) * 10.0 / 1000.0;
 
-            // 8. Remaining amount (4 Bytes) - Offset 24
-            record.RemainingAmount = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(24, 4));
+            // 8. Remaining amount (5 Bytes) - Offset 24
+            record.RemainingAmount = Utils.ReadUint40BigEndian(data.Slice(24, 5));
 
-            // 9. Total pump operating time (4 Bytes) - Offset 28
-            record.PumpRunningTime = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(28, 4));
+            // 9. Total pump operating time (4 Bytes) - Offset 29
+            record.PumpRunningTime = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(29, 4));
 
-            // 10. Remaining allowance (5 Bytes - Unit 10L) - Offset 32
-            record.RemainingAllowance = Utils.ReadUint40BigEndian(data.Slice(32, 5)) * 10.0 / 1000.0;
+            // 10. Remaining allowance (5 Bytes - Unit 10L) - Offset 33
+            record.RemainingAllowance = Utils.ReadUint40BigEndian(data.Slice(33, 5)) * 10.0 / 1000.0;
 
-            // 11. Additional usage (5 Bytes - Unit 10L) - Offset 37
-            record.AdditionalUsage = Utils.ReadUint40BigEndian(data.Slice(37, 5)) * 10.0 / 1000.0;
+            // 11. Additional usage (5 Bytes - Unit 10L) - Offset 38
+            record.AdditionalUsage = Utils.ReadUint40BigEndian(data.Slice(38, 5)) * 10.0 / 1000.0;
 
-            // 12. Maximum daily traffic (3 Bytes - Unit 10L/h) - Offset 42
-            record.MaxDailyTraffic = Utils.ReadInt24BigEndian(data.Slice(42, 3)) * 10.0 / 1000.0;
+            // 12. Maximum daily traffic (3 Bytes - Unit 10L/h) - Offset 43
+            record.MaxDailyTraffic = Utils.ReadInt24BigEndian(data.Slice(43, 3)) * 10.0 / 1000.0;
 
-            // 13. Average daily flow rate (4 Bytes - Unit L/h) - Offset 45
-            record.AvgDailyFlowRate = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(45, 4)) / 100.0; // بر اساس مثال 1600 = 16.00
+            // 13. Average daily flow rate (4 Bytes - Unit L/h) - Offset 46
+            record.AvgDailyFlowRate = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(46, 4)) / 100.0; // بر اساس مثال 1600 = 16.00
 
             return record;
+        }
+
+        private static DateTime ParseBcdDateTime(ReadOnlySpan<byte> bcd)
+        {
+            if (bcd.Length != 6)
+                throw new ArgumentException("70F2 clock must contain exactly 6 BCD bytes.", nameof(bcd));
+
+            foreach (byte value in bcd)
+            {
+                if ((value >> 4) > 9 || (value & 0x0F) > 9)
+                    throw new ArgumentException("70F2 clock contains an invalid BCD digit.", nameof(bcd));
+            }
+
+            return new DateTime(
+                2000 + Utils.BcdToByte(bcd[0]),
+                Utils.BcdToByte(bcd[1]),
+                Utils.BcdToByte(bcd[2]),
+                Utils.BcdToByte(bcd[3]),
+                Utils.BcdToByte(bcd[4]),
+                Utils.BcdToByte(bcd[5]),
+                DateTimeKind.Utc);
         }
     }
 }

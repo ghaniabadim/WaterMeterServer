@@ -26,6 +26,8 @@ namespace WaterMeterServer.Domain.Entities
         public DeviceCommandStatus Status { get; set; }
         public string? ExecutionResult { get; set; }
         public ushort SequenceNumber { get; set; }
+        public int AttemptCount { get; set; }
+        public int Revision { get; set; }
         public Instant CreatedAt { get; set; } 
         public Instant SentAt { get; set; }
         public Instant? RespondedAt { get; set; }

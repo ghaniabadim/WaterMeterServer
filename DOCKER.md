@@ -43,3 +43,21 @@ docker compose exec postgres pg_dump -U watermeter watermeter > watermeter-backu
 ```bash
 docker compose down -v
 ```
+
+## آزمون PostgreSQL ایزوله
+
+این Compose از دیتابیس استقرار جداست و فقط پورت `127.0.0.1:55432` و volume اختصاصی تست را استفاده می‌کند. آزمون integration به همین اتصال ثابت متصل است:
+
+```bash
+docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up -d --wait
+dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj
+docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
+```
+
+برای reset کامل فقط volume تست:
+
+```bash
+docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down -v
+```
+
+در محیط استقرار `Database:ApplyMigrationsOnStartup` به‌طور پیش‌فرض خاموش است. migration اولیه فقط روی دیتابیس خالی آزمایش شده است؛ روی دیتابیسی که جدول دارد، تا زمان baseline و تطبیق schema فعالش نکنید.

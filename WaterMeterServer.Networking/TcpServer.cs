@@ -1,12 +1,14 @@
 ﻿using Microsoft.Extensions.Logging;
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
-using System.Diagnostics;
-using System.Buffers.Binary;
 using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Protocol;
@@ -15,20 +17,53 @@ namespace WaterMeterServer.Networking
 {
     public class TcpServer
     {
-        private readonly int                _port;
-        private readonly FrameParser        _parser;
+        private readonly int _port;
+        private readonly FrameParser _parser;
         private readonly ILogger<TcpServer> _logger;
-        private readonly FrameDispatcher    _dispatcher;
-        private readonly LogQueue           _logQueue;
+        private readonly FrameDispatcher _dispatcher;
+        private readonly LogQueue _logQueue;
         private readonly SystemEventLogger _systemEventLogger;
-        public TcpServer(int port, FrameParser parser, FrameDispatcher dispatcher, ILogger<TcpServer> logger, LogQueue logQueue, SystemEventLogger systemEventLogger)
+        private readonly ISessionManager _sessionManager;
+        private readonly SemaphoreSlim _connectionSlots;
+        private readonly TimeSpan _idleTimeout;
+        private readonly int _readBufferBytes;
+        private readonly int _maxBufferedBytes;
+        private readonly ConcurrentDictionary<Guid, TaskCompletionSource> _connectionTasks = new();
+
+        public TcpServer(
+            int port,
+            FrameParser parser,
+            FrameDispatcher dispatcher,
+            ILogger<TcpServer> logger,
+            LogQueue logQueue,
+            SystemEventLogger systemEventLogger,
+            ISessionManager sessionManager,
+            int maxConnections,
+            TimeSpan idleTimeout,
+            int readBufferBytes,
+            int maxBufferedBytes = 65536)
         {
+            if (maxConnections <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maxConnections));
+            if (idleTimeout <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(idleTimeout));
+            if (readBufferBytes is < 256 or > 65536)
+                throw new ArgumentOutOfRangeException(nameof(readBufferBytes));
+            if (maxBufferedBytes < parser.MaximumFrameLength + readBufferBytes || maxBufferedBytes > 8 * 1024 * 1024)
+                throw new ArgumentOutOfRangeException(nameof(maxBufferedBytes),
+                    "The input buffer must fit one maximum-sized frame plus one read chunk and be at most 8 MiB.");
+
             _port = port;
             _parser = parser;
             _dispatcher = dispatcher;
             _logger = logger;
             _logQueue = logQueue;
             _systemEventLogger = systemEventLogger;
+            _sessionManager = sessionManager;
+            _connectionSlots = new SemaphoreSlim(maxConnections, maxConnections);
+            _idleTimeout = idleTimeout;
+            _readBufferBytes = readBufferBytes;
+            _maxBufferedBytes = maxBufferedBytes;
         }
 
         public async Task StartAsync(CancellationToken ct)
@@ -37,31 +72,109 @@ namespace WaterMeterServer.Networking
             listener.Start();
             _logger.LogInformation("Server started on port {Port}", _port);
 
-            while (!ct.IsCancellationRequested)
+            try
             {
-                var socket = await listener.AcceptSocketAsync(ct);
-                _ = HandleConnectionAsync(socket);
+                while (!ct.IsCancellationRequested)
+                {
+                    Socket socket;
+                    try
+                    {
+                        socket = await listener.AcceptSocketAsync(ct);
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+
+                    if (!_connectionSlots.Wait(0))
+                    {
+                        _logger.LogWarning("Rejecting connection from {RemoteEndPoint}; connection limit reached.",
+                            socket.RemoteEndPoint);
+                        socket.Dispose();
+                        continue;
+                    }
+
+                    StartConnection(socket, ct);
+                }
+            }
+            finally
+            {
+                listener.Stop();
+                var activeTasks = _connectionTasks.Values.Select(x => x.Task).ToArray();
+                if (activeTasks.Length > 0)
+                    await Task.WhenAll(activeTasks);
+
+                _logger.LogInformation("TCP server stopped; all tracked connections have closed.");
             }
         }
 
-        private async Task HandleConnectionAsync(Socket socket)
+        private void StartConnection(Socket socket, CancellationToken serverCancellation)
+        {
+            var connectionId = Guid.NewGuid();
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!_connectionTasks.TryAdd(connectionId, completion))
+            {
+                socket.Dispose();
+                throw new InvalidOperationException("Could not track accepted TCP connection.");
+            }
+
+            var connectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(serverCancellation);
+            _ = RunConnectionAsync(socket, connectionId, completion, connectionCancellation);
+        }
+
+        private async Task RunConnectionAsync(
+            Socket socket,
+            Guid connectionId,
+            TaskCompletionSource completion,
+            CancellationTokenSource connectionCancellation)
+        {
+            try
+            {
+                await HandleConnectionAsync(socket, connectionCancellation);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Unhandled connection task failure for {ConnectionId}", connectionId);
+                socket.Dispose();
+            }
+            finally
+            {
+                connectionCancellation.Dispose();
+                _connectionSlots.Release();
+                completion.TrySetResult();
+                _connectionTasks.TryRemove(connectionId, out _);
+            }
+        }
+
+        private async Task HandleConnectionAsync(Socket socket, CancellationTokenSource connectionCancellation)
         {
             var context = new ConnectionContext
             {
-                RemoteEndPoint = socket.RemoteEndPoint as IPEndPoint
+                RemoteEndPoint = socket.RemoteEndPoint as IPEndPoint,
+                ConnectionCancellation = connectionCancellation
             };
 
-            using var stream = new NetworkStream(socket);
-            var reader = PipeReader.Create(stream);
-            var writer = PipeWriter.Create(stream);
-
+            using var stream = new NetworkStream(socket, ownsSocket: true);
+            var inputPipe = new Pipe(new PipeOptions(
+                pauseWriterThreshold: _maxBufferedBytes,
+                resumeWriterThreshold: _maxBufferedBytes / 2,
+                minimumSegmentSize: _readBufferBytes,
+                useSynchronizationContext: false));
+            var reader = inputPipe.Reader;
+            var writer = PipeWriter.Create(stream, new StreamPipeWriterOptions(leaveOpen: true));
             context.Reader = reader;
             context.Writer = writer;
+            var inputPump = FillInputPipeAsync(stream, inputPipe.Writer, connectionCancellation.Token);
 
             try
             {
                 _logger.LogInformation("New client connected: {Ip}", context.RemoteEndPoint);
-                await ProcessLinesAsync(context, _dispatcher);
+                await ProcessLinesAsync(context, connectionCancellation.Token);
+            }
+            catch (OperationCanceledException) when (connectionCancellation.IsCancellationRequested)
+            {
+                _logger.LogInformation("Connection cancelled: {ConnectionId}, MeterId={MeterId}",
+                    context.ConnectionId, context.MeterId);
             }
             catch (Exception ex)
             {
@@ -74,35 +187,120 @@ namespace WaterMeterServer.Networking
             }
             finally
             {
+                connectionCancellation.Cancel();
+                if (context.MeterId != null && context.SessionId.HasValue)
+                {
+                    _sessionManager.UnregisterActiveConnection(
+                        context.MeterId,
+                        context.SessionId.Value,
+                        connectionCancellation);
+                }
+
                 _logger.LogInformation("Client disconnected: {Ip}, ConnectionId={ConnectionId}, MeterId={MeterId}",
                     context.RemoteEndPoint, context.ConnectionId, context.MeterId);
-                socket.Close();
+
+                try { await reader.CompleteAsync(); } catch (Exception ex) { _logger.LogDebug(ex, "Reader completion failed."); }
+                try { await writer.CompleteAsync(); } catch (Exception ex) { _logger.LogDebug(ex, "Writer completion failed."); }
+                try { await inputPump; }
+                catch (OperationCanceledException) when (connectionCancellation.IsCancellationRequested) { }
+                catch (Exception ex) { _logger.LogDebug(ex, "TCP input pump completion failed."); }
+                try { await inputPipe.Writer.CompleteAsync(); } catch (Exception ex) { _logger.LogDebug(ex, "Input pipe completion failed."); }
             }
         }
 
-        private async Task ProcessLinesAsync(ConnectionContext context, FrameDispatcher dispatcher)
+        private async Task FillInputPipeAsync(NetworkStream stream, PipeWriter destination, CancellationToken cancellationToken)
+        {
+            Exception? completionError = null;
+            try
+            {
+                while (true)
+                {
+                    var memory = destination.GetMemory(_readBufferBytes);
+                    var bytesRead = await stream.ReadAsync(memory[.._readBufferBytes], cancellationToken);
+                    if (bytesRead == 0)
+                        break;
+
+                    destination.Advance(bytesRead);
+                    var flush = await destination.FlushAsync(cancellationToken);
+                    if (flush.IsCompleted || flush.IsCanceled)
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                completionError = ex;
+                throw;
+            }
+            finally
+            {
+                await destination.CompleteAsync(completionError);
+            }
+        }
+
+        private async Task ProcessLinesAsync(ConnectionContext context, CancellationToken cancellationToken)
         {
             while (true)
             {
-                ReadResult result = await context.Reader.ReadAsync();
+                ReadResult result;
+                using (var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    readCancellation.CancelAfter(_idleTimeout);
+                    try
+                    {
+                        result = await context.Reader.ReadAsync(readCancellation.Token);
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogInformation(
+                            "Closing idle TCP connection {ConnectionId} after {IdleTimeout}.",
+                            context.ConnectionId,
+                            _idleTimeout);
+                        return;
+                    }
+                }
+
                 var buffer = result.Buffer;
 
                 try
                 {
+                    if (result.IsCanceled)
+                        break;
+
                     MeterFrame? frame;
                     byte[]? data;
                     string? failureReason;
-                    while (_parser.TryParse(ref buffer, out frame, out data, out failureReason))
+                    while (true)
                     {
+                        var parsed = _parser.TryParse(ref buffer, out frame, out data, out failureReason);
+                        if (!parsed)
+                        {
+                            if (failureReason == null)
+                                break;
+
+                            await _logQueue.Writer.WriteAsync(new CommunicationLog
+                            {
+                                MeterId = context.MeterId ?? "UNKNOWN",
+                                ConnectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION",
+                                Direction = "Inbound",
+                                RawData = data ?? Array.Empty<byte>(),
+                                Result = "Rejected",
+                                ErrorReason = failureReason,
+                                Timestamp = DateTime.UtcNow
+                            }, cancellationToken);
+                            await _systemEventLogger.LogEventAsync(
+                                WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                                "Protocol",
+                                $"Rejected frame on connection {context.ConnectionId ?? "UNKNOWN_CONNECTION"}: {failureReason}");
+                            continue;
+                        }
+
                         if (frame != null)
                         {
                             var startedAt = Stopwatch.GetTimestamp();
-                            // ارسال فریم به لایه اپلیکیشن و دریافت پاسخ احتمالی
-                            var response = await dispatcher.DispatchAsync(frame, context);
+                            var response = await _dispatcher.DispatchAsync(frame, context);
 
                             var meterId = context.MeterId ?? "UNKNOWN";
                             var connectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION";
-
                             await _logQueue.Writer.WriteAsync(new CommunicationLog
                             {
                                 MeterId = meterId,
@@ -118,21 +316,21 @@ namespace WaterMeterServer.Networking
                                 RequestSequence = TryGetRequestSequence(frame),
                                 FunctionCode = TryGetFunctionCode(frame),
                                 Result = "Processed",
-                                ProcessingDurationMs = (long)(Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds),
+                                ProcessingDurationMs = (long)Stopwatch.GetElapsedTime(startedAt).TotalMilliseconds,
                                 Timestamp = DateTime.UtcNow
-                            });
+                            }, cancellationToken);
 
                             if (response != null)
                             {
-                                await context.Writer.WriteAsync(response);
-                                await context.Writer.FlushAsync();
+                                await context.Writer.WriteAsync(response, cancellationToken);
+                                await context.Writer.FlushAsync(cancellationToken);
 
                                 await _logQueue.Writer.WriteAsync(new CommunicationLog
                                 {
                                     MeterId = meterId,
                                     ConnectionId = connectionId,
                                     Direction = "Outbound",
-                                    RawData = response!,
+                                    RawData = response,
                                     FrameType = ProtocolConstants.TypeTransport,
                                     ProtocolVersion = 0,
                                     ControlCode = response.Length > 6 ? response[6] : null,
@@ -141,34 +339,29 @@ namespace WaterMeterServer.Networking
                                     FrameNumber = frame.Type == ProtocolConstants.TypeTransport ? frame.FrameNo : null,
                                     Result = "Sent",
                                     Timestamp = DateTime.UtcNow
-                                });
+                                }, cancellationToken);
 
                                 if (context.CurrentState == ConnectionContext.TransportState.EndConnection)
                                 {
-                                    _logger.LogInformation("Communication ended for {Mid}. Closing socket.", context.MeterId);
+                                    _logger.LogInformation("Communication ended for {MeterId}; closing socket.", context.MeterId);
                                     return;
                                 }
                             }
                         }
                     }
-                    if (failureReason != null)
+
+                    if (buffer.Length > _parser.MaximumFrameLength)
                     {
-                        await _logQueue.Writer.WriteAsync(new CommunicationLog
-                        {
-                            MeterId = context.MeterId ?? "UNKNOWN",
-                            ConnectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION",
-                            Direction = "Inbound",
-                            RawData = data ?? Array.Empty<byte>(),
-                            Result = "Rejected",
-                            ErrorReason = failureReason,
-                            Timestamp = DateTime.UtcNow
-                        });
-                        await _systemEventLogger.LogEventAsync(
-                            WaterMeterServer.Domain.Entities.LogLevel.Warning,
-                            "Protocol",
-                            $"Rejected frame on connection {context.ConnectionId ?? "UNKNOWN_CONNECTION"}: {failureReason}");
+                        _logger.LogWarning(
+                            "Closing connection {ConnectionId}: {BufferedBytes} unconsumed bytes exceed maximum frame length {MaximumFrameLength}.",
+                            context.ConnectionId,
+                            buffer.Length,
+                            _parser.MaximumFrameLength);
+                        return;
                     }
-                    if (result.IsCompleted) break;
+
+                    if (result.IsCompleted)
+                        break;
                 }
                 finally
                 {

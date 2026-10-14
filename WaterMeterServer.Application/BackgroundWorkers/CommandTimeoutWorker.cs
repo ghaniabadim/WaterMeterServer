@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NodaTime;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Persistence;
 
@@ -27,36 +28,77 @@ namespace WaterMeterServer.Application.BackgroundWorkers
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1));
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
             try
             {
                 while (await timer.WaitForNextTickAsync(stoppingToken))
                 {
-                    using var scope = _scopeFactory.CreateScope();
-                    var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
-                    var cutoff = SystemClock.Instance.GetCurrentInstant() - Duration.FromMinutes(2);
-                    var timedOut = await db.DeviceCommandLogs
-                        .Where(x => x.Status == DeviceCommandStatus.Pending && x.SentAt < cutoff)
-                        .ToListAsync(stoppingToken);
-                    if (timedOut.Count == 0)
-                        continue;
-
-                    foreach (var command in timedOut)
+                    try
                     {
-                        command.Status = DeviceCommandStatus.Timeout;
-                        command.ExecutionResult = "Timeout: no response received within 2 minutes.";
+                        await FinalizeExpiredCommandsAsync(stoppingToken);
                     }
-                    await db.SaveChangesAsync(stoppingToken);
-                    _logger.LogWarning("Marked {Count} pending commands as timed out.", timedOut.Count);
-                    await _systemEventLogger.LogEventAsync(
-                        WaterMeterServer.Domain.Entities.LogLevel.Warning,
-                        "Command",
-                        $"{timedOut.Count} command(s) timed out.");
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Command timeout worker iteration failed; it will retry on the next tick.");
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
             }
+        }
+
+        private async Task FinalizeExpiredCommandsAsync(CancellationToken stoppingToken)
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
+            var now = SystemClock.Instance.GetCurrentInstant();
+            var queueCutoff = now - Duration.FromTimeSpan(CommandRetryPolicy.QueueLifetime);
+            var attemptCutoff = now - Duration.FromTimeSpan(CommandRetryPolicy.RetryInterval);
+            var expiring = await db.DeviceCommandLogs
+                .Where(x => x.Status == DeviceCommandStatus.Pending &&
+                    ((x.SentAt == Instant.MaxValue && x.CreatedAt <= queueCutoff) ||
+                     x.SentAt <= attemptCutoff))
+                .ToListAsync(stoppingToken);
+            if (expiring.Count == 0)
+                return;
+
+            var changed = 0;
+            foreach (var command in expiring)
+            {
+                if (command.SentAt == Instant.MaxValue)
+                {
+                    command.Status = DeviceCommandStatus.Failed;
+                    command.ExecutionResult = "QueueExpired: command was not sent within 10 minutes.";
+                }
+                else if (!CommandRetryPolicy.CanRetry(command.FunctionCode, command.AttemptCount))
+                {
+                    command.Status = DeviceCommandStatus.Timeout;
+                    command.ExecutionResult = command.FunctionCode ==
+                        WaterMeterServer.Domain.Constants.ProtocolConstants.FunCodeWriteData
+                        ? "Timeout: write outcome is unknown; automatic retry was skipped to prevent repeating a side effect."
+                        : "Timeout: no response after the configured command attempts.";
+                }
+                else
+                {
+                    continue;
+                }
+
+                changed++;
+            }
+            if (changed == 0)
+                return;
+
+            await db.SaveChangesAsync(stoppingToken);
+            _logger.LogWarning("Finalized {Count} expired or timed out pending commands.", changed);
+            await _systemEventLogger.LogEventAsync(
+                WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                "Command",
+                $"{changed} command(s) expired or timed out.");
         }
     }
 }

@@ -1,7 +1,13 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using WaterMeterServer.Application.Dispatchers;
+using WaterMeterServer.Domain.Constants;
+using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Stores;
 using WaterMeterServer.Infrastructure.Security;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Protocol;
 using System.Buffers;
 using System.Buffers.Binary;
@@ -45,6 +51,32 @@ public sealed class RemoteProtocolPhase1Tests
             x => x.Name.Contains("Local", StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void RemoteDataObjectRules_AcceptsAllDocumented70DAValues(byte value)
+    {
+        Assert.True(RemoteDataObjectRules.IsValidWritePayload(0x70DA, [value], out var error));
+        Assert.Null(error);
+    }
+
+    [Theory]
+    [InlineData(3)]
+    [InlineData(255)]
+    public void RemoteDataObjectRules_RejectsUndocumented70DAValues(byte value)
+    {
+        Assert.False(RemoteDataObjectRules.IsValidWritePayload(0x70DA, [value], out var error));
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void RemoteDataObjectRules_Rejects70DAPayloadWithWrongLength()
+    {
+        Assert.False(RemoteDataObjectRules.IsValidWritePayload(0x70DA, [0, 1], out var error));
+        Assert.NotNull(error);
+    }
+
     [Fact]
     public void SessionManager_Reconnect_InvalidatesPreviousSession()
     {
@@ -60,6 +92,195 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.True(sessions.ValidateSession(meterId, second));
         Assert.Null(sessions.GetMeterIdBySession(first));
         Assert.Equal(meterId, sessions.GetMeterIdBySession(second));
+    }
+
+    [Fact]
+    public async Task FrameDispatcher_RejectsTransportFrameFromReplacedSession()
+    {
+        const string meterId = "1234567890";
+        var sessions = new SessionManager();
+        var previousSession = sessions.GenerateSessionId(meterId);
+        var context = new ConnectionContext { MeterId = meterId };
+        context.ResetForNewSession(previousSession);
+        var currentSession = sessions.GenerateSessionId(meterId);
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var dispatcher = new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(new AesCryptoService(AesKey)),
+            sessions,
+            telemetryBuffer: null!,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new LogQueue());
+        var staleFrame = new MeterFrame(
+            ProtocolConstants.TypeTransport,
+            version: 0,
+            length: 0,
+            mid: 1,
+            control: ProtocolConstants.ControlReporting,
+            decryptedData: [])
+        {
+            SessionId = previousSession,
+            FrameNo = 1
+        };
+
+        var response = await dispatcher.DispatchAsync(staleFrame, context);
+
+        Assert.NotNull(response);
+        Assert.False(sessions.ValidateSession(meterId, previousSession));
+        Assert.True(sessions.ValidateSession(meterId, currentSession));
+        var parsedResponse = ParseSingleFrame(response!);
+        Assert.Equal(ProtocolConstants.ControlEndFrame, parsedResponse.ControlCode);
+        Assert.Equal((byte)0x01, parsedResponse.DecryptedData[6]);
+    }
+
+    [Fact]
+    public async Task FrameDispatcher_ReplaysCachedResponseForDuplicateTransportFrame()
+    {
+        const string meterId = "1234567890";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(meterId);
+        var context = new ConnectionContext { MeterId = meterId, CurrentState = ConnectionContext.TransportState.EndConnection };
+        context.ResetForNewSession(sessionId);
+        context.CurrentState = ConnectionContext.TransportState.EndConnection;
+        var dispatcher = CreateDispatcher(sessions);
+        var frame = CreateTransportFrame(sessionId, mid: 1, frameNo: 1);
+
+        var firstResponse = await dispatcher.DispatchAsync(frame, context);
+        var duplicateResponse = await dispatcher.DispatchAsync(frame, context);
+
+        Assert.NotNull(firstResponse);
+        Assert.Equal(firstResponse, duplicateResponse);
+        Assert.Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(ParseSingleFrame(firstResponse!).DecryptedData.AsSpan(4, 2)));
+    }
+
+    [Fact]
+    public async Task FrameDispatcher_RejectsTransportFrameWithRegressedMidOrFrameNumber()
+    {
+        const string meterId = "1234567890";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(meterId);
+        var context = new ConnectionContext { MeterId = meterId, CurrentState = ConnectionContext.TransportState.EndConnection };
+        context.ResetForNewSession(sessionId);
+        context.CurrentState = ConnectionContext.TransportState.EndConnection;
+        var dispatcher = CreateDispatcher(sessions);
+
+        var firstResponse = await dispatcher.DispatchAsync(CreateTransportFrame(sessionId, mid: 5, frameNo: 10), context);
+        var regressedFrame = await dispatcher.DispatchAsync(CreateTransportFrame(sessionId, mid: 5, frameNo: 9), context);
+
+        Assert.NotNull(firstResponse);
+        Assert.NotNull(regressedFrame);
+        Assert.Equal((byte)0x00, ParseSingleFrame(firstResponse!).DecryptedData[6]);
+        Assert.Equal((byte)0x01, ParseSingleFrame(regressedFrame!).DecryptedData[6]);
+        var skippedMidResponse = await dispatcher.DispatchAsync(CreateTransportFrame(sessionId, mid: 7, frameNo: 11), context);
+        Assert.NotNull(skippedMidResponse);
+        Assert.Equal((byte)0x01, ParseSingleFrame(skippedMidResponse!).DecryptedData[6]);
+    }
+
+    [Fact]
+    public async Task FrameDispatcher_TruncatedCommandResponseKeepsWaitingForResponse()
+    {
+        var sessions = new SessionManager();
+        const string meterId = "1234567890";
+        var sid = sessions.GenerateSessionId(meterId);
+        var context = new ConnectionContext { MeterId = meterId, Device = new Device { Id = 42 } };
+        context.ResetForNewSession(sid);
+        context.CurrentState = ConnectionContext.TransportState.SendingCommand;
+        context.SequenceNumber = 7;
+        var dispatcher = CreateDispatcher(sessions);
+
+        var response = await dispatcher.DispatchAsync(CreateTransportFrame(sid, 1, 1), context);
+
+        Assert.Null(response);
+        Assert.Equal(ConnectionContext.TransportState.SendingCommand, context.CurrentState);
+        Assert.Equal((ushort)7, context.SequenceNumber);
+        Assert.Equal((ushort)0, context.ServerFrameNumber);
+    }
+
+    private static FrameDispatcher CreateDispatcher(ISessionManager sessions)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        return new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(new AesCryptoService(AesKey)),
+            sessions,
+            telemetryBuffer: null!,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new LogQueue());
+    }
+
+    private static MeterFrame CreateTransportFrame(uint sessionId, byte mid, ushort frameNo) => new(
+        ProtocolConstants.TypeTransport,
+        version: 0,
+        length: 0,
+        mid,
+        control: ProtocolConstants.ControlReporting,
+        decryptedData: new byte[11])
+    {
+        SessionId = sessionId,
+        FrameNo = frameNo
+    };
+
+    private static MeterFrame ParseSingleFrame(byte[] raw)
+    {
+        var parser = new FrameParser(new AesCryptoService(AesKey));
+        var buffer = new ReadOnlySequence<byte>(raw);
+        Assert.True(parser.TryParse(ref buffer, out var frame, out _));
+        return Assert.IsType<MeterFrame>(frame);
+    }
+
+    [Fact]
+    public void SessionManager_ConcurrentHandshakesLeaveOneConsistentActiveSession()
+    {
+        var sessions = new SessionManager();
+        const string meterId = "1234567890";
+        var sessionIds = new System.Collections.Concurrent.ConcurrentBag<uint>();
+
+        Parallel.For(0, 64, _ => sessionIds.Add(sessions.GenerateSessionId(meterId)));
+
+        uint activeSession = Assert.IsType<uint>(sessions.GetSession(meterId));
+        Assert.Contains(activeSession, sessionIds);
+        Assert.True(sessions.ValidateSession(meterId, activeSession));
+        Assert.Equal(meterId, sessions.GetMeterIdBySession(activeSession));
+        Assert.Single(sessionIds, id => sessions.ValidateSession(meterId, id));
+    }
+
+    [Fact]
+    public async Task SessionManager_SingletonHandshakeLockSerializesPerMeter()
+    {
+        var sessions = new SessionManager();
+        await using var first = await sessions.AcquireHandshakeLockAsync("meter-1");
+
+        var secondHandshake = sessions.AcquireHandshakeLockAsync("meter-1").AsTask();
+        await using var otherMeter = await sessions.AcquireHandshakeLockAsync("meter-2");
+
+        Assert.False(secondHandshake.IsCompleted);
+        await first.DisposeAsync();
+        await using var second = await secondHandshake;
+    }
+
+    [Fact]
+    public void SessionManager_ReplacingSessionCancelsOldConnectionAndIgnoresStaleCleanup()
+    {
+        var sessions = new SessionManager();
+        const string meterId = "1234567890";
+        using var oldConnection = new CancellationTokenSource();
+        using var newConnection = new CancellationTokenSource();
+
+        uint oldSession = sessions.GenerateSessionId(meterId);
+        sessions.RegisterActiveConnection(meterId, oldSession, oldConnection);
+        uint newSession = sessions.GenerateSessionId(meterId);
+        sessions.RegisterActiveConnection(meterId, newSession, newConnection);
+
+        Assert.True(oldConnection.IsCancellationRequested);
+        Assert.True(sessions.ValidateSession(meterId, newSession));
+
+        sessions.UnregisterActiveConnection(meterId, oldSession, oldConnection);
+
+        Assert.True(sessions.ValidateSession(meterId, newSession));
+        Assert.False(newConnection.IsCancellationRequested);
+
+        sessions.UnregisterActiveConnection(meterId, newSession, newConnection);
+        Assert.False(sessions.ValidateSession(meterId, newSession));
     }
 
     [Fact]
@@ -92,6 +313,24 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.Equal(
             TerminalFrameDisposition.Invalid,
             context.AcceptTerminalFrame(mid: 1, frameNumber: 9));
+    }
+
+    [Fact]
+    public void ConnectionContext_ResetForNewSessionClearsSequenceAndReplayState()
+    {
+        var context = new ConnectionContext();
+        Assert.Equal(TerminalFrameDisposition.New, context.AcceptTerminalFrame(4, 10));
+        Assert.Equal((ushort)1, context.NextServerFrameNumber());
+        context.LastResponse = [1, 2, 3];
+        context.SequenceNumber = 42;
+
+        context.ResetForNewSession(123);
+
+        Assert.Equal((uint)123, context.SessionId);
+        Assert.Equal((ushort)0, context.SequenceNumber);
+        Assert.Equal((ushort)1, context.NextServerFrameNumber());
+        Assert.Null(context.LastResponse);
+        Assert.Equal(TerminalFrameDisposition.New, context.AcceptTerminalFrame(1, 1));
     }
 
     [Fact]

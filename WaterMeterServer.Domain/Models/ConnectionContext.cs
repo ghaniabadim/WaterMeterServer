@@ -1,5 +1,6 @@
 ﻿using System.IO.Pipelines;
 using System.Net;
+using System.Threading;
 using WaterMeterServer.Domain.Entities;
 
 namespace WaterMeterServer.Domain.Models
@@ -19,6 +20,7 @@ namespace WaterMeterServer.Domain.Models
         public IPEndPoint? RemoteEndPoint { get; set; }
         public string? MeterId { get; set; }
         public uint? SessionId { get; set; }
+        public CancellationTokenSource? ConnectionCancellation { get; set; }
 
         public TransportState CurrentState { get; set; } = TransportState.WaitForReporting;
 
@@ -26,7 +28,7 @@ namespace WaterMeterServer.Domain.Models
         public PipeWriter Writer { get; set; } = null!;
 
         public DateTime LastActivity { get; set; } = DateTime.UtcNow;
-        public Device Device { get; set; }
+        public Device Device { get; set; } = null!;
         public ushort SequenceNumber { get; set; }
         public ushort ServerFrameNumber { get; private set; }
         public byte? LastTerminalMid { get; private set; }
@@ -55,6 +57,17 @@ namespace WaterMeterServer.Domain.Models
             LastTerminalMid = mid;
             LastTerminalFrameNumber = frameNumber;
             return TerminalFrameDisposition.New;
+        }
+
+        public void ResetForNewSession(uint sessionId)
+        {
+            SessionId = sessionId;
+            CurrentState = TransportState.WaitForReporting;
+            SequenceNumber = 0;
+            ServerFrameNumber = 0;
+            LastTerminalMid = null;
+            LastTerminalFrameNumber = null;
+            LastResponse = null;
         }
 
         public ushort NextServerFrameNumber()

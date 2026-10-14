@@ -108,3 +108,7 @@ msbuild.wrn
 /.deploy/publish/
 /.deploy/linux-publish/
 /.deploy/*.tar.gz
+
+# Local server credentials and protocol reference media
+/docs/.env.server
+/tmp/protocol-media/

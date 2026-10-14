@@ -9,10 +9,20 @@ namespace WaterMeterServer.Protocol
     public sealed class FrameParser
     {
         private const int MinimumFrameLength = 10;
-        private const int MaximumFrameLength = 4_096;
+        private const int DefaultMaximumFrameLength = 4_096;
         private readonly ICryptoService _cryptoService;
+        private readonly int _maximumFrameLength;
 
-        public FrameParser(ICryptoService cryptoService) => _cryptoService = cryptoService;
+        public FrameParser(ICryptoService cryptoService, int maximumFrameLength = DefaultMaximumFrameLength)
+        {
+            if (maximumFrameLength is < MinimumFrameLength or > ushort.MaxValue)
+                throw new ArgumentOutOfRangeException(nameof(maximumFrameLength));
+
+            _cryptoService = cryptoService;
+            _maximumFrameLength = maximumFrameLength;
+        }
+
+        public int MaximumFrameLength => _maximumFrameLength;
 
         public bool TryParse(ref ReadOnlySequence<byte> buffer, out MeterFrame? frame, out byte[]? data)
             => TryParse(ref buffer, out frame, out data, out _);
@@ -49,7 +59,7 @@ namespace WaterMeterServer.Protocol
             if (!reader.TryReadBigEndian(out short rawLength)) return false;
 
             int totalLen = unchecked((ushort)rawLength);
-            if (totalLen < MinimumFrameLength || totalLen > MaximumFrameLength)
+            if (totalLen < MinimumFrameLength || totalLen > _maximumFrameLength)
             {
                 Reject($"Invalid frame length: {totalLen}.");
                 failureReason = rejectedReason;

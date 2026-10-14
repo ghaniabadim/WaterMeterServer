@@ -37,7 +37,7 @@ public static class CommandRequestEndpoints
                 .OrderByDescending(x => x.Id)
                 .Take(100)
                 .Select(x => new CommandRequestSummary(
-                    x.Id, x.FunctionCode, x.CommandId, x.Status.ToString(),
+                    x.Id, x.FunctionCode, x.CommandId, x.Status.ToString(), x.AttemptCount,
                     x.ExecutionResult, x.CreatedAt,
                     x.SentAt == Instant.MaxValue ? null : x.SentAt,
                     x.RespondedAt))
@@ -57,6 +57,7 @@ public static class CommandRequestEndpoints
                     x.FunctionCode,
                     x.CommandId,
                     x.Status,
+                    x.AttemptCount,
                     x.ExecutionResult,
                     x.RequestPayload,
                     x.ResponsePayload,
@@ -81,6 +82,8 @@ public static class CommandRequestEndpoints
                 ProtocolConstants.FunCodeReadData or
                 ProtocolConstants.FunCodeWriteData or 0x07 or 0x08))
                 return Results.BadRequest(new { message = "FunctionCode فقط 4، 5، 7 یا 8 است." });
+            if (request.FunctionCode is 0x07 or 0x08 && request.Commands.Count != 1)
+                return Results.BadRequest(new { message = "برای خواندن رکورد (FunctionCode 7/8) در هر درخواست فقط یک فرمان مجاز است." });
 
             var device = await db.Devices.SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
             if (device is null)
@@ -140,5 +143,5 @@ public static class CommandRequestEndpoints
     public sealed record CommandItem(int CommandId, string? PayloadBase64);
     public sealed record MeterSummary(long Id, string SerialNumber, short Status, Instant? LastSeenAt, bool HasPendingCommands);
     public sealed record CommandRequestSummary(long Id, byte FunctionCode, int CommandId, string Status,
-        string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt);
+        int AttemptCount, string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt);
 }

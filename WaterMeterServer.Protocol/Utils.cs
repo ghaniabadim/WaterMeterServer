@@ -67,6 +67,12 @@ namespace WaterMeterServer.Protocol
             if (bcd.Length < 5)
                 throw new ArgumentException("BCD timestamp must contain at least 5 bytes.", nameof(bcd));
 
+            foreach (byte value in bcd[..5])
+            {
+                if ((value >> 4) > 9 || (value & 0x0F) > 9)
+                    throw new ArgumentException("Timestamp contains an invalid BCD digit.", nameof(bcd));
+            }
+
             int year = 2000 + BcdToByte(bcd[0]);
             int month = BcdToByte(bcd[1]);
             int day = BcdToByte(bcd[2]);

@@ -1,0 +1,126 @@
+# ماتریس ردیابی قرارداد پروتکل V0.3
+
+**مرجع اصلی:** `Protocol Docs/Iranian Electromagnetic Water Meter Standard Communication Protocol_V0.3 (Public Version)-260803.docx`
+**مرجع شناسه‌ها و Remote:** `Protocol Docs/Overseas water meter - Iranian electromagnetic water meter - Data IDV04_20260203.xlsx`
+**قاعدهٔ تعارض:** سند Word بر Excel مقدم است. تصمیم‌های صریح نقشه‌راه برای پروژه پذیرفته‌اند و نباید به‌عنوان الزام متن پروتکل نقل شوند.
+
+> شماره‌صفحه‌ها از فهرست سند Word گرفته شده‌اند. تبدیل دیداری DOCX در این محیط به‌علت خطای runtime در Snap LibreOffice انجام نشد؛ بنابراین تصویر صفحات بازبینی نشده است.
+
+## قاب، نشست و رمزنگاری
+
+| الزام | مرجع | قرارداد | وضعیت کد/آزمون |
+|---|---|---|---|
+| ترتیب بایت | §5.1، ص.۷ | در نبود تصریح خلاف، Big-endian | مسیرهای اصلی Big-endian هستند؛ تطبیق کامل payloadها ادامه دارد. |
+| قاب انتقال | §5.1، جدول قاب، ص.۷ | `68 T V L(2) MID C D CRC(2) 16`؛ `L` طول کل قاب، `D=L-10` | parser طول و Tail را بررسی می‌کند؛ fragmentation/coalescing و junk-prefix کامل آزمون نشده‌اند. |
+| Control Domain بیرونی | §5.2، ص.۷ | `01` گزارش Terminal→Server، `02` توزیع Server→Terminal، `05` پایان نشست Server→Terminal | parser برای نوع فریم مقادیر مجاز را whitelist می‌کند و type/version/control نامعتبر را رد می‌کند؛ تطبیق جهت/control/function در همهٔ مسیرهای dispatcher هنوز آزمون نشده است. |
+| MID | §5.1 جدول قاب، ص.۷؛ §3.4، ص.۴ | جدول قاب می‌گوید MID پایین‌رو با آخرین بالاروی برابر است و بعد از ارسال Terminal یک واحد زیاد می‌شود؛ §3.4 قاعدهٔ کلی «بزرگ‌تر از قبلی» را می‌دهد. | دو بیان کاملاً هم‌ارز نیستند؛ باید برای هر جهت rule و تست مستقل ثبت شود. |
+| REQID | §7.1.1، جدول Data Field، ص.۸ | فیلد دو‌بایتی؛ پاسخ همان REQID درخواست را برمی‌گرداند. با MID یکی نیست. | تطبیق پاسخ با دستگاه، نشست، function و REQID آزمون جامع ندارد. |
+| شمارهٔ فریم نشست | §3.3–3.4، ص.۴ | در نشست جدید شمارنده‌ها از نو شروع می‌شوند؛ سیستم از ۰ و Terminal از مقدار بالاتر؛ rollback نامعتبر است. | `ConnectionContext` rollback را رد می‌کند؛ reset همهٔ stateها و رفتار جهش آزمون شود. |
+| Handshake | §6.1–6.2، صص.۷–۸؛ جداول handshake؛ B.1، ص.۲۰ | درخواست `T=05/C=01`؛ پاسخ `T=05/C=02`؛ نتیجه دو‌بایتی و Session ID چهار‌بایتی تولیدشده توسط Master Station. پیشنهاد سند برای SID: ۹ رقم انتهایی meter به BCD و سپس HEX. | vector رسمی درخواست/پاسخ در تست‌ها هست؛ قرارداد پروژه می‌گوید سرور SID را تولید و نگهداری کند. |
+| AES و padding | §3.5.1–3.5.2، صص.۴–۵ | AES-128-ECB و PKCS#7 با بلوک ۱۶‌بایتی؛ XOR با `A5` محلی است؛ دادهٔ راه دور مستقیم رمز می‌شود. | `AesCryptoService` هست؛ تست مستقل padding/کلید نامعتبر و تمام vectorهای مرجع لازم است. |
+| کلید | §3.5.3–3.5.4، ص.۵؛ Excel، `Simple Data Objects`، ردیف ۲۱ | Word می‌گوید کلید جدید راه دور را سیستم می‌فرستد و پس از پاسخ، تعامل‌های بعدی با کلید جدیدند؛ Word شناسهٔ `0067H` را در این بند نام نمی‌برد. Excel، `0067H` را Remote communication key، ASCII شانزده‌بایتی و Remote=√ معرفی می‌کند. | رابطهٔ دقیق `0067H` با کلید AES فعال از Word اثبات قطعی ندارد. سیاست محافظه‌کارانه: بدون مرجع صریح، `0067H` را به کلید فعال AES وصل نکنیم. |
+| CRC | ضمیمهٔ C، ص.۲۰؛ محدوده در §5.1 | CRC-16، آغاز `0x0000`، چندجمله‌ای `0x1021`، MSB-first و بدون reflection در قطعه‌کد؛ محدوده از MID تا D است. | `Crc16` هست؛ fixture مستقل CRC لازم است. ترتیب بایت CRC باید با vector سیمی تثبیت شود. |
+
+## نقشهٔ payload شناسهٔ `70F2H`
+
+ضمیمهٔ A.1، جدول ۲۶، ص.۱۶، طول payload را ۵۰ بایت می‌گوید. offsetها از صفر و نسبت به ابتدای payload پس از `ID(2)+Length(1)` هستند.
+
+| offset | طول | فیلد | signedness/encoding | واحد یا قاعده | وضعیت فعلی |
+|---:|---:|---|---|---|---|
+| 0 | 6 | ساعت Terminal | BCD، `YYMMDDhhmmss` | زمان | خوانده می‌شود |
+| 6 | 2 | ولتاژ اصلی | unsigned 16-bit، BE | 0.001 V | خوانده می‌شود |
+| 8 | 2 | ولتاژ پشتیبان | unsigned 16-bit، BE | 0.001 V | خوانده می‌شود |
+| 10 | 1 | CSQ-GPRS | یک بایت؛ signedness/range در مرجع مشخص نشده | طبق تعریف مودم | خوانده می‌شود |
+| 11 | 5 | تجمعی مثبت | unsigned 40-bit، BE | 10 L | خوانده می‌شود |
+| 16 | 5 | تجمعی معکوس | unsigned 40-bit، BE | 10 L | خوانده می‌شود |
+| 21 | 3 | دبی لحظه‌ای | signed 24-bit، BE | 10 L/h | خوانده می‌شود |
+| 24 | 5 | مقدار باقی‌مانده | unsigned 40-bit، BE | Word: 10 L | کد اکنون پنج بایت می‌خواند. واحد/نمایش هنوز باید با schema/API هم‌آهنگ شود. |
+| 29 | 4 | زمان کارکرد پمپ | unsigned 32-bit، BE | ساعت | offset اصلاح شد. |
+| 33 | 5 | سهمیهٔ باقی‌ماندهٔ دوره | unsigned 40-bit، BE | 10 L | offset اصلاح شد. |
+| 38 | 5 | مصرف اضافی دوره | unsigned 40-bit، BE | 10 L | offset اصلاح شد. |
+| 43 | 3 | بیشینهٔ دبی روزانه | signed 24-bit؛ signed بودن در Excel تأیید می‌شود | 10 L/h | offset اصلاح شد. |
+| 46 | 4 | میانگین دبی روزانه | unsigned 32-bit، BE | L/h؛ مثال ۱۶۰۰ یعنی ۱۶٫۰۰ | offset اصلاح شد. |
+|  | **۵۰** | **جمع طول اجزا** |  |  | **قرارداد پذیرفته‌شدهٔ نقشه‌راه: ۵۰ بایت.** |
+
+### ناسازگاری طول `70F2H`
+
+- Word، ضمیمهٔ A.1، جدول ۲۶، ص.۱۶: طول ۵۰ درج شده و جمع اجزای شرح‌داده‌شده هم ۵۰ است.
+- Excel، برگهٔ `Dataset ID`، ردیف ۱۲: ستون `length` مقدار ۴۹ دارد.
+- Word، ضمیمهٔ A.1، همان جدول: فیلد مقدار باقی‌مانده را ۵ بایت و واحد را 10 L شرح می‌دهد؛ Excel، `Dataset ID`، ردیف‌های ۱۹–۲۰، زیرشناسهٔ `0027H` را ۴ بایت و L ثبت می‌کند.
+- Word، ضمیمهٔ B.2.1.1، ص.۲۰: byte طول `70F2H` را `31H` (۴۹) نشان می‌دهد؛ در مرزبندی متن استخراج‌شده، شناسهٔ شیء بعدی با آن طول هم‌تراز نیست.
+- نقشه‌راه صریحاً ۵۰ را برای نسخهٔ پروژه پذیرفته است. parser و fixture مستقل اکنون ۵۰ را الزام می‌کنند؛ ناسازگاری Excel/vector ثبت می‌ماند. تست fixture رسمی B.2.1 هنوز فریم و ابتدای `B064H` را assert می‌کند، و تست مستقل جدید offsetهای `70F2H` را پوشش می‌دهد.
+
+## اشیای دوره‌ای و رکوردها
+
+| شناسه | مرجع | طول payload | قالب | Remote در Excel | وضعیت کد |
+|---|---|---:|---|---|---|
+| `B064H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۱۱ | 6 | آخرین ۶ بایت شمارهٔ کنتور، BCD | بله | vector هست؛ مقدار کامل به‌طور مستقل assert نمی‌شود. |
+| `B05CH` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۵ | 10 | دو unsigned پنج‌بایتی، مثبت/معکوس، واحد 10 L | بله | `DailyFrozenPayloadParser.ParseB05C` دو مقدار ۴۰بیتی را با طول دقیق parse می‌کند؛ آزمون ترتیب بایت و طول افزوده شد. |
+| `B070H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۷ | 3 | سه بایت status/bit flags؛ بعضی بیت‌ها reserved | بله | `AlarmStatusPayloadParser.ParseB070` بیت‌های مصرف‌شده را مستقل map می‌کند و dispatcher از آن استفاده می‌کند؛ آزمون هر ۱۵ flag و طول افزوده شد. |
+| `70EEH` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۸ | 90 | ۱۰ رکورد × ۹ بایت؛ زمان BCD شش‌بایتی + کد رخداد دو‌بایتی + زیرکد یک‌بایتی | بله | `TerminalEventParser.Parse70EE` هر ۱۰ رکورد را مستقل parse و BCD نامعتبر را رد می‌کند؛ آزمون طول و تمام رکوردها افزوده شد. |
+| `B06BH` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۰ | **25، طبق جمع فیلدها و نقشه‌راه** | زمان BCD پنج‌بایتی + تجمعی مثبت ۸ + تجمعی معکوس ۸ + دبی signed سه‌بایتی + رزرو ۱ | بله | parser مستقل ۲۵‌بایتی و تست offset/signedness اضافه شد. خانهٔ طول Word به صورت `1 7` استخراج می‌شود؛ اجزا جمعاً ۲۵ هستند. |
+| `B033H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۵ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
+| `B034H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۷ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
+| `B035H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۹ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
+| `B036H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۷۱ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
+
+## اشیای read/write مهم
+
+| شناسه | Word A.3، ص.۱۷ | طول | Excel/Remote | مورد پیگیری |
+|---|---|---:|---|---|
+| `0002H` | ساعت، RW، BCD | 6 | Simple Data Objects | codec زمان و range |
+| `0067H` | کلید مشتری، W | 16 | Remote=√؛ Excel مجوز RW می‌زند | اختلاف مجوز؛ رابطه با AES نامعلوم؛ API فعلی write-only است. |
+| `70B6H` | ماسک رفتار شیر/پمپ، RW | 2 | Remote=√ | محدودهٔ bitها و reservedها آزمون شود. |
+| `70F4H` | شروع/پایان چهار دوره، RW | 24 در Word | Composite: Remote=√، صفت R | اختلاف RW در Word با R در Excel؛ API نوع composite و مجوز را اعتبارسنجی کند. |
+| `70F5H` | آب مجاز چهار دوره، RW | 20 در Word | Composite: Remote=√، صفت R | اختلاف RW/R؛ چهار مقدار unsigned پنج‌بایتی. |
+| `B055H` | فاصلهٔ freeze، RW؛ ۳۰/۶۰/۹۰/۱۲۰ | 1 | Simple Data Objects | enum/range باید enforce شود. |
+| `B061H` | بارگذاری پرتواتر، RW | 3 | Simple Data Objects | یک بایت interval مجاز + دو بایت BCD ساعت/دقیقه. |
+| `70C0H` | DST، RW | 7 | Simple Data Objects | ۳+۳ بایت BCD و adjustment در بازهٔ −۱۲ تا +۱۲، واحد ۱۰ دقیقه. |
+| `70DAH` | کنترل پمپ، RW | 1 | Remote=√ | مقادیر دقیقاً ۰، ۱، ۲؛ `RemoteDataObjectRules` اعتبارسنجی یک‌بایتی مشترک دارد و API آن را حتی برای payload Base64 اعمال می‌کند؛ آزمون ۰/۱/۲ و مقادیر خارج دامنه افزوده شد. |
+| `200EH` | ضریب جابه‌جایی پیک، RW | 2 | Simple Data Objects | بازهٔ ۰ تا ۱۰. |
+| `0016H` / `A013H` / `200AH` | IMEI / IMSI / ICCID، R | 15 / 15 / 20 | Simple Data Objects | ASCII با طول ثابت. |
+| `2012H` | APN، RW | 32 | Simple Data Objects | ASCII؛ padding و محدودیت طول بررسی شود. |
+| `2007H` | IPv4 شانزده‌بایتی + port unsigned دوبایتی | 18 | Simple Data Objects | payload مرکب با validation جدا لازم است. |
+
+## FOTA و Remote IDهای مرجع
+
+| شناسه | Excel | شرح موجود | وضعیت |
+|---|---|---|---|
+| `4304H` | `Firmware upgrade`، Remote=√ | وضعیت upgrade؛ payload چهار‌بایتی با status، علت خطای download و reservedها | Word Appendix B.4 vector دارد؛ assertionهای فعلی محدودند. |
+| `4305H` | Remote=√ | اطلاعات firmware؛ version چهار‌بایتی BCD، size چهار‌بایتی، CRC32 چهار‌بایتی | Word Appendix B.4 vector دارد. |
+| `4306H` | Remote=√ | پارامتر segment؛ درخواست terminal برای offset/length | قالب در vector هست؛ bounds و آخرین segment آزمون شود. |
+| `4307H` | Remote=√ | payload firmware شامل offset/length/data/CRC | طول متغیر؛ سقف و CRC آزمون شود. |
+| `430CH` | Remote=√ | درخواست upgrade؛ یک‌بایتی، ۰ عدم upgrade و ۱ تأیید | Word Appendix B.4 vector دارد. |
+| `430EH` | Excel Remote=√ | پاسخ دریافت وضعیت upgrade | در Word مرجع V0.3 تأیید نشد؛ فعلاً خارج از contract نسخهٔ اول. |
+
+Excel در برگه‌های `Simple Data Objects` و `Composite data objects` شناسه‌های Remote دیگری هم علامت زده است، از جمله `0067H`, `70B6H`, `70DAH`, `70F4H`, `70F5H` و چندین شناسهٔ دیگر. بنابراین `RemoteDataObjectCatalog.Current` با ۹ مدخل گزارش/FOTA، فهرست exhaustive همهٔ شناسه‌های قابل‌دسترسی راه دور نیست؛ هدف آن باید در مرحلهٔ API/catalog جدا و روشن شود.
+
+## Function code، پاسخ و ابهام‌ها
+
+| موضوع | مرجع | رفتار مستند | سیاست/آزمون لازم |
+|---|---|---|---|
+| گزارش `01H` | §7.1.1 و §7.2 صص.۸–۹؛ B.2.1 ص.۲۰ | تعداد اشیا یک‌بایتی؛ هر شیء ID دوبایتی، length یک‌بایتی و محتوا. پاسخ سرور تابع resume flag است. | تست vector هست ولی طول/محتوای همهٔ اشیا assertion ندارد. |
+| خواندن `04H` | §7.1.1.4 و §7.5 صص.۸،۱۰ | برای ID ناشناخته، یک بند count=`0` و بند دیگر count=`FFH` می‌گوید. | تعارض داخلی Word؛ پاسخ منفی باید به‌عنوان سیاست پیاده‌سازی ثبت و تست شود. |
+| نوشتن `05H` | §7.1.1.5 و §7.6 صص.۸،۱۱ | ID ناشناخته در دو بند count=`0`/`FFH`؛ readonly/restricted result=`2`؛ خارج از range result=`1`. | ماتریس آزمون unknown/readonly/range لازم است. |
+| رکورد از زمان `07H` | §7.1.1.6 و §7.7 صص.۸،۱۳؛ A.4 ص.۱۹ | unknown ID در یک بند تکرار بستهٔ قبلی و در بند دیگر همان ID/count=`FFH` می‌گیرد. اگر سقف رکورد پر شود، ادامه در صورت توافق مجاز است ولی قالب صفحهٔ بعد تعریف روشن ندارد. | ابهام ادامه و unknown باز؛ قالب نباید حدس زده شود. |
+| رکورد اخیر `08H` | §7.1.1.7 و بخش مربوط در بدنه | سقف ارتباط و resume کلی ذکر می‌شود؛ رفتار unknown در متن‌های مرتبط یکسان نیست؛ شمارهٔ صفحه از DOCX در این runtime تأیید دیداری نشد. | با فرمان‌های دیگر batch نشود؛ تا روشن‌شدن قالب، مستقل ارسال شود. |
+| Retry فرمان سرور | تصمیم پروژه، نه الزام Word | انتظار ۳۰ ثانیه و سه retry بعد از ارسال اول؛ حداکثر ۴ ارسال | attempt، پاسخ دیررس، قطع اتصال و نتیجهٔ مبهم باید آزمون شوند. |
+
+## کد و آزمون موجود
+
+| نیازمندی | کد | آزمون | شکاف |
+|---|---|---|---|
+| Handshake و SID فعال | `FrameParser`, Singleton `SessionManager`, `FrameDispatcher`, `ConnectionContext`, `TcpServer` | vectorهای handshake؛ آزمون قفل per-meter، هم‌زمانی SID، reset state، SID قدیمی، duplicate و MID/frame number نامعتبر؛ socket واقعی برای handshake معتبر/ردشده، جایگزینی، هم‌زمانی/تکرار و قطع وسط فریم | SID مرکزی بررسی می‌شود؛ handshake جدید اتصال قبلی را cancel می‌کند و تکرار روی همان connection همان SID را پاسخ می‌دهد؛ taskها track می‌شوند. backpressure حجمی هنوز زیر بار اندازه‌گیری نشده است. |
+| ورودی TCP و سقف فریم | `FrameParser.MaximumFrameLength`, `TcpServer` | رد طول اعلامی بالاتر از حد، coalesced frame، سقف اتصال، idle timeout و رد سقف بافر ناکافی | سقف فریم، اندازهٔ chunk، `MaxBufferedBytes` (pause/resume threshold)، تعداد اتصال و idle timeout تنظیم‌پذیرند؛ مقدار buffer برای یک فریم حداکثری به‌علاوهٔ یک chunk اعتبارسنجی می‌شود. تست بار برای مشاهدهٔ pause/resume هنوز لازم است. |
+| گزارش رسمی | `FrameParser`, `FrameDispatcher` | `FrameParser_ParsesOfficialPeriodicReportingFirstFrameVector` | fixture رسمی فقط قاب و ابتدای `B064H` را assert می‌کند؛ ساختار 70F2 با fixture مستقل آزمون شده است. |
+| map 50‌بایتی 70F2 | `TelemetryParser.Parse70F2` | `Parse70F2_UsesFiftyByteFieldMap` و تست‌های طول/BCD | offsetها اصلاح و طول غیر از ۵۰ رد می‌شود؛ ناسازگاری نمونهٔ B.2.1 باز است. |
+| B06B و پاسخ رکورد | `RecordPayloadParser`, `RecordResponseParser`, Dispatcher | تست‌های `ParseB06B` و `ParseRecordResponse` | offset پاسخ 07H/08H به ID در ۱۱، count در ۱۳ و داده در ۱۴ اصلاح شد؛ قالب continuation همچنان مبهم است. |
+| AES/CRC/FOTA | `AesCryptoService`, `Crc16`, builder/parser | vectorهای FOTA در `FotaProtocolTests` | CRC مستقل و خطای padding پوشش دارند؛ vector کامل read/write و کنترل همهٔ Control Domainها هنوز کم است. |
+| کاتالوگ فرمان | `SmartCommandEndpoints.Objects`, `RemoteDataObjectRules` | آزمون‌های `RemoteDataObjectRules_AcceptsAllDocumented70DAValues` و رد payload/مقادیر نامعتبر | 70DA از نظر طول و enum اعتبارسنجی می‌شود؛ پوشش کامل catalog و مجوزهای `0067H`/`70F4H`/`70F5H` هنوز لازم و اختلاف سند/Excel باز است. |
+
+## گام‌های اجرایی بعد از ثبت ماتریس
+
+1. تست مستقل `70F2H`، `B06BH`، framing، CRC و padding اضافه و اجرا شد.
+2. parser/report dispatch `70F2H` روی payload دقیق ۵۰‌بایتی اصلاح شد؛ اختلاف ۴۹‌بایتی Excel/vector مستند باقی است.
+3. پاسخ `07H/08H` از count عمومی جدا شد و offsetهای ID/count/records اصلاح شدند؛ payload رکورد با طول غیرمنتظره رد می‌شود.
+4. ادامهٔ page/resume، پاسخ unknown-ID، offset/signedness سایر objectها و همهٔ vectorهای read/write هنوز باز است؛ پس مرحلهٔ ۲ کامل نیست.
