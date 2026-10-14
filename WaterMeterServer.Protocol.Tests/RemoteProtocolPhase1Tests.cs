@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using WaterMeterServer.Application.Dispatchers;
+using WaterMeterServer.Application.Services;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
@@ -75,6 +76,46 @@ public sealed class RemoteProtocolPhase1Tests
     {
         Assert.False(RemoteDataObjectRules.IsValidWritePayload(0x70DA, [0, 1], out var error));
         Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void CommandObjectCatalog_EnforcesModeObjectAndPayloadForEverySubmissionPath()
+    {
+        Assert.True(CommandObjectCatalog.Validate(0x04, 0x70F2, [], out _));
+        Assert.True(CommandObjectCatalog.Validate(0x05, 0x70DA, [2], out _));
+        Assert.True(CommandObjectCatalog.Validate(0x05, 0xB055, [60], out _));
+        Assert.True(CommandObjectCatalog.Validate(0x07, 0xB06B, new byte[7], out _));
+
+        Assert.False(CommandObjectCatalog.Validate(0x04, 0x9999, [], out var unknownError));
+        Assert.NotNull(unknownError);
+        Assert.False(CommandObjectCatalog.Validate(0x05, 0x70F2, [1], out var readOnlyError));
+        Assert.NotNull(readOnlyError);
+        Assert.False(CommandObjectCatalog.Validate(0x05, 0x70DA, [3], out var rangeError));
+        Assert.NotNull(rangeError);
+        Assert.False(CommandObjectCatalog.Validate(0x05, 0xB055, [45], out var intervalError));
+        Assert.NotNull(intervalError);
+        Assert.False(CommandObjectCatalog.Validate(0x08, 0xB06B, [1, 2], out var lengthError));
+        Assert.NotNull(lengthError);
+    }
+
+    [Theory]
+    [InlineData(30)]
+    [InlineData(60)]
+    [InlineData(90)]
+    [InlineData(120)]
+    public void RemoteDataObjectRules_AcceptsDocumentedB055Intervals(byte interval)
+    {
+        Assert.True(RemoteDataObjectRules.IsValidWritePayload(0xB055, [interval], out var error));
+        Assert.Null(error);
+    }
+
+    [Theory]
+    [InlineData(0, 10, true)]
+    [InlineData(0, 11, false)]
+    [InlineData(1, 0, false)]
+    public void RemoteDataObjectRules_Validates200ERangeAndLength(byte high, byte low, bool valid)
+    {
+        Assert.Equal(valid, RemoteDataObjectRules.IsValidWritePayload(0x200E, [high, low], out _));
     }
 
     [Fact]

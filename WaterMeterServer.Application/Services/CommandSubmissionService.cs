@@ -36,6 +36,8 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
                 throw new ArgumentException("برای FunctionCode=7، payload باید ۷ بایت باشد.", nameof(commands));
             if (functionCode == 0x08 && command.Payload.Length != 1)
                 throw new ArgumentException("برای FunctionCode=8، payload باید یک بایت باشد.", nameof(commands));
+            if (!CommandObjectCatalog.Validate(functionCode, command.CommandId, command.Payload, out var catalogError))
+                throw new ArgumentException(catalogError, nameof(commands));
         }
 
         var commandKeys = CreateCommandKeys(idempotencyKey, commandItems.Length);

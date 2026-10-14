@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
+using WaterMeterServer.Application.Services;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
@@ -14,31 +15,7 @@ namespace WorkerService.Api;
 
 public static class SmartCommandEndpoints
 {
-    private static readonly ObjectDefinition[] Objects =
-    {
-        new("RealTimeData", "تلمتری لحظه‌ای", 0x70F2, "read", 0, "none", null),
-        new("AlarmStatus", "وضعیت آلارم", 0xB070, "read", 0, "none", null),
-        new("DailyFrozenData", "داده فریز روزانه", 0xB05C, "read", 0, "none", null),
-        new("TerminalEvents", "رویدادهای کنتور", 0x70EE, "read", 0, "none", null),
-        new("Clock", "ساعت سیستم", 0x0002, "read,write", 6, "datetime", null),
-        new("SecurityKey", "کلید امنیتی", 0x0067, "write", 16, "hex", null),
-        new("DailyFreezeInterval", "دوره فریز روزانه", 0xB055, "read,write", 1, "byte", null),
-        new("ValveState", "وضعیت شیر/پمپ", 0x70DA, "read,write", 1, "enum", new[] { "0", "1", "2" }),
-        new("SafetyValveMask", "ماسک شیر ایمنی", 0x70B6, "read,write", 2, "uint16", null),
-        new("HighFrequencyUpload", "ارسال پرتواتر", 0xB061, "read,write", 3, "hex", null),
-        new("DaylightSaving", "ساعت تابستانی", 0x70C0, "read,write", 7, "hex", null),
-        new("PeakShiftCoefficient", "ضریب جابه‌جایی پیک", 0x200E, "read,write", 2, "uint16", null),
-        new("Imei", "IMEI مودم", 0x0016, "read", 15, "text", null),
-        new("Imsi", "IMSI سیم‌کارت", 0xA013, "read", 15, "text", null),
-        new("Iccid", "ICCID سیم‌کارت", 0x200A, "read", 20, "text", null),
-        new("Apn", "نام APN", 0x2012, "read,write", 32, "text", null),
-        new("ServerDestination", "مقصد سرور", 0x2007, "read,write", 18, "server", null),
-        new("PositiveCumulative", "تجمعی رفت", 0x70F4, "read", 24, "none", null),
-        new("ReverseCumulative", "تجمعی برگشت", 0x70F5, "read", 20, "none", null),
-        new("HourlyRecord", "رکورد ساعتی", 0xB06B, "record", 0, "none", null),
-        new("DailyRecord", "رکورد روزانه", 0xB033, "record", 0, "none", null),
-        new("MonthlyRecord", "رکورد ماهانه", 0xB035, "record", 0, "none", null)
-    };
+    private static IReadOnlyList<CommandObjectDefinition> Objects => CommandObjectCatalog.Objects;
 
     public static IEndpointRouteBuilder MapSmartCommandEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -222,12 +199,7 @@ public static class SmartCommandEndpoints
         return endpoints;
     }
 
-    private static ObjectDefinition? ResolveObject(string? name, int? id)
-    {
-        if (!string.IsNullOrWhiteSpace(name))
-            return Objects.FirstOrDefault(x => string.Equals(x.Name, name, StringComparison.OrdinalIgnoreCase));
-        return id is >= 0 and <= ushort.MaxValue ? Objects.FirstOrDefault(x => x.Id == id) : null;
-    }
+    private static CommandObjectDefinition? ResolveObject(string? name, int? id) => CommandObjectCatalog.Find(name, id);
 
     private static byte[] DecodePayload(string? value) =>
         string.IsNullOrWhiteSpace(value) ? Array.Empty<byte>() : Convert.FromBase64String(value);
@@ -241,10 +213,7 @@ public static class SmartCommandEndpoints
     public sealed record SmartCommandRequest(
         string? Operation, string? ObjectName, int? ObjectId, string? Value, string? PayloadBase64,
         string? StartTime, int? RecordLimit, int? RecordCount);
-    private sealed record ObjectDefinition(string Name, string Title, ushort Id, string Modes,
-        int PayloadLength, string ValueType, string[]? AllowedValues);
-
-    private static byte[] EncodeValue(string? value, string? payloadBase64, ObjectDefinition definition)
+    private static byte[] EncodeValue(string? value, string? payloadBase64, CommandObjectDefinition definition)
     {
         if (!string.IsNullOrWhiteSpace(payloadBase64))
             return Convert.FromBase64String(payloadBase64);
@@ -257,6 +226,7 @@ public static class SmartCommandEndpoints
         return definition.ValueType switch
         {
             "byte" when byte.TryParse(value, out var b) => new[] { b },
+            "enum" when byte.TryParse(value, out var enumValue) => new[] { enumValue },
             "uint16" when ushort.TryParse(value, out var u) => new[] { (byte)(u >> 8), (byte)u },
             "hex" => Convert.FromHexString(value.Replace(" ", "")),
             "text" => System.Text.Encoding.ASCII.GetBytes(value.PadRight(definition.PayloadLength, '\0')[..definition.PayloadLength]),
