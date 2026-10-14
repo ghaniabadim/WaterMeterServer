@@ -17,9 +17,8 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
     private readonly string _directory;
     private readonly long _maximumBytes;
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly Dictionary<string, long> _fileLengths = new(StringComparer.Ordinal);
+    private readonly DurableSpoolFileIndex _index;
     private readonly FileStream _owner;
-    private long _usedBytes;
 
     public DurableTelemetryBuffer(string directory, long maximumBytes = 268435456)
     {
@@ -29,23 +28,14 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         Directory.CreateDirectory(_directory);
         _owner = new FileStream(Path.Combine(_directory, ".owner"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
-        Metrics.CreateObservableGauge("telemetry.spool.records", () => Directory.EnumerateFiles(_directory, "*.json").LongCount());
-        Metrics.CreateObservableGauge("telemetry.spool.bytes", () => Directory.EnumerateFiles(_directory, "*.json").Sum(file => new FileInfo(file).Length), "By");
-        Metrics.CreateObservableGauge("telemetry.spool.oldest.age", () =>
-        {
-            var oldest = Directory.EnumerateFiles(_directory, "*.json").Select(File.GetCreationTimeUtc).DefaultIfEmpty(DateTime.UtcNow).Min();
-            return Math.Max(0, (DateTime.UtcNow - oldest).TotalSeconds);
-        }, "s");
         // A temporary file is never acknowledged as accepted. It can only be left by a
         // process crash before the atomic rename, so it is safe to remove at startup.
         foreach (var temporary in Directory.EnumerateFiles(_directory, "*.json.tmp"))
             File.Delete(temporary);
-        foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
-        {
-            var length = new FileInfo(file).Length;
-            _fileLengths[file] = length;
-            _usedBytes += length;
-        }
+        _index = new DurableSpoolFileIndex(Directory.EnumerateFiles(_directory, "*.json"));
+        Metrics.CreateObservableGauge("telemetry.spool.records", () => _index.Count);
+        Metrics.CreateObservableGauge("telemetry.spool.bytes", () => _index.UsedBytes, "By");
+        Metrics.CreateObservableGauge("telemetry.spool.oldest.age", () => _index.OldestAgeSeconds(DateTime.UtcNow), "s");
     }
 
     public async ValueTask PushRecordAsync(TelemetryRecord record)
@@ -65,15 +55,11 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                     !existing.Values.AsSpan().SequenceEqual(expected.Values))
                     throw new InvalidDataException("A telemetry spool key is already present with different content.");
                 DurableDirectorySync.Flush(_directory);
-                if (!_fileLengths.ContainsKey(path))
-                {
-                    var existingLength = new FileInfo(path).Length;
-                    _fileLengths[path] = existingLength;
-                    _usedBytes += existingLength;
-                }
+                if (!_index.Contains(path))
+                    _index.Add(path, new FileInfo(path).Length, File.GetCreationTimeUtc(path));
                 return;
             }
-            if (bytes.Length > _maximumBytes - _usedBytes)
+            if (bytes.Length > _maximumBytes - _index.UsedBytes)
             {
                 RejectedCounter.Add(1);
                 throw new IOException("Telemetry spool capacity reached; record was not accepted.");
@@ -88,8 +74,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                 }
                 File.Move(temporary, path);
                 DurableDirectorySync.Flush(_directory);
-                _fileLengths[path] = bytes.Length;
-                _usedBytes += bytes.Length;
+                _index.Add(path, bytes.Length, File.GetCreationTimeUtc(path));
             }
             finally
             {
@@ -108,7 +93,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
             await _gate.WaitAsync(stoppingToken);
             try
             {
-            var files = Directory.EnumerateFiles(_directory, "*.json").OrderBy(File.GetCreationTimeUtc).Take(maxCount).ToArray();
+                var files = _index.GetOldestPaths(maxCount);
                 if (files.Length > 0)
                 {
                     var records = new List<TelemetryRecord>();
@@ -135,12 +120,8 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
             foreach (var record in records)
             {
                 var path = PathFor(record);
-                if (!File.Exists(path)) continue;
-                var length = _fileLengths.TryGetValue(path, out var knownLength)
-                    ? knownLength
-                    : new FileInfo(path).Length;
-                File.Delete(path);
-                if (_fileLengths.Remove(path)) _usedBytes -= length;
+                if (File.Exists(path)) File.Delete(path);
+                _index.TryRemove(path, out _);
             }
             DurableDirectorySync.Flush(_directory);
         }

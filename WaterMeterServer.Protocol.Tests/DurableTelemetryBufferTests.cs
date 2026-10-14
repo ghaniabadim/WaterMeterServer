@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
+using System.Text.Json;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
@@ -184,6 +185,38 @@ public sealed class DurableTelemetryBufferTests
             Assert.Single(Directory.GetFiles(path, "*.json"));
         }
         finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public async Task ReportSpoolStartupIndexReturnsFilesInOldestFirstOrder()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-report-order-test-" + Guid.NewGuid());
+        var older = new DurableTelemetryReport(42, 0xB05C, "older-report", new byte[10],
+            Instant.FromUtc(2026, 10, 14, 12, 0), null);
+        var newer = older with { ReportId = "newer-report" };
+        try
+        {
+            using (var initial = new DurableTelemetryReportBuffer(path, 1024 * 1024))
+            {
+                await initial.PushReportAsync(newer);
+                await initial.PushReportAsync(older);
+            }
+
+            var reportPaths = Directory.GetFiles(path, "*.json");
+            foreach (var file in reportPaths)
+            {
+                using var document = JsonDocument.Parse(await File.ReadAllBytesAsync(file));
+                var id = document.RootElement.GetProperty("ReportId").GetString();
+                File.SetCreationTimeUtc(file, id == "older-report"
+                    ? DateTime.UnixEpoch.AddHours(1)
+                    : DateTime.UnixEpoch.AddHours(2));
+            }
+
+            using var restarted = new DurableTelemetryReportBuffer(path, 1024 * 1024);
+            var recovered = await restarted.PopReportsAsync(10, CancellationToken.None);
+            Assert.Equal(["older-report", "newer-report"], recovered.Select(report => report.ReportId));
+        }
+        finally { Directory.Delete(path, recursive: true); }
     }
 
     [Fact]
