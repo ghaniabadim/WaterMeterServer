@@ -59,6 +59,7 @@ public sealed class DurableTelemetryReportBuffer : IDurableTelemetryReportBuffer
                     !StringComparer.Ordinal.Equals(existing.ReportId, report.ReportId) ||
                     !existing.Payload.AsSpan().SequenceEqual(report.Payload))
                     throw new InvalidDataException("A report ID is already present in the spool with different content.");
+                DurableDirectorySync.Flush(_directory);
                 return;
             }
 
@@ -79,6 +80,7 @@ public sealed class DurableTelemetryReportBuffer : IDurableTelemetryReportBuffer
                     stream.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, path);
+                DurableDirectorySync.Flush(_directory);
             }
             finally
             {
@@ -122,6 +124,7 @@ public sealed class DurableTelemetryReportBuffer : IDurableTelemetryReportBuffer
         try
         {
             foreach (var report in reports) File.Delete(PathFor(report.ReportId));
+            DurableDirectorySync.Flush(_directory);
         }
         finally { _gate.Release(); }
     }

@@ -47,7 +47,18 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         try
         {
             var path = PathFor(record);
-            if (File.Exists(path)) return;
+            if (File.Exists(path))
+            {
+                var existing = JsonSerializer.Deserialize<Envelope>(await File.ReadAllBytesAsync(path));
+                var expected = Envelope.From(record);
+                if (existing is null || existing.Values is null || existing.DeviceId != record.DeviceId ||
+                    !StringComparer.Ordinal.Equals(existing.ReportId, record.ReportId) ||
+                    !StringComparer.Ordinal.Equals(existing.TerminalTime, expected.TerminalTime) ||
+                    !existing.Values.AsSpan().SequenceEqual(expected.Values))
+                    throw new InvalidDataException("A telemetry spool key is already present with different content.");
+                DurableDirectorySync.Flush(_directory);
+                return;
+            }
             var used = Directory.EnumerateFiles(_directory, "*.json")
                 .Sum(file => new FileInfo(file).Length);
             if (bytes.Length > _maximumBytes - used)
@@ -64,6 +75,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                     stream.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, path);
+                DurableDirectorySync.Flush(_directory);
             }
             finally
             {
@@ -107,6 +119,7 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         try
         {
             foreach (var record in records) File.Delete(PathFor(record));
+            DurableDirectorySync.Flush(_directory);
         }
         finally { _gate.Release(); }
     }
