@@ -17,7 +17,9 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
     private readonly string _directory;
     private readonly long _maximumBytes;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Dictionary<string, long> _fileLengths = new(StringComparer.Ordinal);
     private readonly FileStream _owner;
+    private long _usedBytes;
 
     public DurableTelemetryBuffer(string directory, long maximumBytes = 268435456)
     {
@@ -38,6 +40,12 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         // process crash before the atomic rename, so it is safe to remove at startup.
         foreach (var temporary in Directory.EnumerateFiles(_directory, "*.json.tmp"))
             File.Delete(temporary);
+        foreach (var file in Directory.EnumerateFiles(_directory, "*.json"))
+        {
+            var length = new FileInfo(file).Length;
+            _fileLengths[file] = length;
+            _usedBytes += length;
+        }
     }
 
     public async ValueTask PushRecordAsync(TelemetryRecord record)
@@ -57,11 +65,15 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                     !existing.Values.AsSpan().SequenceEqual(expected.Values))
                     throw new InvalidDataException("A telemetry spool key is already present with different content.");
                 DurableDirectorySync.Flush(_directory);
+                if (!_fileLengths.ContainsKey(path))
+                {
+                    var existingLength = new FileInfo(path).Length;
+                    _fileLengths[path] = existingLength;
+                    _usedBytes += existingLength;
+                }
                 return;
             }
-            var used = Directory.EnumerateFiles(_directory, "*.json")
-                .Sum(file => new FileInfo(file).Length);
-            if (bytes.Length > _maximumBytes - used)
+            if (bytes.Length > _maximumBytes - _usedBytes)
             {
                 RejectedCounter.Add(1);
                 throw new IOException("Telemetry spool capacity reached; record was not accepted.");
@@ -76,6 +88,8 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                 }
                 File.Move(temporary, path);
                 DurableDirectorySync.Flush(_directory);
+                _fileLengths[path] = bytes.Length;
+                _usedBytes += bytes.Length;
             }
             finally
             {
@@ -118,7 +132,16 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            foreach (var record in records) File.Delete(PathFor(record));
+            foreach (var record in records)
+            {
+                var path = PathFor(record);
+                if (!File.Exists(path)) continue;
+                var length = _fileLengths.TryGetValue(path, out var knownLength)
+                    ? knownLength
+                    : new FileInfo(path).Length;
+                File.Delete(path);
+                if (_fileLengths.Remove(path)) _usedBytes -= length;
+            }
             DurableDirectorySync.Flush(_directory);
         }
         finally { _gate.Release(); }

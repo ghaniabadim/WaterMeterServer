@@ -149,4 +149,31 @@ public sealed class DurableTelemetryBufferTests
         }
         finally { Directory.Delete(path, true); }
     }
+
+    [Fact]
+    public async Task SpoolCapacityIsRebuiltAfterRestartAndFreedAfterAcknowledgement()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-report-spool-test-" + Guid.NewGuid());
+        var receivedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+        var first = new DurableTelemetryReport(42, 0xB05C, "first-report-id",
+            new byte[10], receivedAt, null);
+        var second = first with { ReportId = "other-report-id" };
+        try
+        {
+            long maximumBytes;
+            using (var initial = new DurableTelemetryReportBuffer(path, 1024 * 1024))
+            {
+                await initial.PushReportAsync(first);
+                maximumBytes = new FileInfo(Directory.GetFiles(path, "*.json").Single()).Length;
+            }
+
+            using var restarted = new DurableTelemetryReportBuffer(path, maximumBytes);
+            await Assert.ThrowsAsync<IOException>(async () => await restarted.PushReportAsync(second));
+            var queued = Assert.Single(await restarted.PopReportsAsync(10, CancellationToken.None));
+            await restarted.AcknowledgeAsync([queued], CancellationToken.None);
+            await restarted.PushReportAsync(second);
+            Assert.Single(Directory.GetFiles(path, "*.json"));
+        }
+        finally { Directory.Delete(path, true); }
+    }
 }
