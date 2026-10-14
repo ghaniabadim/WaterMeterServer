@@ -21,6 +21,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\WaterMeterServer.Domain\WaterMeterServer.Domain.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.FotaSimulator\WaterMeterServer.FotaSimulator.csproj" />
     <ProjectReference Include="..\WaterMeterServer.Application\WaterMeterServer.Application.csproj" />
     <ProjectReference Include="..\WaterMeterServer.Infrastructure\WaterMeterServer.Infrastructure.csproj" />
     <ProjectReference Include="..\WaterMeterServer.Networking\WaterMeterServer.Networking.csproj" />
