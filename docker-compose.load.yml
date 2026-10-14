@@ -1,5 +1,6 @@
 services:
   postgres-test:
+    command: ["postgres", "-c", "max_connections=300"]
     ports:
       - "127.0.0.1:55433:5432"
 
@@ -7,6 +8,7 @@ services:
     environment:
       TcpServer__MaxConnections: "6000"
       TcpServer__IdleTimeoutSeconds: "900"
+      Telemetry__MaxReportSpoolBytes: "67108864"
       Logging__LogLevel__Default: Warning
       Logging__LogLevel__WaterMeterServer.Application.Dispatchers.FrameDispatcher: Error
     ports:

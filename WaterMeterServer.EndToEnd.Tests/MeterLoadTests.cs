@@ -43,10 +43,13 @@ public sealed class MeterLoadTests
             throw new InvalidOperationException("Meter load test only accepts the dedicated local Docker test environment.");
 
         const int meterCount = 5000;
-        // Leave connections for the background workers under PostgreSQL's test default of 100.
+        const int mixedRateDurationSeconds = 20;
+        const int expectedReportCount = 14500;
+        // Bound database-heavy handshake bursts; connection count is still verified at 5000.
         const int parallelHandshakes = 40;
         const int parallelReports = 250;
         const int timeoutSeconds = 300;
+        const int expectedReconnectCount = expectedReportCount - meterCount;
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(connectionString, db => db.UseNodaTime())
             .Options;
@@ -57,7 +60,10 @@ public sealed class MeterLoadTests
         var clients = new TcpClient?[meterCount];
         var simulators = new FotaTerminalSimulator?[meterCount];
         var handshakeLatencies = new double[meterCount];
-        var reportSendLatencies = new double[meterCount];
+        var reportSendLatencies = new double[expectedReportCount];
+        var lastReportLatencySlot = meterCount - 1;
+        var repeatHandshakeLatencies = new double[expectedReconnectCount];
+        var lastRepeatHandshakeSlot = -1;
         var peakActiveDatabaseConnections = 0L;
         var peakSpoolQueueDepth = 0L;
         var sampleCancellation = new CancellationTokenSource();
@@ -139,6 +145,7 @@ public sealed class MeterLoadTests
                 }
             }
             handshakeTimer.Stop();
+            var simultaneousHandshakeSessions = clients.Count(client => client is not null);
 
             var reportTimer = Stopwatch.StartNew();
             await Parallel.ForEachAsync(Enumerable.Range(0, meterCount),
@@ -150,9 +157,45 @@ public sealed class MeterLoadTests
                     reportSendLatencies[index] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
                 });
 
+            var mixedRateStart = Stopwatch.GetTimestamp();
+            for (var elapsedSeconds = 5; elapsedSeconds <= mixedRateDurationSeconds; elapsedSeconds += 5)
+            {
+                var remaining = TimeSpan.FromSeconds(elapsedSeconds) - Stopwatch.GetElapsedTime(mixedRateStart);
+                if (remaining > TimeSpan.Zero)
+                    await Task.Delay(remaining, timeout.Token);
+
+                var dueMeters = Enumerable.Range(0, meterCount).Where(index =>
+                    index < 1000 ||
+                    (elapsedSeconds % 10 == 0 && index is >= 1000 and < 2500) ||
+                    (elapsedSeconds == 20 && index >= 2500)).ToArray();
+                await Parallel.ForEachAsync(dueMeters,
+                    new ParallelOptions { MaxDegreeOfParallelism = parallelHandshakes, CancellationToken = timeout.Token },
+                    async (index, cancellationToken) =>
+                    {
+                        // The server closes a completed reporting cycle; scheduled periods reconnect each meter.
+                        clients[index]!.Dispose();
+                        var handshakeStarted = Stopwatch.GetTimestamp();
+                        clients[index] = await simulators[index]!.OpenLoadConnectionAsync(cancellationToken);
+                        var handshakeSlot = Interlocked.Increment(ref lastRepeatHandshakeSlot);
+                        repeatHandshakeLatencies[handshakeSlot] =
+                            Stopwatch.GetElapsedTime(handshakeStarted).TotalMilliseconds;
+                    });
+
+                await Parallel.ForEachAsync(dueMeters,
+                    new ParallelOptions { MaxDegreeOfParallelism = parallelReports, CancellationToken = timeout.Token },
+                    async (index, cancellationToken) =>
+                    {
+                        var started = Stopwatch.GetTimestamp();
+                        await simulators[index]!.SendLoadTelemetryAsync(clients[index]!, cancellationToken);
+                        var slot = Interlocked.Increment(ref lastReportLatencySlot);
+                        reportSendLatencies[slot] = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+                    });
+            }
+            var mixedRateElapsedSeconds = Stopwatch.GetElapsedTime(mixedRateStart).TotalSeconds;
+
             var persisted = 0;
             var drainTimer = Stopwatch.StartNew();
-            while (persisted < meterCount && drainTimer.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
+            while (persisted < expectedReportCount && drainTimer.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
             {
                 await using var db = new WaterMeterDbContext(options);
                 persisted = await db.TelemetryRecords.CountAsync(
@@ -170,8 +213,8 @@ public sealed class MeterLoadTests
                 catch (OperationCanceledException) { }
             }
 
-            Assert.Equal(meterCount, clients.Count(client => client is not null));
-            Assert.Equal(meterCount, persisted);
+            Assert.Equal(meterCount, simultaneousHandshakeSessions);
+            Assert.Equal(expectedReportCount, persisted);
             double[] ingestLatencies;
             await using (var db = new WaterMeterDbContext(options))
             {
@@ -184,12 +227,18 @@ public sealed class MeterLoadTests
                     .ToArray();
             }
             _output.WriteLine(
-                $"LOAD_RESULT meters={meterCount} peak_connections={clients.Count(client => client is not null)} " +
+                $"LOAD_RESULT meters={meterCount} peak_connections={simultaneousHandshakeSessions} " +
                 $"handshakes_per_second={meterCount / handshakeTimer.Elapsed.TotalSeconds:F1} " +
                 $"handshake_p50_ms={Percentile(handshakeLatencies, 0.50):F1} handshake_p95_ms={Percentile(handshakeLatencies, 0.95):F1} " +
-                $"reports_sent_per_second={meterCount / reportTimer.Elapsed.TotalSeconds:F1} " +
-                $"report_send_p50_ms={Percentile(reportSendLatencies, 0.50):F1} report_send_p95_ms={Percentile(reportSendLatencies, 0.95):F1} " +
-                $"reports_persisted_per_second={meterCount / drainTimer.Elapsed.TotalSeconds:F1} " +
+                $"mixed_rate_target_seconds={mixedRateDurationSeconds} mixed_rate_elapsed_seconds={mixedRateElapsedSeconds:F1} " +
+                $"reports_expected={expectedReportCount} " +
+                $"reconnect_handshakes={expectedReconnectCount} " +
+                $"reconnect_handshakes_per_second={expectedReconnectCount / mixedRateElapsedSeconds:F1} " +
+                $"reconnect_handshake_p50_ms={Percentile(repeatHandshakeLatencies, 0.50):F1} " +
+                $"reconnect_handshake_p95_ms={Percentile(repeatHandshakeLatencies, 0.95):F1} " +
+                $"reports_sent_per_second={expectedReportCount / reportTimer.Elapsed.TotalSeconds:F1} " +
+                $"report_cycle_p50_ms={Percentile(reportSendLatencies, 0.50):F1} report_cycle_p95_ms={Percentile(reportSendLatencies, 0.95):F1} " +
+                $"reports_persisted_per_second={expectedReportCount / (reportTimer.Elapsed.TotalSeconds + drainTimer.Elapsed.TotalSeconds):F1} " +
                 $"ingest_p50_ms={Percentile(ingestLatencies, 0.50):F1} ingest_p95_ms={Percentile(ingestLatencies, 0.95):F1} " +
                 $"persistence_seconds={drainTimer.Elapsed.TotalSeconds:F2} " +
                 $"peak_db_connections={Interlocked.Read(ref peakActiveDatabaseConnections)} " +
@@ -212,7 +261,7 @@ public sealed class MeterLoadTests
                 await using var db = new WaterMeterDbContext(options);
                 var persistedCount = await db.TelemetryRecords.CountAsync(
                     record => record.Device.TenantId == tenantId);
-                if (persistedCount == meterCount)
+                if (persistedCount == expectedReportCount)
                 {
                     await db.Devices.Where(device => device.TenantId == tenantId).ExecuteDeleteAsync();
                     await db.Tenants.Where(tenant => tenant.Id == tenantId).ExecuteDeleteAsync();

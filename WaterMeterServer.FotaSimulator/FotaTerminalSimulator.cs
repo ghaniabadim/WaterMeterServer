@@ -86,6 +86,9 @@ namespace WaterMeterServer.FotaSimulator
             payload[5] = Utils.ByteToBcd(now.Second);
             var report = BuildReport(NextMid(), new ReportedObject(0x70F2, payload));
             await SendAsync(client.GetStream(), report, cancellationToken);
+            var response = await ReadFrameAsync(client.GetStream(), cancellationToken);
+            ValidateResponseMid(report[5], response);
+            ValidateEndFrame(response);
             return now;
         }
 
