@@ -38,7 +38,9 @@ public sealed class CommandApiTcpEndToEndTests
         var username = RequiredEnvironment("TEST_WORKER_USERNAME");
         var password = RequiredEnvironment("TEST_WORKER_PASSWORD");
         var apiKey = RequiredEnvironment("TEST_WORKER_API_KEY");
-        ValidateTestEnvironment(connectionString, httpBase, tcpHost, tcpPort, aesKey, username, password, apiKey);
+        var firmwareRoot = RequiredEnvironment("TEST_WORKER_FIRMWARE_ROOT");
+        ValidateTestEnvironment(connectionString, httpBase, tcpHost, tcpPort, aesKey, username, password, apiKey,
+            firmwareRoot);
 
         var crypto = new AesCryptoService(aesKey);
         var parser = new FrameParser(crypto);
@@ -206,11 +208,40 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(1, attempts.GetArrayLength());
             Assert.Equal("Sent", attempts[0].GetProperty("outcome").GetString());
             Assert.Equal(sessionId, attempts[0].GetProperty("sessionId").GetUInt32());
+
+            using var firmwareForm = new MultipartFormDataContent();
+            firmwareForm.Add(new ByteArrayContent([0x01, 0x02, 0x03, 0x04]), "file", "../../unsafe.bin");
+            firmwareForm.Add(new StringContent("../release/1.2"), "targetVersion");
+            firmwareForm.Add(new StringContent("1.0.0"), "currentVersion");
+            using var firmwareSubmission = await http.PostAsync($"/api/meters/{meterId}/firmware", firmwareForm);
+            Assert.Equal(HttpStatusCode.Accepted, firmwareSubmission.StatusCode);
+            using var firmwareSubmissionJson = JsonDocument.Parse(await firmwareSubmission.Content.ReadAsStringAsync());
+            var firmwareRequestId = firmwareSubmissionJson.RootElement.GetProperty("requestId").GetInt64();
+            using var firmwareStatus = await http.GetAsync($"/api/firmware/{firmwareRequestId}");
+            Assert.Equal(HttpStatusCode.OK, firmwareStatus.StatusCode);
+
+            await using (var firmwareDb = new WaterMeterDbContext(options))
+            {
+                var firmwareRequest = await firmwareDb.FirmwareUpgradeRequests.AsNoTracking()
+                    .SingleAsync(item => item.Id == firmwareRequestId);
+                var root = Path.GetFullPath(firmwareRoot) + Path.DirectorySeparatorChar;
+                var storedPath = Path.GetFullPath(firmwareRequest.FilePath);
+                Assert.StartsWith(root, storedPath, StringComparison.Ordinal);
+                Assert.Equal(Path.GetFileName(storedPath), storedPath[(root.Length)..]);
+                Assert.True(File.Exists(storedPath));
+            }
         }
         finally
         {
             tcp.Dispose();
             await using var db = new WaterMeterDbContext(options);
+            var firmwarePaths = await db.FirmwareUpgradeRequests
+                .Where(request => request.MeterId == meterId)
+                .Select(request => request.FilePath)
+                .ToListAsync();
+            foreach (var path in firmwarePaths)
+                if (File.Exists(path)) File.Delete(path);
+            await db.FirmwareUpgradeRequests.Where(request => request.MeterId == meterId).ExecuteDeleteAsync();
             await db.Devices.Where(device => device.SerialNumber == meterId || device.SerialNumber == otherMeterId)
                 .ExecuteDeleteAsync();
         }
@@ -468,7 +499,8 @@ public sealed class CommandApiTcpEndToEndTests
         string aesKey,
         string username,
         string password,
-        string apiKey)
+        string apiKey,
+        string firmwareRoot)
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString);
         Assert.Contains(database.Host, new[] { "127.0.0.1", "postgres-test" });
@@ -487,6 +519,7 @@ public sealed class CommandApiTcpEndToEndTests
         Assert.Equal("test-admin", username);
         Assert.Equal("test-only-password", password);
         Assert.Equal("test-only-api-key", apiKey);
+        Assert.Equal("/var/lib/water-meter/firmware", firmwareRoot);
     }
 
     private static void ValidateTestDatabase(string connectionString, string aesKey)

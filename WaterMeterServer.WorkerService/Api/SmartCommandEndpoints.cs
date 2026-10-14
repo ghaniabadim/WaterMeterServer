@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Builder;
 using System.Globalization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
 using WaterMeterServer.Application.Services;
@@ -146,46 +147,64 @@ public static class SmartCommandEndpoints
             if (device is null)
                 return Results.NotFound(new { message = "کنتور پیدا نشد." });
 
+            var requestSizeFeature = http.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (requestSizeFeature is { IsReadOnly: false })
+                requestSizeFeature.MaxRequestBodySize = 101L * 1024 * 1024;
+            if (!http.HasFormContentType)
+                return Results.BadRequest(new { message = "درخواست باید multipart/form-data باشد." });
+
             var form = await http.ReadFormAsync(ct);
             var file = form.Files.GetFile("file");
             var targetVersion = form["targetVersion"].ToString().Trim();
             var currentVersion = form["currentVersion"].ToString().Trim();
             if (file is null || file.Length == 0)
                 return Results.BadRequest(new { message = "فایل فریمور الزامی است." });
-            if (string.IsNullOrWhiteSpace(targetVersion) || string.IsNullOrWhiteSpace(currentVersion))
+            if (string.IsNullOrWhiteSpace(targetVersion) || targetVersion.Length > 64 ||
+                string.IsNullOrWhiteSpace(currentVersion) || currentVersion.Length > 64)
                 return Results.BadRequest(new { message = "currentVersion و targetVersion الزامی هستند." });
             if (file.Length > 100 * 1024 * 1024)
                 return Results.BadRequest(new { message = "حداکثر اندازه فریمور 100MB است." });
 
             var root = config["Firmware:RootPath"] ?? "/var/lib/water-meter/firmware";
             Directory.CreateDirectory(root);
-            var safeVersion = string.Concat(targetVersion.Where(char.IsLetterOrDigit));
-            var path = Path.Combine(root, $"{serialNumber}-{safeVersion}-{Guid.NewGuid():N}.bin");
-            await using (var stream = File.Create(path))
-                await file.CopyToAsync(stream, ct);
+            var safeVersion = string.Concat(targetVersion.Where(character =>
+                char.IsAsciiLetterOrDigit(character) || character is '-' or '_'));
+            if (safeVersion.Length == 0)
+                return Results.BadRequest(new { message = "targetVersion باید شامل حرف یا رقم باشد." });
 
-            var crc = await storage.CalculateCrc32Async(path, ct);
-            var active = await db.FirmwareUpgradeRequests.AnyAsync(x =>
-                x.MeterId == serialNumber && x.State != UpgradeState.Completed && x.State != UpgradeState.Failed, ct);
-            if (active)
+            var path = Path.Combine(root, $"meter-{device.Id}-{safeVersion}-{Guid.NewGuid():N}.bin");
+            var persisted = false;
+            try
             {
-                File.Delete(path);
-                return Results.Conflict(new { message = "برای این کنتور یک ارتقای فریمور فعال وجود دارد." });
+                await using (var stream = File.Create(path))
+                    await file.CopyToAsync(stream, ct);
+
+                var crc = await storage.CalculateCrc32Async(path, ct);
+                var active = await db.FirmwareUpgradeRequests.AnyAsync(x =>
+                    x.MeterId == serialNumber && x.State != UpgradeState.Completed && x.State != UpgradeState.Failed, ct);
+                if (active)
+                    return Results.Conflict(new { message = "برای این کنتور یک ارتقای فریمور فعال وجود دارد." });
+
+                var request = new FirmwareUpgradeRequest
+                {
+                    MeterId = serialNumber, TargetVersion = targetVersion, FilePath = path,
+                    FileSize = checked((int)file.Length), FileCrc32 = crc,
+                    ChunkSize = 256, State = UpgradeState.Idle
+                };
+                db.FirmwareUpgradeRequests.Add(request);
+                await db.SaveChangesAsync(ct);
+                persisted = true;
+                return Results.Accepted($"/api/firmware/{request.Id}", new
+                {
+                    requestId = request.Id, meter = serialNumber, targetVersion,
+                    fileSize = request.FileSize, crc32 = $"0x{crc:X8}", status = request.State.ToString()
+                });
             }
-
-            var request = new FirmwareUpgradeRequest
+            finally
             {
-                MeterId = serialNumber, TargetVersion = targetVersion, FilePath = path,
-                FileSize = checked((int)file.Length), FileCrc32 = crc,
-                ChunkSize = 256, State = UpgradeState.Idle
-            };
-            db.FirmwareUpgradeRequests.Add(request);
-            await db.SaveChangesAsync(ct);
-            return Results.Accepted($"/api/firmware/{request.Id}", new
-            {
-                requestId = request.Id, meter = serialNumber, targetVersion,
-                fileSize = request.FileSize, crc32 = $"0x{crc:X8}", status = request.State.ToString()
-            });
+                if (!persisted && File.Exists(path))
+                    File.Delete(path);
+            }
         });
 
         api.MapGet("/firmware/{id:long}", async (

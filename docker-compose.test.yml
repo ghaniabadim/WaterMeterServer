@@ -55,6 +55,7 @@ services:
       - "127.0.0.1:25080:5080"
     volumes:
       - mdm-test-worker-spool:/var/lib/water-meter/telemetry-spool
+      - mdm-test-firmware-data:/var/lib/water-meter/firmware
     healthcheck:
       test: ["CMD", "dotnet", "WorkerService.dll", "--healthcheck"]
       interval: 5s
@@ -80,6 +81,9 @@ services:
       TEST_WORKER_USERNAME: test-admin
       TEST_WORKER_PASSWORD: test-only-password
       TEST_WORKER_API_KEY: test-only-api-key
+      TEST_WORKER_FIRMWARE_ROOT: /var/lib/water-meter/firmware
+    volumes:
+      - mdm-test-firmware-data:/var/lib/water-meter/firmware
     restart: "no"
 
 volumes:
@@ -87,3 +91,5 @@ volumes:
     name: aria-sanjesh-mdm-test-postgres-data
   mdm-test-worker-spool:
     name: aria-sanjesh-mdm-test-worker-spool
+  mdm-test-firmware-data:
+    name: aria-sanjesh-mdm-test-firmware-data
