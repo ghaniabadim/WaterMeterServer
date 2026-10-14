@@ -69,6 +69,43 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Migration_safety_allows_empty_schema_and_rejects_unbaselined_legacy_tables()
+    {
+        var schema = $"migration_guard_{Guid.NewGuid():N}";
+        await using (var admin = new NpgsqlConnection(ConnectionString))
+        {
+            await admin.OpenAsync();
+            await using var create = admin.CreateCommand();
+            create.CommandText = $"CREATE SCHEMA \"{schema}\";";
+            await create.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            var schemaConnection = new NpgsqlConnectionStringBuilder(ConnectionString) { SearchPath = schema }.ConnectionString;
+            var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                .UseNpgsql(schemaConnection, provider => provider.UseNodaTime())
+                .Options;
+            await using var db = new WaterMeterDbContext(options);
+            await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(db);
+
+            await db.Database.ExecuteSqlRawAsync("CREATE TABLE devices (\"Id\" bigint PRIMARY KEY);");
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(db));
+            Assert.Contains(DatabaseMigrationSafety.InitialMigrationId, exception.Message, StringComparison.Ordinal);
+            Assert.Contains("Refusing to run the initial migration", exception.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await using var admin = new NpgsqlConnection(ConnectionString);
+            await admin.OpenAsync();
+            await using var drop = admin.CreateCommand();
+            drop.CommandText = $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;";
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    [Fact]
     public async Task Telemetry_round_trips_exactly_inside_rollbackable_test_transaction()
     {
         await using var db = new WaterMeterDbContext(CreateOptions());

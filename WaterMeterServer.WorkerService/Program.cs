@@ -202,6 +202,7 @@ namespace WorkerService
                     var context = services.GetRequiredService<WaterMeterDbContext>();
                     if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
                     {
+                        await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(context);
                         await context.Database.MigrateAsync();
                     }
                     else
