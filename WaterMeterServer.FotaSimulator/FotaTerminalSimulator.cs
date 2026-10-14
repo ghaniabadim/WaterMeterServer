@@ -64,6 +64,31 @@ namespace WaterMeterServer.FotaSimulator
             }
         }
 
+        public async Task<TcpClient> OpenLoadConnectionAsync(CancellationToken cancellationToken)
+        {
+            ResetConnectionCounters();
+            return await ConnectAndHandshakeAsync(cancellationToken);
+        }
+
+        public async Task<DateTime> SendLoadTelemetryAsync(TcpClient client, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(client);
+            if (_sessionId == 0)
+                throw new InvalidOperationException("Open the simulated load connection before sending telemetry.");
+
+            var payload = new byte[TelemetryParser.PayloadLength70F2];
+            var now = DateTime.UtcNow;
+            payload[0] = Utils.ByteToBcd(now.Year % 100);
+            payload[1] = Utils.ByteToBcd(now.Month);
+            payload[2] = Utils.ByteToBcd(now.Day);
+            payload[3] = Utils.ByteToBcd(now.Hour);
+            payload[4] = Utils.ByteToBcd(now.Minute);
+            payload[5] = Utils.ByteToBcd(now.Second);
+            var report = BuildReport(NextMid(), new ReportedObject(0x70F2, payload));
+            await SendAsync(client.GetStream(), report, cancellationToken);
+            return now;
+        }
+
         private async Task RunTransferAsync(CancellationToken cancellationToken)
         {
             using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);

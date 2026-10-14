@@ -112,6 +112,7 @@ public sealed class CommandApiTcpEndToEndTests
         using var tcp = new TcpClient();
         try
         {
+            var auditTestStartedAt = DateTime.UtcNow;
             using (var anonymousMeters = await http.GetAsync("/api/meters"))
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousMeters.StatusCode);
             using (var anonymousVersionedMeters = await http.GetAsync("/api/v1/meters"))
@@ -142,7 +143,7 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var deniedAudits = await deniedAuditDb.SystemEventLogs.AsNoTracking()
                     .Where(entry => entry.Category == "ApiAudit" && entry.Message.Contains("role_read_only") &&
-                        entry.Message.Contains(meterId))
+                        entry.Message.Contains(meterId) && entry.Timestamp >= auditTestStartedAt)
                     .Select(entry => entry.Message)
                     .ToListAsync();
                 Assert.Equal(2, deniedAudits.Count);

@@ -1,0 +1,32 @@
+services:
+  postgres-test:
+    ports:
+      - "127.0.0.1:55433:5432"
+
+  worker-test:
+    environment:
+      TcpServer__MaxConnections: "6000"
+      TcpServer__IdleTimeoutSeconds: "900"
+      Logging__LogLevel__Default: Warning
+      Logging__LogLevel__WaterMeterServer.Application.Dispatchers.FrameDispatcher: Error
+    ports:
+      - "127.0.0.1:25503:502"
+      - "127.0.0.1:25090:5080"
+
+  test-runner:
+    environment:
+      RUN_METER_LOAD_TESTS: "true"
+      TEST_WORKER_SPOOL_ROOT: /var/lib/water-meter/telemetry-spool
+    volumes:
+      - type: volume
+        source: mdm-test-worker-spool
+        target: /var/lib/water-meter/telemetry-spool
+        read_only: true
+
+volumes:
+  mdm-test-postgres-data:
+    name: aria-sanjesh-mdm-load-postgres-data
+  mdm-test-worker-spool:
+    name: aria-sanjesh-mdm-load-worker-spool
+  mdm-test-firmware-data:
+    name: aria-sanjesh-mdm-load-firmware-data

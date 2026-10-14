@@ -160,3 +160,11 @@
 - E2E هر سه مسیر حساس را بررسی می‌کند: ثبت فرمان خام، فرمان کاتالوگی و firmware؛ همچنین نبودن کلید idempotency و نام فایل ارسالی در پیام audit را assert می‌کند. رد احراز هویت/نقش فقط‌خواندنی نیز برای endpointهای حساس ثبت و در E2E بررسی می‌شود.
 - اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۲۲/۱۲۲**، Infrastructure **۱۳/۱۳**، E2E **۲/۲**. سرویس PostgreSQL فقط در Compose تست بود و پس از اجرا متوقف شد.
 - مرحلهٔ هفت همچنان باز است: ردشدن اعتبارسنجی و تغییرات مدیریتی دیگر audit نمی‌شوند؛ سیاست retention و محدودیت دسترسی به رخدادها نیز باید تعریف و آزموده شود.
+
+## مرحلهٔ نه — سنجش ظرفیت TCP و تله‌متری (پیشرفت جزئی)
+
+- Compose بار جداگانه با volumeهای `aria-sanjesh-mdm-load-*`، پورت‌های loopback مجزا، سقف ۶۰۰۰ اتصال TCP و idle timeout برابر ۹۰۰ ثانیه ساخته شد. runner پیش از هر اتصال، فقط connection string/host/port/AES ثابت و test-only را می‌پذیرد.
+- `MeterLoadTests.Five_thousand_simulated_meters_connect_and_persist_one_telemetry_report_each` در PostgreSQL 17 و WorkerService واقعی، ۵۰۰۰ کنتور synthetic ثبت می‌کند، همهٔ TCP sessionها را هم‌زمان باز نگه می‌دارد، از هرکدام یک گزارش مستقل 70F2 می‌فرستد و تا persist شدن ۵۰۰۰ رکورد صبر می‌کند. نمونه‌گیری هم‌زمان active PostgreSQL clientها و تعداد فایل‌های صف spool، و latencyهای handshake، ارسال و ingest را گزارش می‌دهد.
+- اجرای موفق: **۱/۱**؛ peak connection **۵۰۰۰**؛ handshake **۳۷۸٫۹/s** (p50 **۹۵٫۶ms**، p95 **۱۶۴٫۵ms**)؛ report send **۱۱۲٫۴/s** (p95 socket write **۰٫۱ms**)؛ persist **۱۱۲٫۷/s**؛ ingest p50 **۸۸۹٫۱ms** و p95 **۹۷۱٫۴ms** (تقریبی به‌علت دقت ثانیه‌ای ساعت BCD کنتور)؛ زمان drain **۴۴٫۳۷s**؛ peak PostgreSQL client connections **۴۲/۱۰۰**؛ peak queue **۴۹۸۵**؛ خطای handshakes/reports **۰**.
+- با ۲۰۰ handshake موازی PostgreSQL تست خطای `53300: too many clients already` داد؛ throttle به ۴۰ باعث شد load موفق بماند و connection برای workerها باقی بگذارد. این مشاهده محدودیت فعلی PostgreSQL test default=100 را نشان می‌دهد، نه حد ظرفیت نهایی VPS یا PostgreSQL بهینه‌شده.
+- مرحلهٔ نه باز است: این بار یک موج واحد با یک report برای هر meter است؛ نرخ‌های زمان‌بندی‌شدهٔ متفاوت، بار طولانی، نقطهٔ اشباع، CPU/RAM، DB pool به‌صورت utilization زمان‌مند، fault زیر بار و error-rate در نرخ‌های بالاتر هنوز سنجیده نشده‌اند.
