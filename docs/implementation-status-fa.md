@@ -18,10 +18,11 @@
 - دیاگرام معماری جاری و سند آمادگی عملیات اضافه شدند؛ migrationهای واقعی، health/metrics، محدودیت‌های backup، audit و کارهای باز را مطابق کد شرح می‌دهند.
 - DOCKER.md ترتیب backup پیش از توقف سرویس را اصلاح می‌کند و restore را صریحاً به PostgreSQL تازه و خالی محدود می‌کند.
 - راهنمای توسعه، ادعای قدیمی `EnsureCreatedAsync` را اصلاح کرده و زمان بازبینی را به ۱۵ اکتبر ۲۰۲۶ رسانده است.
+- `/readyz` به‌عنوان probe اتصال DB با مهلت دوثانیه‌ای اضافه شد؛ E2E پاسخ سالم را assert می‌کند و fault check در Compose نشان داد با DB متوقف `/readyz=503` و `/healthz=200`، و پس از بازیابی DB مقدار `/readyz=200` است. هر دو پاسخ فاقد جزئیات credential هستند.
 
 ## راستی‌آزمایی پس از نصب ابزارها
 
-- اجرای مجدد fresh build در ۱۵ اکتبر ۲۰۲۶ با `docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up -d --build --wait` و سپس `docker compose ... run --rm test-runner`: Protocol **۱۲۲/۱۲۲**، Infrastructure/PostgreSQL **۱۳/۱۳**، E2E **۲/۲**؛ تست load اختیاری **۱ مورد skip** شد. پس از اجرا `docker compose ... down` بدون `-v` انجام شد و volumeها حفظ شدند.
+- پس از افزودن readiness، اجرای تازهٔ Compose تست در ۱۵ اکتبر ۲۰۲۶ build موفق و Protocol **۱۲۲/۱۲۲**، Infrastructure/PostgreSQL **۱۳/۱۳**، E2E **۲/۲** داشت؛ تست load اختیاری **۱ skip** ماند. کانتینرها با `down` و بدون `-v` متوقف شدند؛ volumeهای تست نگه داشته شدند.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
 - `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی ۱۲۲ تست موفق و بدون شکست.
 - `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی روی PostgreSQL 17، ۱۳ تست موفق و بدون شکست.

@@ -251,6 +251,24 @@ namespace WorkerService
                 return Results.Ok(auth.IssueToken());
             });
             host.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
+            host.MapGet("/readyz", async (WaterMeterDbContext db, HttpContext request) =>
+            {
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(request.RequestAborted);
+                timeout.CancelAfter(TimeSpan.FromSeconds(2));
+                try
+                {
+                    if (await db.Database.CanConnectAsync(timeout.Token))
+                        return Results.Ok(new { status = "ready", dependency = "database" });
+                }
+                catch (Exception) when (!request.RequestAborted.IsCancellationRequested)
+                {
+                    // Do not expose connection details or credentials in the health response.
+                }
+
+                return Results.Json(
+                    new { status = "not_ready", dependency = "database" },
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            });
             host.MapCommandRequestEndpoints();
             host.MapSmartCommandEndpoints();
 

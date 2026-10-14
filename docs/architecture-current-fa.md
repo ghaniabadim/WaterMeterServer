@@ -42,4 +42,4 @@ flowchart LR
 
 ## محدودیت‌های معماری جاری
 
-PostgreSQL یک dependency مشترک برای API و WorkerService است؛ مرزبندی schemaهای کامل کاربران/اولتراسونیک هنوز در محدودهٔ فعلی نیست. endpoint `/healthz` فقط پاسخ HTTP process را نشان می‌دهد و health check وابستگی PostgreSQL یا سلامت صف را تضمین نمی‌کند. .NET `System.Diagnostics.Metrics` instrumentهایی برای retry، persistence و spool تعریف کرده است، ولی در برنامه exporter/scrape endpoint ثبت نشده؛ `/metrics` وجود ندارد.
+PostgreSQL یک dependency مشترک برای API و WorkerService است؛ مرزبندی schemaهای کامل کاربران/اولتراسونیک هنوز در محدودهٔ فعلی نیست. endpoint `/healthz` liveness HTTP را نشان می‌دهد. `/readyz` فقط اتصال PostgreSQL را با timeout دوثانیه‌ای بررسی می‌کند؛ سلامت صف و تحویل TCP را تضمین نمی‌کند. .NET `System.Diagnostics.Metrics` instrumentهایی برای retry، persistence و spool تعریف کرده است، ولی در برنامه exporter/scrape endpoint ثبت نشده؛ `/metrics` وجود ندارد.

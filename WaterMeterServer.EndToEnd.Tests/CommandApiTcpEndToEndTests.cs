@@ -112,6 +112,11 @@ public sealed class CommandApiTcpEndToEndTests
         using var tcp = new TcpClient();
         try
         {
+            using (var liveness = await http.GetAsync("/healthz"))
+                Assert.Equal(HttpStatusCode.OK, liveness.StatusCode);
+            using (var readiness = await http.GetAsync("/readyz"))
+                Assert.Equal(HttpStatusCode.OK, readiness.StatusCode);
+
             var auditTestStartedAt = DateTime.UtcNow;
             using (var anonymousMeters = await http.GetAsync("/api/meters"))
                 Assert.Equal(HttpStatusCode.Unauthorized, anonymousMeters.StatusCode);
