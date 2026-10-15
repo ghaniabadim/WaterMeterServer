@@ -59,7 +59,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 - `/healthz` liveness فرایند HTTP را می‌دهد. `/readyz` با timeout دوثانیه‌ای فقط اتصال PostgreSQL را بررسی می‌کند و در عدم دسترسی، پاسخ 503 بدون جزئیات credential می‌دهد؛ وضعیت spool/worker یا تحویل TCP را جداگانه probe نمی‌کند. E2E مسیر سالم هر دو endpoint را بررسی می‌کند؛ آزمون عملی روی PostgreSQL آزمایشیِ متوقف‌شده 503 برای `/readyz` و هم‌زمان 200 برای `/healthz` گرفت و پس از بالا آمدن DB، `/readyz` دوباره 200 شد.
 - `TelemetryBatchProcessor`, `DurableTelemetryReportProcessor` و spoolها `System.Diagnostics.Metrics` برای retry، latency، degraded state، تعداد/حجم/سن spool و rejection تعریف می‌کنند.
 - در WorkerService فعلی Meter exporter یا scrape endpoint نصب/ثبت نشده است؛ ابزار بیرونی این instrumentها را از process جمع نمی‌کند. حدآستانه و alert عملیاتی هم تعریف نشده‌اند.
-- آزمون بار آخر در Compose ایزوله ۵۰۰۰ session هم‌زمان و ۱۴۵۰۰ report را بدون خطا persist کرد؛ نرخ persist **۸۵٫۹/s** و peak spool **۹۵۱۴** بود. cadence هدف ۲۰ ثانیه در اجرا **۷۱٫۷ ثانیه** شد؛ این خروجی ظرفیت مشاهده‌شده است، نه SLO تأییدشده.
+- آزمون بار آخر در Compose ایزوله ۵۰۰۰ session هم‌زمان و ۱۴۵۰۰ report را بدون خطا persist کرد؛ نرخ persist **۸۹/s**، peak spool **۹۸۰۰** و peak اتصال DB **۴۴/۳۰۰** بود. نمونه‌برداری یک‌ثانیه‌ای نشان داد peak CPU برای runner/Worker/PostgreSQL برابر **۲۸۷٫۷۹٪/۲۳۸٫۱۱٪/۱۵۲٫۵۰٪** و peak RAM برابر **۵۳۴٫۳/۲۳۵٫۸/۱۷۷٫۷MiB** بود. cadence هدف ۲۰ ثانیه در اجرا **۶۸٫۵ ثانیه** شد؛ این خروجی ظرفیت مشاهده‌شده است، نه SLO تأییدشده.
 
 ## خروجی‌های معتبر و باز
 
