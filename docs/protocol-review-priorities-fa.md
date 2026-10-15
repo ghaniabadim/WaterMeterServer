@@ -80,14 +80,14 @@
 
 1. API فرمان را اعتبارسنجی اولیه می‌کند، رکوردهای `DeviceCommandLog` را با وضعیت `Pending` می‌سازد و `HasPendingCommands` را فعال می‌کند؛ سپس پاسخ HTTP `202 Accepted` و شناسهٔ پیگیری می‌دهد.
 2. فرمان در همان درخواست HTTP به کنتور ارسال نمی‌شود. ارسال پس از دریافت گزارش کنتور و رسیدن state machine به `ReportingComplete` انجام می‌شود.
-3. `FrameDispatcher.SendPendingCommands` فرمان‌های Pending را بر اساس شناسه مرتب می‌کند، حداکثر پنج فرمان با FunctionCode یکسان را برمی‌دارد، برایشان SequenceNumber و SentAt می‌نویسد و فریم را می‌سازد.
+3. `FrameDispatcher.SendPendingCommands` فرمان‌های Pending را بر اساس شناسه مرتب می‌کند، حداکثر پنج فرمان با FunctionCode یکسان را برمی‌دارد، SequenceNumber و attempt با وضعیت `Prepared` ثبت می‌کند و فریم را می‌سازد. `SentAt` فرمان فقط پس از `FlushAsync` موفق در TCP ثبت می‌شود.
 4. `TcpServer` پس از برگشت فریم از Dispatcher آن را روی سوکت می‌نویسد. پاسخ کنتور با DeviceId و SequenceNumber به فرمان‌های Pending وصل می‌شود.
 5. `CommandTimeoutWorker` اکنون هر پنج ثانیه صف منقضی‌شده و آخرین تلاش‌های بدون پاسخ را بررسی می‌کند؛ برای readهای قابل retry تلاش‌های مجاز را Pending نگه می‌دارد تا گزارش بعدی برسد.
 
 ### یافته‌ها
 
 1. **[رفع جزئی] retry readهای 04/07/08 تا چهار تلاش کل با حداقل فاصلهٔ ۳۰ ثانیه پیاده شد.** gateway فقط هنگام دریافت گزارش از کنتور فریم می‌سازد؛ بنابراین retry پس از deadline و در اولین گزارش بعدی می‌رود و اگر کنتور گزارش ندهد امکان ارسال نیست. writeها به‌دلیل نتیجهٔ مبهم retry نمی‌شوند.
-2. **زمان‌سنج پیش از ارسال واقعی شروع می‌شود (باز).** `SentAt` و AttemptCount در `SendPendingCommands` ذخیره می‌شوند، اما نوشتن روی TCP بعدتر در `TcpServer` انجام می‌گیرد. اگر نوشتن/اتصال شکست بخورد، تلاش به‌عنوان ارسال‌شده شمرده می‌شود، درحالی‌که تحویلش تأیید نشده است.
+2. **[رفع و آزموده‌شده] زمان‌سنج فرمان از نتیجهٔ نوشتن TCP پیروی می‌کند.** زمان آماده‌سازی دیگر `DeviceCommandLog.SentAt` را جلو نمی‌برد؛ timeout/retry تلاش فعال `Prepared` را نادیده می‌گیرد، `SentAt` تنها پس از flush موفق ثبت می‌شود و تلاش `WriteFailedUnknown` برای read از `PreparedAt` زمان retry می‌گیرد. تلاش‌های `Prepared` باقی‌مانده از process قبلی پس از راه‌اندازی به `WriteFailedUnknown` تبدیل می‌شوند. `NextActionAt` نیز از آخرین attempt محاسبه می‌شود و هنگام آماده‌سازی مقدار ندارد. شکست نوشتن برای write همچنان خودکار retry نمی‌شود.
 3. **[رفع] endpoint عمومی برای 07H/08H فقط یک فرمان در هر درخواست می‌پذیرد.** چند رکورد در یک frame مجاز نیستند تا وقتی قالب batch مستند و پیاده شود.
 4. **[رفع] فرمان صف‌شده پس از ۱۰ دقیقه با وضعیت مستقل `QueueExpired` نهایی می‌شود.** مهلت در کد ثابت است و هنوز setting مدیریتی ندارد؛ پس از نهایی‌شدن، `HasPendingCommands` نیز از صف واقعی بازسازی می‌شود.
 5. **[رفع و آزموده‌شده] پاسخ با SequenceNumber و DeviceId تطبیق می‌شود؛ Function Code نیز با فرمان در انتظار تطبیق داده می‌شود.** `ResponseFunctionCodeRules` پاسخ نامرتبط را پیش از ثبت payload یا تغییر وضعیت رد می‌کند؛ آزمون mapping و integration `Mismatched_command_response_function_does_not_change_pending_command` این رفتار را می‌سنجند.

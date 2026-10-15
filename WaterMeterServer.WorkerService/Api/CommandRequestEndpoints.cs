@@ -35,21 +35,19 @@ public static class CommandRequestEndpoints
             if (device is null)
                 return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
 
-            var requests = await db.DeviceCommandLogs.AsNoTracking()
+            var commands = await db.DeviceCommandLogs.AsNoTracking()
+                .Include(x => x.Attempts)
                 .Where(x => x.DeviceId == device.Id)
                 .OrderByDescending(x => x.Id)
                 .Take(100)
-                .Select(x => new CommandRequestSummary(
+                .ToListAsync(ct);
+            var requests = commands.Select(x => new CommandRequestSummary(
                     x.Id, x.FunctionCode, x.CommandId, x.Status.ToString(), x.AttemptCount,
                     x.ExecutionResult, x.CreatedAt,
                     x.SentAt == Instant.MaxValue ? null : x.SentAt,
                     x.RespondedAt,
-                    x.Status == DeviceCommandStatus.Pending
-                        ? (x.SentAt == Instant.MaxValue
-                            ? x.CreatedAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.QueueLifetime)
-                            : x.SentAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.RetryInterval))
-                        : (Instant?)null))
-                .ToListAsync(ct);
+                    GetNextActionAt(x)))
+                .ToList();
             return Results.Ok(requests);
         });
 
@@ -57,20 +55,25 @@ public static class CommandRequestEndpoints
             HttpContext http, long id, WaterMeterDbContext db, CancellationToken ct) =>
         {
             var accessScope = ApiAccessContext.Get(http);
-            var request = await ApiAccessContext.WithinScope(db.DeviceCommandLogs.AsNoTracking(), accessScope)
+            var command = await ApiAccessContext.WithinScope(db.DeviceCommandLogs.AsNoTracking(), accessScope)
+                .Include(x => x.Device)
+                .Include(x => x.Attempts)
                 .Where(x => x.Id == id)
-                .Select(x => new
+                .SingleOrDefaultAsync(ct);
+            return command is null
+                ? Results.NotFound(new { message = "درخواست پیدا نشد." })
+                : Results.Ok(new
                 {
-                    x.Id,
-                    x.Device.SerialNumber,
-                    x.FunctionCode,
-                    x.CommandId,
-                    Status = x.Status.ToString(),
-                    x.AttemptCount,
-                    x.ExecutionResult,
-                    x.RequestPayload,
-                    x.ResponsePayload,
-                    Attempts = x.Attempts.OrderBy(attempt => attempt.AttemptNumber).Select(attempt => new
+                    command.Id,
+                    command.Device.SerialNumber,
+                    command.FunctionCode,
+                    command.CommandId,
+                    Status = command.Status.ToString(),
+                    command.AttemptCount,
+                    command.ExecutionResult,
+                    command.RequestPayload,
+                    command.ResponsePayload,
+                    Attempts = command.Attempts.OrderBy(attempt => attempt.AttemptNumber).Select(attempt => new
                     {
                         attempt.AttemptNumber,
                         attempt.SessionId,
@@ -80,19 +83,11 @@ public static class CommandRequestEndpoints
                         attempt.Outcome,
                         attempt.Error
                     }).ToList(),
-                    x.CreatedAt,
-                    SentAt = x.SentAt == Instant.MaxValue ? (Instant?)null : x.SentAt,
-                    x.RespondedAt,
-                    NextActionAt = x.Status == DeviceCommandStatus.Pending
-                        ? (x.SentAt == Instant.MaxValue
-                            ? x.CreatedAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.QueueLifetime)
-                            : x.SentAt + NodaTime.Duration.FromTimeSpan(WaterMeterServer.Domain.Models.CommandRetryPolicy.RetryInterval))
-                        : (Instant?)null
-                })
-                .SingleOrDefaultAsync(ct);
-            return request is null
-                ? Results.NotFound(new { message = "درخواست پیدا نشد." })
-                : Results.Ok(request);
+                    command.CreatedAt,
+                    SentAt = command.SentAt == Instant.MaxValue ? (Instant?)null : command.SentAt,
+                    command.RespondedAt,
+                    NextActionAt = GetNextActionAt(command)
+                });
         });
 
         api.MapPost("/meters/{serialNumber}/requests", async (
@@ -173,6 +168,30 @@ public static class CommandRequestEndpoints
         }
 
         return endpoints;
+    }
+
+    private static Instant? GetNextActionAt(DeviceCommandLog command)
+    {
+        if (command.Status != DeviceCommandStatus.Pending)
+            return null;
+
+        var retryInterval = NodaTime.Duration.FromTimeSpan(
+            WaterMeterServer.Domain.Models.CommandRetryPolicy.RetryInterval);
+        if (command.AttemptCount == 0)
+            return command.CreatedAt + NodaTime.Duration.FromTimeSpan(
+                WaterMeterServer.Domain.Models.CommandRetryPolicy.QueueLifetime);
+
+        var latestAttempt = command.Attempts
+            .OrderByDescending(attempt => attempt.AttemptNumber)
+            .FirstOrDefault();
+        return latestAttempt?.Outcome switch
+        {
+            "Sent" when latestAttempt.SentAt.HasValue => latestAttempt.SentAt.Value + retryInterval,
+            "WriteFailedUnknown" => latestAttempt.PreparedAt + retryInterval,
+            "Prepared" => null,
+            _ when command.SentAt != Instant.MaxValue => command.SentAt + retryInterval,
+            _ => null
+        };
     }
 
     public sealed record CreateCommandRequest(byte FunctionCode, List<CommandItem> Commands);

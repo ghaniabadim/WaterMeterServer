@@ -778,8 +778,12 @@ namespace WaterMeterServer.Application.Dispatchers
 
                 var pendingCommand = await db.DeviceCommandLogs
                     .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending &&
-                        (x.SentAt == Instant.MaxValue ||
-                         (x.SentAt <= retryCutoff && retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts)))
+                        !x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Prepared") &&
+                        ((x.AttemptCount == 0 && x.SentAt == Instant.MaxValue) ||
+                         (retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts &&
+                          (x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Sent" && a.SentAt <= retryCutoff) ||
+                           x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "WriteFailedUnknown" && a.PreparedAt <= retryCutoff) ||
+                           (!x.Attempts.Any() && x.SentAt <= retryCutoff)))))
                     .OrderBy(x => x.Id)
                     .FirstOrDefaultAsync();
 
@@ -788,8 +792,12 @@ namespace WaterMeterServer.Application.Dispatchers
                     var eligibleCommands = await db.DeviceCommandLogs
                         .Where(x => x.DeviceId == context.Device.Id && x.Status == DeviceCommandStatus.Pending &&
                             x.FunctionCode == pendingCommand.FunctionCode &&
-                            (x.SentAt == Instant.MaxValue ||
-                             (x.SentAt <= retryCutoff && retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts)))
+                            !x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Prepared") &&
+                            ((x.AttemptCount == 0 && x.SentAt == Instant.MaxValue) ||
+                             (retryableFunctions.Contains(x.FunctionCode) && x.AttemptCount < CommandRetryPolicy.MaximumAttempts &&
+                              (x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Sent" && a.SentAt <= retryCutoff) ||
+                               x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "WriteFailedUnknown" && a.PreparedAt <= retryCutoff) ||
+                               (!x.Attempts.Any() && x.SentAt <= retryCutoff)))))
                         .OrderBy(x => x.Id)
                         .Take(1000)
                         .ToListAsync();
@@ -806,7 +814,6 @@ namespace WaterMeterServer.Application.Dispatchers
                         foreach (var command in pendingCommands)
                         {
                             command.SequenceNumber = (ushort)context.SequenceNumber;
-                            command.SentAt = now;
                             command.AttemptCount++;
                             command.Attempts.Add(new DeviceCommandAttempt
                             {

@@ -684,7 +684,6 @@ public sealed class PostgresMigrationIntegrationTests
             var preparedAt = SystemClock.Instance.GetCurrentInstant();
             request.AttemptCount = 1;
             request.SequenceNumber = 4;
-            request.SentAt = preparedAt;
             verify.DeviceCommandAttempts.Add(new DeviceCommandAttempt
             {
                 DeviceCommandLogId = request.Id,
@@ -710,6 +709,90 @@ public sealed class PostgresMigrationIntegrationTests
             await using var cleanup = new WaterMeterDbContext(CreateOptions());
             await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
             await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Command_timeout_worker_recovers_prepared_attempts_from_previous_process()
+    {
+        var serial = $"prepared-recovery-{Guid.NewGuid():N}";
+        var preparedAt = SystemClock.Instance.GetCurrentInstant() - Duration.FromHours(1);
+        long deviceId;
+        long commandId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            var command = new DeviceCommandLog
+            {
+                Device = device,
+                FunctionCode = 0x04,
+                CommandId = 0x70F2,
+                Status = DeviceCommandStatus.Pending,
+                AttemptCount = 1,
+                CreatedAt = SystemClock.Instance.GetCurrentInstant(),
+                SentAt = Instant.MaxValue
+            };
+            seed.Devices.Add(device);
+            seed.DeviceCommandLogs.Add(command);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+            commandId = command.Id;
+            seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            {
+                DeviceCommandLogId = commandId,
+                AttemptNumber = 1,
+                SessionId = 42,
+                SequenceNumber = 7,
+                PreparedAt = preparedAt,
+                Outcome = "Prepared"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddDbContext<WaterMeterDbContext>(options =>
+                options.UseNpgsql(ConnectionString, npgsql => npgsql.UseNodaTime()))
+            .BuildServiceProvider();
+        var worker = new CommandTimeoutWorker(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new SystemEventLogger(services),
+            NullLogger<CommandTimeoutWorker>.Instance);
+        using var cancellation = new CancellationTokenSource();
+
+        try
+        {
+            await worker.StartAsync(cancellation.Token);
+            var deadline = DateTime.UtcNow.AddSeconds(12);
+            string? outcome = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                await using var verify = new WaterMeterDbContext(CreateOptions());
+                outcome = await verify.DeviceCommandAttempts
+                    .Where(attempt => attempt.DeviceCommandLogId == commandId)
+                    .Select(attempt => attempt.Outcome)
+                    .SingleAsync();
+                if (outcome == "WriteFailedUnknown")
+                    break;
+                await Task.Delay(TimeSpan.FromMilliseconds(100));
+            }
+
+            Assert.Equal("WriteFailedUnknown", outcome);
+            await using var finalCheck = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(DeviceCommandStatus.Pending,
+                await finalCheck.DeviceCommandLogs.Where(command => command.Id == commandId)
+                    .Select(command => command.Status).SingleAsync());
+            Assert.Equal(Instant.MaxValue,
+                await finalCheck.DeviceCommandLogs.Where(command => command.Id == commandId)
+                    .Select(command => command.SentAt).SingleAsync());
+        }
+        finally
+        {
+            await worker.StopAsync(CancellationToken.None);
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(command => command.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(device => device.Id == deviceId).ExecuteDeleteAsync();
         }
     }
 

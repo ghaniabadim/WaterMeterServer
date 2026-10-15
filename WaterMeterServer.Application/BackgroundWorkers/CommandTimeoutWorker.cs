@@ -15,6 +15,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly SystemEventLogger _systemEventLogger;
         private readonly ILogger<CommandTimeoutWorker> _logger;
+        private readonly Instant _processStartedAt;
 
         public CommandTimeoutWorker(
             IServiceScopeFactory scopeFactory,
@@ -24,6 +25,7 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             _scopeFactory = scopeFactory;
             _systemEventLogger = systemEventLogger;
             _logger = logger;
+            _processStartedAt = SystemClock.Instance.GetCurrentInstant();
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -59,19 +61,34 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             var now = SystemClock.Instance.GetCurrentInstant();
             var queueCutoff = now - Duration.FromTimeSpan(CommandRetryPolicy.QueueLifetime);
             var attemptCutoff = now - Duration.FromTimeSpan(CommandRetryPolicy.RetryInterval);
+
+            // A Prepared attempt older than this process belongs to a previous process
+            // that stopped between persisting the intent and recording the TCP result.
+            var interruptedAttempts = await db.DeviceCommandAttempts
+                .Where(x => x.Outcome == "Prepared" && x.PreparedAt < _processStartedAt)
+                .ToListAsync(stoppingToken);
+            foreach (var attempt in interruptedAttempts)
+            {
+                attempt.Outcome = "WriteFailedUnknown";
+                attempt.Error = "Process stopped before the TCP write outcome was recorded.";
+            }
+
             var expiring = await db.DeviceCommandLogs
                 .Where(x => x.Status == DeviceCommandStatus.Pending &&
-                    ((x.SentAt == Instant.MaxValue && x.CreatedAt <= queueCutoff) ||
-                     x.SentAt <= attemptCutoff))
+                    !x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Prepared") &&
+                    ((x.AttemptCount == 0 && x.SentAt == Instant.MaxValue && x.CreatedAt <= queueCutoff) ||
+                     (x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "Sent" && a.SentAt <= attemptCutoff) ||
+                      x.Attempts.Any(a => a.AttemptNumber == x.AttemptCount && a.Outcome == "WriteFailedUnknown" && a.PreparedAt <= attemptCutoff) ||
+                      (!x.Attempts.Any() && x.AttemptCount > 0 && x.SentAt <= attemptCutoff))))
                 .ToListAsync(stoppingToken);
-            if (expiring.Count == 0)
+            if (expiring.Count == 0 && interruptedAttempts.Count == 0)
                 return;
 
             var changed = 0;
             foreach (var command in expiring)
             {
                 var terminalStatus = CommandRetryPolicy.GetExpiredStatus(
-                    command.SentAt != Instant.MaxValue,
+                    command.AttemptCount > 0,
                     command.FunctionCode,
                     command.AttemptCount);
                 if (terminalStatus is null)
@@ -90,10 +107,12 @@ namespace WaterMeterServer.Application.BackgroundWorkers
 
                 changed++;
             }
-            if (changed == 0)
+            if (changed == 0 && interruptedAttempts.Count == 0)
                 return;
 
             await db.SaveChangesAsync(stoppingToken);
+            if (changed == 0)
+                return;
             var affectedDeviceIds = expiring
                 .Where(command => command.Status == DeviceCommandStatus.QueueExpired || command.Status == DeviceCommandStatus.Timeout)
                 .Select(command => command.DeviceId)

@@ -344,6 +344,10 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(1, attempts.GetArrayLength());
             Assert.Equal("Sent", attempts[0].GetProperty("outcome").GetString());
             Assert.Equal(sessionId, attempts[0].GetProperty("sessionId").GetUInt32());
+            Assert.Equal(
+                trackingJson.RootElement.GetProperty("sentAt").GetRawText(),
+                attempts[0].GetProperty("sentAt").GetRawText());
+            Assert.False(trackingJson.RootElement.GetProperty("nextActionAt").ValueKind == JsonValueKind.Null);
 
             // Age the test-only attempt so the normal retry eligibility window can be
             // exercised immediately; production retry timing remains 30 seconds.
@@ -351,6 +355,9 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var pending = await retryDb.DeviceCommandLogs.SingleAsync(item => item.Id == requestId);
                 pending.SentAt = Instant.MinValue;
+                var latestAttempt = await retryDb.DeviceCommandAttempts
+                    .SingleAsync(attempt => attempt.DeviceCommandLogId == requestId && attempt.AttemptNumber == pending.AttemptCount);
+                latestAttempt.SentAt = Instant.MinValue;
                 await retryDb.SaveChangesAsync();
             }
 
@@ -546,6 +553,9 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(DeviceCommandStatus.Pending,
                 await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
                     .Select(item => item.Status).SingleAsync());
+            Assert.Equal(Instant.MaxValue,
+                await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
+                    .Select(item => item.SentAt).SingleAsync());
             Assert.Equal(1, await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
                 .Select(item => item.AttemptCount).SingleAsync());
 
