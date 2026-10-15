@@ -32,23 +32,22 @@ compose_pid=$!
 (
     container_ids=
     while kill -0 "$compose_pid" 2>/dev/null; do
-        if [ -z "$container_ids" ]; then
-            candidate_ids=$(compose ps -q postgres-test worker-test test-runner 2>/dev/null || true)
-            if [ -n "$candidate_ids" ]; then
-                set -- $candidate_ids
-                if [ "$#" -eq 3 ]; then
-                    container_ids=$candidate_ids
-                fi
+        candidate_ids=$(compose ps -q postgres-test worker-test test-runner 2>/dev/null || true)
+        if [ -n "$candidate_ids" ]; then
+            set -- $candidate_ids
+            if [ "$#" -eq 3 ]; then
+                container_ids=$candidate_ids
+                break
             fi
-        fi
-        if [ -n "$container_ids" ]; then
-            # IDs come from Docker; splitting into separate positional arguments is intentional.
-            # shellcheck disable=SC2086
-            docker stats --no-stream --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' $container_ids \
-                >>"$resource_stats_file" 2>/dev/null || true
         fi
         sleep 1
     done
+    if [ -n "$container_ids" ]; then
+        # IDs come from Docker; splitting into separate positional arguments is intentional.
+        # shellcheck disable=SC2086
+        exec docker stats --format '{{.Name}},{{.CPUPerc}},{{.MemUsage}}' $container_ids \
+            >>"$resource_stats_file" 2>/dev/null
+    fi
 ) &
 sampler_pid=$!
 
