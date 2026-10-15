@@ -326,7 +326,7 @@ namespace WaterMeterServer.Protocol
         {
             using var ms = new MemoryStream();
             WriteStandardHeader(ms, sessionId, frameNumber);
-            WriteBigEndian(ms, (ushort)2); // Function + object count, after request sequence.
+            WriteBigEndian(ms, (ushort)(1 + (includeObjectId ? 2 : 0)));
             ms.WriteByte(functionCode);
             WriteBigEndian(ms, requestNumber);
             ms.WriteByte(0xFF); // No supported objects.
@@ -348,7 +348,7 @@ namespace WaterMeterServer.Protocol
         {
             using var ms = new MemoryStream();
             WriteStandardHeader(ms, sessionId, frameNumber);
-            WriteBigEndian(ms, (ushort)4); // Function + record object ID + record count.
+            WriteBigEndian(ms, (ushort)3); // Record object ID + record count, after request sequence.
             ms.WriteByte(functionCode);
             WriteBigEndian(ms, requestNumber);
             WriteBigEndian(ms, recordObjectId);

@@ -501,6 +501,33 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(2, completedAttempts.GetArrayLength());
             Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
 
+            http.DefaultRequestHeaders.Remove("Idempotency-Key");
+            http.DefaultRequestHeaders.Add("Idempotency-Key", $"negative-read-{Guid.NewGuid():N}");
+            using var rejectedReadSubmission = await http.PostAsJsonAsync($"/api/meters/{meterId}/requests", new
+            {
+                functionCode = 0x04,
+                commands = new[] { new { commandId = 0x70DA, payloadBase64 = (string?)null } }
+            });
+            Assert.Equal(HttpStatusCode.Accepted, rejectedReadSubmission.StatusCode);
+            using var rejectedReadSubmissionJson = JsonDocument.Parse(
+                await rejectedReadSubmission.Content.ReadAsStringAsync());
+            var rejectedReadRequestId = rejectedReadSubmissionJson.RootElement.GetProperty("requestId").GetInt64();
+            var rejectedReadSimulator = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 10,
+                SimulationScenario.ReadCommand, 0x70DA, commandResponseRejected: true);
+            await new FotaTerminalSimulator(rejectedReadSimulator, _ => { }).RunAsync();
+            using var rejectedReadTracking = JsonDocument.Parse(
+                await WaitForCommandStatusAsync(http, rejectedReadRequestId, "Failed"));
+            Assert.Equal("Failed", rejectedReadTracking.RootElement.GetProperty("status").GetString());
+            await using (var rejectedReadDb = new WaterMeterDbContext(options))
+            {
+                var rejectedCommand = await rejectedReadDb.DeviceCommandLogs
+                    .SingleAsync(item => item.Id == rejectedReadRequestId);
+                Assert.Equal(DeviceCommandStatus.Failed, rejectedCommand.Status);
+                Assert.Contains("Terminal does not recognize", rejectedCommand.ExecutionResult);
+                Assert.Equal(1, rejectedCommand.AttemptCount);
+            }
+
             using (var smartCommandClient = new HttpClient { BaseAddress = new Uri(httpBase) })
             {
                 smartCommandClient.DefaultRequestHeaders.Authorization = new("Bearer", token);

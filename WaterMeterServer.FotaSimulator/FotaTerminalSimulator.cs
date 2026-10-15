@@ -281,15 +281,22 @@ namespace WaterMeterServer.FotaSimulator
 
             _log($"Read command received. Object=0x{requestedObjectId:X4}, REQID={requestSequence}.");
             byte responseMid = NextMid();
-            await SendAsync(
-                stream,
-                BuildReport(
-                    responseMid,
-                    ProtocolConstants.FunCodeResponseReadData,
-                    requestSequence,
-                    false,
-                    new ReportedObject(requestedObjectId, _options.CommandResponsePayload)),
-                cancellationToken);
+            if (_options.CommandResponseRejected)
+            {
+                await SendAsync(stream, BuildNegativeReadResponse(responseMid, requestSequence), cancellationToken);
+            }
+            else
+            {
+                await SendAsync(
+                    stream,
+                    BuildReport(
+                        responseMid,
+                        ProtocolConstants.FunCodeResponseReadData,
+                        requestSequence,
+                        false,
+                        new ReportedObject(requestedObjectId, _options.CommandResponsePayload)),
+                    cancellationToken);
+            }
 
             ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
             ValidateResponseMid(responseMid, endFrame);
@@ -300,7 +307,23 @@ namespace WaterMeterServer.FotaSimulator
                 throw new InvalidDataException("End Frame session ID does not match the active session.");
             }
 
-            _log($"Read response accepted for object 0x{requestedObjectId:X4}; server ended the session normally.");
+            _log($"{(_options.CommandResponseRejected ? "Negative read response" : "Read response")} accepted for object 0x{requestedObjectId:X4}; server ended the session normally.");
+        }
+
+        private byte[] BuildNegativeReadResponse(byte mid, ushort requestSequence)
+        {
+            using var business = new MemoryStream();
+            WriteUInt32(business, _sessionId);
+            WriteUInt16(business, NextTerminalFrameNumber());
+            WriteUInt16(business, 1); // Negative object-count marker after the function and request ID.
+            business.WriteByte(ProtocolConstants.FunCodeResponseReadData);
+            WriteUInt16(business, requestSequence);
+            business.WriteByte(0xFF);
+            return WrapPacket(
+                ProtocolConstants.TypeTransport,
+                mid,
+                ProtocolConstants.ControlReporting,
+                _crypto.Encrypt(business.ToArray()));
         }
 
         private async Task RunMalformedReportAsync(CancellationToken cancellationToken)

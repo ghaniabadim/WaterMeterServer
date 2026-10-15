@@ -41,6 +41,7 @@ namespace WaterMeterServer.FotaSimulator
         public SimulationScenario Scenario { get; private set; } = SimulationScenario.Success;
         public ushort CommandObjectId { get; private set; } = 0x70DA;
         public byte[] CommandResponsePayload { get; private set; } = [0x01];
+        public bool CommandResponseRejected { get; private set; }
         public int SocketWriteChunkSize { get; private set; }
         public int SocketWriteDelayMilliseconds { get; private set; }
         public FrameFaultMode FaultMode { get; private set; } = FrameFaultMode.BadCrc;
@@ -59,7 +60,8 @@ namespace WaterMeterServer.FotaSimulator
             int socketWriteChunkSize = 0,
             int socketWriteDelayMilliseconds = 0,
             FrameFaultMode faultMode = FrameFaultMode.BadCrc,
-            SequenceFaultMode sequenceFault = SequenceFaultMode.MidGap)
+            SequenceFaultMode sequenceFault = SequenceFaultMode.MidGap,
+            bool commandResponseRejected = false)
         {
             var options = new SimulatorOptions
             {
@@ -72,6 +74,7 @@ namespace WaterMeterServer.FotaSimulator
                 Scenario = scenario,
                 CommandObjectId = commandObjectId,
                 CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01],
+                CommandResponseRejected = commandResponseRejected,
                 SocketWriteChunkSize = socketWriteChunkSize,
                 SocketWriteDelayMilliseconds = socketWriteDelayMilliseconds,
                 FaultMode = faultMode,
@@ -114,6 +117,7 @@ namespace WaterMeterServer.FotaSimulator
                 Scenario = ParseScenario(Get(values, "scenario")),
                 CommandObjectId = ParseHexUShort(Get(values, "object-id"), 0x70DA),
                 CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01]),
+                CommandResponseRejected = ParseBool(Get(values, "read-response-rejected"), false, "read-response-rejected"),
                 SocketWriteChunkSize = ParseInt(Get(values, "socket-write-chunk-size"), 0, "socket-write-chunk-size"),
                 SocketWriteDelayMilliseconds = ParseInt(Get(values, "socket-write-delay-ms"), 0, "socket-write-delay-ms"),
                 FaultMode = ParseFaultMode(Get(values, "fault-mode")),
@@ -165,6 +169,8 @@ namespace WaterMeterServer.FotaSimulator
 
             if (options.CommandObjectId == 0)
                 throw new ArgumentOutOfRangeException(nameof(options.CommandObjectId));
+            if (options.CommandResponseRejected && options.Scenario is not SimulationScenario.ReadCommand)
+                throw new ArgumentException("--read-response-rejected is only valid for the read-command scenario.");
             if (options.CommandResponsePayload.Length is < 1 or > byte.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(options.CommandResponsePayload));
             if (options.SocketWriteChunkSize is < 0 or > 4096)
@@ -192,6 +198,15 @@ namespace WaterMeterServer.FotaSimulator
             return int.TryParse(value, out int result)
                 ? result
                 : throw new ArgumentException($"Invalid integer for --{name}: {value}");
+        }
+
+        private static bool ParseBool(string? value, bool fallback, string name)
+        {
+            if (value == null)
+                return fallback;
+            return bool.TryParse(value, out bool result)
+                ? result
+                : throw new ArgumentException($"Invalid boolean for --{name}: {value}");
         }
 
         private static SimulationScenario ParseScenario(string? value)

@@ -154,6 +154,32 @@ public sealed class FotaSimulatorTests
     }
 
     [Fact]
+    public async Task ReadCommandScenarioCanReturnProtocolNegativeResponse()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var peer = ServeReadCommandAsync(listener, timeout.Token, expectNegative: true);
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 10,
+            SimulationScenario.ReadCommand, 0x70DA, commandResponseRejected: true);
+
+        try
+        {
+            await Task.WhenAll(
+                new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+                peer);
+            Assert.Contains(output, line => line.Contains("Negative read response accepted", StringComparison.Ordinal));
+        }
+        finally
+        {
+            timeout.Cancel();
+        }
+    }
+
+    [Fact]
     public void SimulatorOptions_ConfigureFragmentedSocketWrites()
     {
         var options = SimulatorOptions.Parse([
@@ -161,10 +187,12 @@ public sealed class FotaSimulatorTests
             "--key", AesKey,
             "--scenario", "read-command",
             "--socket-write-chunk-size", "2",
-            "--socket-write-delay-ms", "1"]);
+            "--socket-write-delay-ms", "1",
+            "--read-response-rejected", "true"]);
 
         Assert.Equal(2, options.SocketWriteChunkSize);
         Assert.Equal(1, options.SocketWriteDelayMilliseconds);
+        Assert.True(options.CommandResponseRejected);
     }
 
     [Theory]
@@ -438,7 +466,10 @@ public sealed class FotaSimulatorTests
         return Assert.IsType<string>(failureReason);
     }
 
-    private static async Task ServeReadCommandAsync(TcpListener listener, CancellationToken cancellationToken)
+    private static async Task ServeReadCommandAsync(
+        TcpListener listener,
+        CancellationToken cancellationToken,
+        bool expectNegative = false)
     {
         var crypto = new AesCryptoService(AesKey);
         var parser = new FrameParser(crypto);
@@ -467,13 +498,22 @@ public sealed class FotaSimulatorTests
 
         var response = await ReadFrameAsync(stream, parser, cancellationToken);
         Assert.Equal(sessionId, response.SessionId);
-        Assert.Equal((ushort)4, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(6, 2)));
+        Assert.Equal((ushort)(expectNegative ? 1 : 4),
+            BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(6, 2)));
         Assert.Equal(ProtocolConstants.FunCodeResponseReadData, response.DecryptedData[8]);
         Assert.Equal((ushort)42, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(9, 2)));
-        Assert.Equal((byte)1, response.DecryptedData[11]);
-        Assert.Equal((ushort)0x70DA, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(12, 2)));
-        Assert.Equal(15, response.DecryptedData.Length);
-        Assert.Equal((byte)0x02, response.DecryptedData[14]);
+        if (expectNegative)
+        {
+            Assert.Equal((byte)0xFF, response.DecryptedData[11]);
+            Assert.Equal(12, response.DecryptedData.Length);
+        }
+        else
+        {
+            Assert.Equal((byte)1, response.DecryptedData[11]);
+            Assert.Equal((ushort)0x70DA, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(12, 2)));
+            Assert.Equal(15, response.DecryptedData.Length);
+            Assert.Equal((byte)0x02, response.DecryptedData[14]);
+        }
 
         await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, response.Mid, 2, 0), cancellationToken);
     }

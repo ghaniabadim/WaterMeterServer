@@ -438,10 +438,30 @@ public sealed class RemoteProtocolPhase1Tests
         byte[] recent = builder.BuildNegativeReadRecentRecordsResponse(
             0x9FD1A793, 1, 2, 3, 0x70F2);
 
+        var parser = new FrameParser(new AesCryptoService(AesKey));
+        static MeterFrame Parse(FrameParser parser, byte[] packet)
+        {
+            var buffer = new ReadOnlySequence<byte>(packet);
+            Assert.True(parser.TryParse(ref buffer, out var parsed, out _, out var reason), reason);
+            return Assert.IsType<MeterFrame>(parsed);
+        }
+
+        var parsedRead = Parse(parser, read);
+        var parsedWrite = Parse(parser, write);
+        var parsedByTime = Parse(parser, byTime);
+        var parsedRecent = Parse(parser, recent);
         Assert.Equal(0x02, read[6]);
         Assert.Equal(0x02, write[6]);
         Assert.Equal(0x02, byTime[6]);
         Assert.Equal(0x02, recent[6]);
+        Assert.Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(parsedRead.DecryptedData.AsSpan(6, 2)));
+        Assert.Equal((ushort)1, BinaryPrimitives.ReadUInt16BigEndian(parsedWrite.DecryptedData.AsSpan(6, 2)));
+        Assert.Equal((ushort)3, BinaryPrimitives.ReadUInt16BigEndian(parsedByTime.DecryptedData.AsSpan(6, 2)));
+        Assert.Equal((ushort)3, BinaryPrimitives.ReadUInt16BigEndian(parsedRecent.DecryptedData.AsSpan(6, 2)));
+        Assert.Equal((byte)0xFF, parsedRead.DecryptedData[11]);
+        Assert.Equal((byte)0xFF, parsedWrite.DecryptedData[11]);
+        Assert.Equal((byte)0xFF, parsedByTime.DecryptedData[13]);
+        Assert.Equal((byte)0xFF, parsedRecent.DecryptedData[13]);
         Assert.All(new[] { read, write, byTime, recent }, packet =>
             Assert.Equal(0x16, packet[^1]));
     }
