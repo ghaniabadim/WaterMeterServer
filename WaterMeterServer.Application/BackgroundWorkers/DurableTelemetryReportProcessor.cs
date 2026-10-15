@@ -23,15 +23,18 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
     private readonly IDurableTelemetryReportBuffer _buffer;
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<DurableTelemetryReportProcessor> _logger;
+    private readonly IDatabaseRetryDelay _retryDelay;
 
     public DurableTelemetryReportProcessor(
         IDurableTelemetryReportBuffer buffer,
         IServiceScopeFactory scopeFactory,
-        ILogger<DurableTelemetryReportProcessor> logger)
+        ILogger<DurableTelemetryReportProcessor> logger,
+        IDatabaseRetryDelay? retryDelay = null)
     {
         _buffer = buffer;
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _retryDelay = retryDelay ?? new SystemDatabaseRetryDelay();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -61,7 +64,9 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
                 _logger.LogError(ex, "Telemetry report batch remains in the durable spool; persistence failed.");
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(Math.Min(attempt * 2, 30)), stoppingToken);
+                    await _retryDelay.DelayAsync(
+                        DatabaseRetrySchedule.DelayAfterFailure(attempt),
+                        stoppingToken);
                 }
                 catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {

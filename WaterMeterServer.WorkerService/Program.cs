@@ -163,6 +163,7 @@ namespace WorkerService
             builder.Services.AddSingleton<LogQueue>();
             builder.Services.AddSingleton<SystemEventLogger>();
             builder.Services.AddSingleton<WaterUsageAggregationService>();
+            builder.Services.AddSingleton<IDatabaseRetryDelay, SystemDatabaseRetryDelay>();
             // 5. ایجاد مستقیم سرور سوکت روی پورت ۸۰۸۰
             builder.Services.AddSingleton(sp =>
                 new TcpServer(

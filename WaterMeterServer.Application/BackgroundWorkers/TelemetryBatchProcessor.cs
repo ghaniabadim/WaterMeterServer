@@ -26,19 +26,22 @@ namespace WaterMeterServer.Application.BackgroundWorkers
         private readonly ILogger<TelemetryBatchProcessor> _logger;
         private readonly SystemEventLogger _systemEventLogger;
         private readonly WaterUsageAggregationService _usageAggregationService;
+        private readonly IDatabaseRetryDelay _retryDelay;
 
         public TelemetryBatchProcessor(
             ITelemetryBuffer telemetryBuffer,
             IServiceScopeFactory scopeFactory,
             ILogger<TelemetryBatchProcessor> logger,
             SystemEventLogger systemEventLogger,
-            WaterUsageAggregationService usageAggregationService)
+            WaterUsageAggregationService usageAggregationService,
+            IDatabaseRetryDelay? retryDelay = null)
         {
             _telemetryBuffer = telemetryBuffer;
             _scopeFactory = scopeFactory;
             _logger = logger;
             _systemEventLogger = systemEventLogger;
             _usageAggregationService = usageAggregationService;
+            _retryDelay = retryDelay ?? new SystemDatabaseRetryDelay();
         }
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -75,7 +78,9 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                             attempt = Math.Min(attempt + 1, 15);
                             _logger.LogError(ex,
                                 "Telemetry batch of {Count} retained for retry; database persistence failed.", records.Length);
-                            await Task.Delay(TimeSpan.FromSeconds(attempt * 2), stoppingToken);
+                            await _retryDelay.DelayAsync(
+                                DatabaseRetrySchedule.DelayAfterFailure(attempt),
+                                stoppingToken);
                         }
                     }
                 }

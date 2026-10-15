@@ -27,6 +27,29 @@ public sealed class PostgresIntegrationCollection
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class PostgresMigrationIntegrationTests
 {
+    private sealed class RecordingRetryDelay : IDatabaseRetryDelay
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<TimeSpan> _delays = new();
+        private readonly int _requiredCount;
+        private readonly TaskCompletionSource _requiredCountReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _count;
+
+        public RecordingRetryDelay(int requiredCount) => _requiredCount = requiredCount;
+
+        public TimeSpan[] Delays => _delays.ToArray();
+        public Task RequiredCountReached => _requiredCountReached.Task;
+
+        public async Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _delays.Enqueue(delay);
+            if (Interlocked.Increment(ref _count) >= _requiredCount)
+                _requiredCountReached.TrySetResult();
+            await Task.Yield();
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+    }
+
     private static string ConnectionString =>
         Environment.GetEnvironmentVariable("TEST_DATABASE_CONNECTION_STRING") ??
         "Host=127.0.0.1;Port=55432;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password";
@@ -1260,7 +1283,7 @@ public sealed class PostgresMigrationIntegrationTests
     {
         await DropStaleSlowTelemetryArtifactsAsync();
         const int backlogSize = 150;
-        const int requiredRetriesDuringOutage = 8;
+        const int requiredRetriesDuringOutage = 11;
         var serial = $"spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-backlog-{Guid.NewGuid():N}");
         long deviceId;
@@ -1299,7 +1322,7 @@ public sealed class PostgresMigrationIntegrationTests
                     options => options.UseNodaTime())
                 .Options;
             using var unavailableServices = CreateDbServiceProvider(unavailableOptions);
-            var retriesReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retryDelay = new RecordingRetryDelay(requiredRetriesDuringOutage);
             var retryCount = 0;
             using var listener = new System.Diagnostics.Metrics.MeterListener();
             listener.InstrumentPublished = (instrument, meterListener) =>
@@ -1310,21 +1333,27 @@ public sealed class PostgresMigrationIntegrationTests
             listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
             {
                 if (instrument.Name == "telemetry.db.retry" &&
-                    Interlocked.Add(ref retryCount, (int)measurement) >= requiredRetriesDuringOutage)
-                    retriesReached.TrySetResult();
+                    measurement > 0)
+                    Interlocked.Add(ref retryCount, (int)measurement);
             });
             listener.Start();
             using (var outageBuffer = new DurableTelemetryBuffer(spoolPath))
             using (var outageWorker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
                 outageBuffer, unavailableServices.GetRequiredService<IServiceScopeFactory>(),
                 NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
-                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService()))
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService(), retryDelay))
             {
                 await outageWorker.StartAsync(CancellationToken.None);
-                // Keep the database unavailable through several increasing backoff intervals.
-                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(120));
+                // Virtual time crosses two minutes of increasing backoff while the DB stays unavailable.
+                await retryDelay.RequiredCountReached.WaitAsync(TimeSpan.FromSeconds(30));
                 await outageWorker.StopAsync(CancellationToken.None);
             }
+
+            Assert.True(Volatile.Read(ref retryCount) >= requiredRetriesDuringOutage);
+            Assert.Equal(Enumerable.Range(1, requiredRetriesDuringOutage)
+                .Select(DatabaseRetrySchedule.DelayAfterFailure), retryDelay.Delays.Take(requiredRetriesDuringOutage));
+            Assert.True(retryDelay.Delays.Take(requiredRetriesDuringOutage)
+                .Aggregate(TimeSpan.Zero, (elapsed, delay) => elapsed + delay) >= TimeSpan.FromMinutes(2));
 
             await using (var verifyOutage = new WaterMeterDbContext(CreateOptions()))
                 Assert.Equal(0, await verifyOutage.TelemetryRecords.CountAsync(x => x.DeviceId == deviceId));
@@ -1366,7 +1395,7 @@ public sealed class PostgresMigrationIntegrationTests
     public async Task Durable_report_spool_recovers_backlog_after_database_outage_and_restart()
     {
         const int backlogSize = 150;
-        const int requiredRetriesDuringOutage = 8;
+        const int requiredRetriesDuringOutage = 11;
         var serial = $"report-spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-report-spool-backlog-{Guid.NewGuid():N}");
         long deviceId;
@@ -1399,7 +1428,7 @@ public sealed class PostgresMigrationIntegrationTests
                     options => options.UseNodaTime())
                 .Options;
             using var unavailableServices = CreateDbServiceProvider(unavailableOptions);
-            var retriesReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retryDelay = new RecordingRetryDelay(requiredRetriesDuringOutage);
             var retryCount = 0;
             using var listener = new System.Diagnostics.Metrics.MeterListener();
             listener.InstrumentPublished = (instrument, meterListener) =>
@@ -1411,21 +1440,27 @@ public sealed class PostgresMigrationIntegrationTests
             listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
             {
                 if (instrument.Name == "telemetry.reports.db.retry" &&
-                    Interlocked.Add(ref retryCount, (int)measurement) >= requiredRetriesDuringOutage)
-                    retriesReached.TrySetResult();
+                    measurement > 0)
+                    Interlocked.Add(ref retryCount, (int)measurement);
             });
             listener.Start();
 
             using (var outageBuffer = new DurableTelemetryReportBuffer(spoolPath, 16 * 1024 * 1024))
             using (var outageWorker = new DurableTelemetryReportProcessor(
                 outageBuffer, unavailableServices.GetRequiredService<IServiceScopeFactory>(),
-                NullLogger<DurableTelemetryReportProcessor>.Instance))
+                NullLogger<DurableTelemetryReportProcessor>.Instance, retryDelay))
             {
                 await outageWorker.StartAsync(CancellationToken.None);
-                // Keep the database unavailable through several increasing backoff intervals.
-                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(120));
+                // Virtual time crosses two minutes of increasing backoff while the DB stays unavailable.
+                await retryDelay.RequiredCountReached.WaitAsync(TimeSpan.FromSeconds(30));
                 await outageWorker.StopAsync(CancellationToken.None);
             }
+
+            Assert.True(Volatile.Read(ref retryCount) >= requiredRetriesDuringOutage);
+            Assert.Equal(Enumerable.Range(1, requiredRetriesDuringOutage)
+                .Select(DatabaseRetrySchedule.DelayAfterFailure), retryDelay.Delays.Take(requiredRetriesDuringOutage));
+            Assert.True(retryDelay.Delays.Take(requiredRetriesDuringOutage)
+                .Aggregate(TimeSpan.Zero, (elapsed, delay) => elapsed + delay) >= TimeSpan.FromMinutes(2));
 
             await using (var verifyOutage = new WaterMeterDbContext(CreateOptions()))
                 Assert.Equal(0, await verifyOutage.AlarmStatusLogs.CountAsync(x =>
