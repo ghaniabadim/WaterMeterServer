@@ -2,9 +2,11 @@ using System.Net;
 using System.Net.Sockets;
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Threading;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
@@ -313,6 +315,93 @@ public sealed class TcpServerConnectionTests
     }
 
     [Fact]
+    public async Task TcpServer_ResumesAllPipesAfterSlowOutboundConsumerUnderConcurrentInput()
+    {
+        const int clientCount = 4;
+        const int inputBytesPerClient = 16 * 1024 * 1024;
+        var port = GetFreePort();
+        var sessions = new SessionManager();
+        var registry = new HandshakeDeviceRegistry();
+        using var services = new ServiceCollection()
+            .AddSingleton<IDeviceRegistry>(registry)
+            .BuildServiceProvider();
+        var dispatcher = new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(new AesCryptoService(AesKey)),
+            sessions,
+            telemetryBuffer: null!,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new LogQueue());
+        var blockedWriters = new ConcurrentBag<BlockingFirstWriteStream>();
+        var server = new TcpServer(
+            port,
+            new FrameParser(new AesCryptoService(AesKey), maximumFrameLength: 256),
+            dispatcher,
+            NullLogger<TcpServer>.Instance,
+            new LogQueue(),
+            systemEventLogger: null!,
+            sessions,
+            maxConnections: clientCount,
+            idleTimeout: TimeSpan.FromSeconds(20),
+            readBufferBytes: 256,
+            maxBufferedBytes: 512,
+            outboundStreamFactory: stream =>
+            {
+                var blocked = new BlockingFirstWriteStream(stream);
+                blockedWriters.Add(blocked);
+                return blocked;
+            });
+        using var shutdown = new CancellationTokenSource();
+        var serverTask = server.StartAsync(shutdown.Token);
+        var clients = new List<TcpClient>();
+
+        try
+        {
+            for (var index = 0; index < clientCount; index++)
+            {
+                var client = await ConnectAsync(port);
+                clients.Add(client);
+                await client.GetStream().WriteAsync(BuildHandshakeFrame($"9912345678{index:D2}"));
+            }
+
+            var gateDeadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+            while (blockedWriters.Count < clientCount && DateTime.UtcNow < gateDeadline)
+                await Task.Delay(TimeSpan.FromMilliseconds(10));
+            var gates = blockedWriters.ToArray();
+            Assert.Equal(clientCount, gates.Length);
+            await Task.WhenAll(gates.Select(gate => gate.FirstWriteEntered.Task))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            var input = new byte[inputBytesPerClient];
+            var writes = clients.Select(client =>
+                client.GetStream().WriteAsync(input).AsTask()).ToArray();
+            await Task.Delay(TimeSpan.FromMilliseconds(250));
+            Assert.All(writes, write => Assert.False(write.IsCompleted,
+                "The socket writer should pause while its connection consumer is blocked and the bounded Pipe fills."));
+
+            foreach (var gate in gates)
+                gate.ReleaseFirstWrite();
+
+            await Task.WhenAll(writes).WaitAsync(TimeSpan.FromSeconds(20));
+            foreach (var client in clients)
+            {
+                var response = ParseFrame(await ReadFrameAsync(client.GetStream(), TimeSpan.FromSeconds(5)));
+                Assert.Equal((byte)0x02, response.ControlCode);
+                Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(response.DecryptedData.AsSpan(20, 2)));
+            }
+        }
+        finally
+        {
+            foreach (var gate in blockedWriters)
+                gate.ReleaseFirstWrite();
+            foreach (var client in clients)
+                client.Dispose();
+            shutdown.Cancel();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    [Fact]
     public void TcpServer_RejectsInputBufferTooSmallForMaximumFrameAndReadChunk()
     {
         var exception = Assert.Throws<ArgumentOutOfRangeException>(() => new TcpServer(
@@ -353,6 +442,40 @@ public sealed class TcpServerConnectionTests
         var parser = new FrameParser(new AesCryptoService(AesKey));
         Assert.True(parser.TryParse(ref sequence, out var frame, out _));
         return Assert.IsType<MeterFrame>(frame);
+    }
+
+    private static byte[] BuildHandshakeFrame(string meterId)
+    {
+        var business = new byte[41];
+        BinaryPrimitives.WriteUInt16BigEndian(business, 0x0902);
+        business[2] = (byte)meterId.Length;
+        Utils.StringToBcd(meterId).CopyTo(business, 3);
+        business[20] = 0x01;
+        var now = DateTime.UtcNow;
+        business[21] = Utils.ByteToBcd(now.Year % 100);
+        business[22] = Utils.ByteToBcd(now.Month);
+        business[23] = Utils.ByteToBcd(now.Day);
+        business[24] = Utils.ByteToBcd(now.Hour);
+        business[25] = Utils.ByteToBcd(now.Minute);
+        business[26] = Utils.ByteToBcd(now.Second);
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(32, 2), 0x0002);
+        business[34] = 0x01;
+        business[35] = 0x05;
+
+        var encrypted = new AesCryptoService(AesKey).Encrypt(business);
+        var totalLength = 10 + encrypted.Length;
+        var frame = new byte[totalLength];
+        frame[0] = ProtocolConstants.Head;
+        frame[1] = ProtocolConstants.TypeHandshake;
+        frame[2] = 0;
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(3, 2), (ushort)totalLength);
+        frame[5] = 1;
+        frame[6] = 0x01;
+        encrypted.CopyTo(frame, 7);
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(totalLength - 3, 2),
+            Crc16.Calculate(frame.AsSpan(5, totalLength - 8)));
+        frame[^1] = ProtocolConstants.Tail;
+        return frame;
     }
 
     private static async Task<byte[]> ReadFrameAsync(NetworkStream stream, TimeSpan timeout)
@@ -433,6 +556,61 @@ public sealed class TcpServerConnectionTests
         }
 
         public Task UpdateDeviceAtivityAsync(Device device) => Task.CompletedTask;
+    }
+
+    private sealed class BlockingFirstWriteStream(Stream inner) : Stream
+    {
+        private readonly TaskCompletionSource _firstWriteEntered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _releaseFirstWrite = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _firstWrite = 1;
+
+        public TaskCompletionSource FirstWriteEntered => _firstWriteEntered;
+
+        public void ReleaseFirstWrite() => _releaseFirstWrite.TrySetResult();
+
+        private async Task WaitForFirstWriteReleaseAsync(CancellationToken cancellationToken)
+        {
+            if (Interlocked.Exchange(ref _firstWrite, 0) == 1)
+            {
+                _firstWriteEntered.TrySetResult();
+                await _releaseFirstWrite.Task.WaitAsync(cancellationToken);
+            }
+        }
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            WaitForFirstWriteReleaseAsync(CancellationToken.None).GetAwaiter().GetResult();
+            inner.Write(buffer, offset, count);
+        }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            await WaitForFirstWriteReleaseAsync(cancellationToken);
+            await inner.WriteAsync(buffer, offset, count, cancellationToken);
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await WaitForFirstWriteReleaseAsync(cancellationToken);
+            await inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            // TcpServer configures PipeWriter to leave this transport stream open.
+            base.Dispose(disposing);
+        }
     }
 
     private sealed class GatedHandshakeDeviceRegistry : IDeviceRegistry

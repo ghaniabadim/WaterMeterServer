@@ -23,6 +23,7 @@
 ## راستی‌آزمایی پس از نصب ابزارها
 
 - اجرای Compose در ۱۵ اکتبر ۲۰۲۶ پس از افزودن تست spool پُر: Protocol **۱۵۹/۱۵۹**، Infrastructure/PostgreSQL **۲۰/۲۰** و E2E **۵/۵** موفق؛ load اختیاری **۱ skip**. اجرای مستقیم VSTest روی میزبان به‌علت محدودیت socket sandbox اجرا نشد؛ Compose کانتینری موفق شد.
+- پس از افزودن تست چنداتصالی TCP، کل Protocol روی میزبان با مجوز loopback **۱۶۰/۱۶۰** سبز شد. اجرای هدفمند pause/resume چهار اتصال را در **۰٫۹۵s** گذراند.
 
 - آخرین اجرای کامل Compose تست در ۱۵ اکتبر ۲۰۲۶، پس از افزودن job و migration retention، با Protocol **۱۵۸/۱۵۸**، Infrastructure/PostgreSQL **۱۸/۱۸** و E2E **۵/۵** موفق بود؛ load اختیاری **۱ skip** ماند. کانتینرهای Worker و PostgreSQL فقط در Compose تست اجرا شدند و در پایان متوقف شدند؛ volumeهای تست حفظ شدند.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
@@ -76,7 +77,7 @@
 - آزمون مستقیم dispatcher نشان می‌دهد فریم transport با SID نشست جایگزین‌شده پاسخ پایان با termination=`01` می‌گیرد؛ آزمون socket قطع TCP وسط فریم نیز graceful shutdown را تأیید می‌کند.
 - ارجاع تکراری `Microsoft.Extensions.Hosting` از `WorkerService.csproj` حذف شد؛ پس از restore تازه، build بدون هشدار موفق شد.
 - پس از تغییر retry و concurrency، **۸۸/۸۸ تست پروتکل و ۳/۳ integration سبز**؛ build WorkerService موفق و بدون هشدار.
-- آزمون socket برای رد پیکربندی بافری که حتی یک فریم حداکثری را جا نمی‌دهد اضافه شد. آزمون‌های socket واقعی سقف اتصال، idle timeout، shutdown، handshake معتبر/ردشده، جایگزینی، هم‌زمانی/تکرار و قطع وسط فریم را می‌پوشانند. مرحلهٔ سه نزدیک معیار خروج است، اما رفتار pause/resume زیر بار پرتراکم هنوز اندازه‌گیری نشده؛ قفل‌های per-meter تا عمر singleton در حافظه می‌مانند.
+- آزمون socket برای رد پیکربندی بافری که حتی یک فریم حداکثری را جا نمی‌دهد اضافه شد. آزمون `TcpServer_ResumesAllPipesAfterSlowOutboundConsumerUnderConcurrentInput` چهار اتصال واقعی loopback را هم‌زمان می‌بندد روی پاسخ اول؛ هرکدام ۱۶ MiB ورودی می‌فرستند و Pipe سقف ۵۱۲ بایتی دارد. ارسال socketها پیش از آزادسازی مصرف‌کننده متوقف و پس از آن کامل می‌شود؛ هر چهار handshake پاسخ معتبر می‌گیرند. این سناریوی قطعی pause/resume است، نه آزمون ظرفیت پایدار در هزار اتصال. سقف اتصال، idle timeout، shutdown، handshake معتبر/ردشده، جایگزینی، هم‌زمانی/تکرار و قطع وسط فریم نیز تست دارند؛ قفل‌های per-meter تا عمر singleton در حافظه می‌مانند.
 
 ## یافته‌های بررسی اولیه
 
