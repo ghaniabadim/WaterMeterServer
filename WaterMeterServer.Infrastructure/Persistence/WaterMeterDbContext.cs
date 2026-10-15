@@ -99,6 +99,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.ReportId).HasMaxLength(64);
                 entity.HasIndex(x => x.ReportId).IsUnique().HasFilter("\"ReportId\" IS NOT NULL");
                 entity.HasIndex(x => x.FrozenAt);
+                entity.HasIndex(x => x.ReceivedAt);
                 entity.HasOne(x => x.Device)
                       .WithMany(d => d.DailyFrozenLogs)
                       .HasForeignKey(x => x.DeviceId)
@@ -196,6 +197,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.HasKey(x => x.Id);
                 entity.Property(x => x.RawData).HasColumnType("bytea");
                 entity.HasIndex(x => new { x.DeviceId, x.RecordObjectId, x.RecordTime });
+                entity.HasIndex(x => x.ReceivedAt);
                 entity.HasOne(x => x.Device)
                       .WithMany()
                       .HasForeignKey(x => x.DeviceId)

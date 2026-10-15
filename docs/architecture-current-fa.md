@@ -38,7 +38,7 @@ flowchart LR
 - **دوام telemetry:** ورودی‌های telemetry/report در bufferهای محلی بادوام صف می‌شوند و workerها آن‌ها را در PostgreSQL persist/aggregate می‌کنند. spool روی volume محلی کانتینر نگهداری می‌شود؛ backup دیتابیس به‌تنهایی backup فایل‌های spool و firmware نیست.
 - **API و فرمان:** middleware نقش و tenant فعال را resolve می‌کند. هر دو endpoint ثبت فرمان به `CommandSubmissionService` مشترک می‌رسند؛ HTTP 202 یعنی درخواست پذیرفته شده و نتیجهٔ کنتور هنوز Pending می‌تواند باشد.
 - **Timeout و retry فرمان:** worker وضعیت فرمان‌های منقضی را به‌روز می‌کند. read retry کنونی با frame جدید کنتور فعال می‌شود؛ retry server-initiated روی اتصال ساکت تصمیم باز کاربر است.
-- **Firmware و audit:** فایل firmware در storage جداگانه نگهداری می‌شود و مسیر/درخواست در PostgreSQL است. رخدادهای پایهٔ عملیات حساس API در `system_event_logs` ثبت می‌شوند؛ retention و سایر تغییرات مدیریتی هنوز تعیین/پیاده‌سازی نشده‌اند.
+- **Firmware و audit:** فایل firmware در storage جداگانه نگهداری می‌شود و مسیر/درخواست در PostgreSQL است. رخدادهای پایهٔ عملیات حساس API در `system_event_logs` ثبت می‌شوند. `DataRetentionWorker` پاکسازی دسته‌ای قابل‌تنظیم برای logها و داده‌های خام دارد؛ تا تعیین دوره از سوی مالک داده، به‌طور پیش‌فرض غیرفعال است.
 
 ## محدودیت‌های معماری جاری
 

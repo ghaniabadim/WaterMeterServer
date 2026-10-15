@@ -27,6 +27,21 @@ namespace WorkerService
                 return await CheckHealthAsync();
 
             var builder = WebApplication.CreateBuilder(args);
+            var retentionOptions = new RetentionOptions
+            {
+                Enabled = builder.Configuration.GetValue<bool?>("Retention:Enabled") ?? false,
+                IntervalHours = builder.Configuration.GetValue<int?>("Retention:IntervalHours") ?? 24,
+                BatchSize = builder.Configuration.GetValue<int?>("Retention:BatchSize") ?? 1000,
+                SystemEventLogDays = builder.Configuration.GetValue<int?>("Retention:SystemEventLogDays") ?? 0,
+                CommunicationLogDays = builder.Configuration.GetValue<int?>("Retention:CommunicationLogDays") ?? 0,
+                TelemetryRecordDays = builder.Configuration.GetValue<int?>("Retention:TelemetryRecordDays") ?? 0,
+                RawRecordDays = builder.Configuration.GetValue<int?>("Retention:RawRecordDays") ?? 0,
+                DailyFrozenLogDays = builder.Configuration.GetValue<int?>("Retention:DailyFrozenLogDays") ?? 0,
+                AlarmStatusLogDays = builder.Configuration.GetValue<int?>("Retention:AlarmStatusLogDays") ?? 0
+            };
+            retentionOptions.Validate();
+            builder.Services.AddSingleton(retentionOptions);
+
             var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
             if (string.IsNullOrWhiteSpace(connectionString))
             {
@@ -151,6 +166,7 @@ namespace WorkerService
             builder.Services.AddHostedService<TelemetryBatchProcessor>();
             builder.Services.AddHostedService<DurableTelemetryReportProcessor>();
             builder.Services.AddHostedService<CommunicationLogWorker>();
+            builder.Services.AddHostedService<DataRetentionWorker>();
             builder.Services.AddHostedService<CommandTimeoutWorker>();
         
 

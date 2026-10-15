@@ -25,33 +25,15 @@ namespace WaterMeterServer.Application.BackgroundWorkers
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromHours(24));
-            var readTask = _logQueue.Reader.WaitToReadAsync(stoppingToken).AsTask();
-            var cleanupTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
-
             try
             {
-                while (!stoppingToken.IsCancellationRequested)
+                while (await _logQueue.Reader.WaitToReadAsync(stoppingToken))
                 {
-                    var completed = await Task.WhenAny(readTask, cleanupTask);
-                    if (completed == cleanupTask)
-                    {
-                        if (await cleanupTask)
-                            await PerformCleanupAsync(stoppingToken);
-                        cleanupTask = timer.WaitForNextTickAsync(stoppingToken).AsTask();
-                        continue;
-                    }
-
-                    if (!await readTask)
-                        break;
-
                     var batch = new List<CommunicationLog>(250);
                     while (batch.Count < 250 && _logQueue.Reader.TryRead(out var log))
                         batch.Add(log);
                     if (batch.Count > 0)
                         await PersistBatchAsync(batch, stoppingToken);
-
-                    readTask = _logQueue.Reader.WaitToReadAsync(stoppingToken).AsTask();
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -77,25 +59,6 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                     $"Persisting a batch of {batch.Count} communication logs failed.",
                     ex,
                     stoppingToken);
-            }
-        }
-
-        private async Task PerformCleanupAsync(CancellationToken stoppingToken)
-        {
-            try
-            {
-                using var scope = _scopeFactory.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
-                var threshold = DateTime.UtcNow.AddDays(-30);
-                var oldLogs = db.CommunicationLogs.Where(l => l.Timestamp < threshold);
-                db.CommunicationLogs.RemoveRange(oldLogs);
-                await db.SaveChangesAsync(stoppingToken);
-                _logger.LogInformation("Communication log cleanup completed.");
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Unable to clean up expired communication logs.");
-                await TryLogSystemEventAsync(WaterMeterServer.Domain.Entities.LogLevel.Error, "CommunicationLog", "Cleanup failed.", ex, stoppingToken);
             }
         }
 

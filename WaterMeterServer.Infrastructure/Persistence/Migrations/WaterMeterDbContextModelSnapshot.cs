@@ -172,6 +172,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FrozenAt");
 
+                    b.HasIndex("ReceivedAt");
+
                     b.HasIndex("ReportId")
                         .IsUnique()
                         .HasFilter("\"ReportId\" IS NOT NULL");
@@ -939,6 +941,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("DeviceId", "RecordObjectId", "RecordTime");
+
+                    b.HasIndex("ReceivedAt");
 
                     b.ToTable("water_usage_records", (string)null);
                 });

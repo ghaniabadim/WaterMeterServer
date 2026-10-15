@@ -12,6 +12,7 @@ EF model در `WaterMeterServer.Infrastructure/Persistence/WaterMeterDbContext.c
 4. `20261014150000_AddDeviceCommandAttempts`
 5. `20261014170000_RepairDeviceCommandAttemptSessionId`
 6. `20261014200000_AddCommandIdempotency`
+7. `20261015090000_AddRetentionIndexes`
 
 Compose تست `Database__ApplyMigrationsOnStartup=true` دارد و روی DB خالی اجرا شده است. Compose عادی و Compose سرور مقدار پیش‌فرض `false` دارند. اگر گزینه روی startup فعال شود، برنامه migrationهای ثبت‌شده را با `MigrateAsync` اجرا می‌کند و safety check migration اولیه را اعمال می‌کند. اجرای موفق روی DB خالی، اثبات upgrade از schema عملیاتی legacy نیست؛ snapshot قابل‌اعتماد از آن schema هنوز در دسترس نیست. پیش از هر upgrade از دیتابیس موجود، baseline و تطبیق schema لازم است.
 
@@ -51,7 +52,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 - API key و login اولیه از configuration می‌آیند؛ مقدار secret را در source، log، README، shell history مشترک یا Compose committed نگذارید. فایل‌های `.env`/`.env.server` محلی‌اند.
 - endpointهای API scope نقش و tenant فعال دارند؛ Reader فقط GET/HEAD مجاز است. E2E کنترل جداسازی tenant، نقش Reader و ثبت فرمان/firmware را بررسی می‌کند.
 - audit فعلی عملیات پذیرفته‌شدهٔ فرمان و firmware، ردهای authentication/role/tenant، ردهای حساس HTTP 400/409 و نتیجهٔ login موفق/ناموفق را در `system_event_logs` ثبت می‌کند. رخداد login فقط action/result، scope موفق، IP و trace ID را دارد؛ username، password و access token ثبت نمی‌شوند. بدنه و payload درخواست در rejection audit درج نمی‌شود.
-- retention رخدادها، raw telemetry و communication logs هنوز policy ندارد؛ job پاکسازی هم پیاده‌سازی نشده است. قبل از تعیین دورهٔ نگهداری یا اجرای delete job، مالک داده باید مدت/استثنا/دسترسی/نیاز قانونی را مشخص کند. هیچ عدد retention از روی فرض انتخاب نشده است.
+- job پاکسازی دسته‌ای برای رخدادها، communication logs، تله‌متری خام، raw records و گزارش‌های frozen/alarm پیاده‌سازی و در PostgreSQL تست ایزوله آزموده شده است. `Retention:Enabled` به‌صورت پیش‌فرض خاموش است و مدت هر گروه نیز صفر/غیرفعال است؛ پاکسازی دوره‌ای ثابت ۳۰روزهٔ communication logs هم حذف شده است. پیش از فعال‌سازی، مالک داده باید مدت نگهداری، استثناها، دسترسی و نیاز قانونی هر گروه را تعیین کند. هیچ دادهٔ واقعی پاک نشده است.
 - مسیرهای `/api/audit/events` و `/api/v1/audit/events` فقط برای `SystemAdministrator` رخدادهای `ApiAudit` را صفحه‌بندی‌شده برمی‌گردانند؛ جزئیات exception و سایر دسته‌های لاگ expose نمی‌شوند. نقش‌های tenant-scoped پاسخ 403 می‌گیرند و تلاش ردشده ثبت می‌شود. API key مدیر سیستم با `API_ADMIN_KEY` اختیاری و مستقل از کلید معمولی تنظیم می‌شود.
 
 ## Health، metrics و alerting

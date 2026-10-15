@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
 using Npgsql;
 using System.Buffers.Binary;
+using WaterMeterServer.Application.BackgroundWorkers;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Buffering;
@@ -47,6 +48,7 @@ public sealed class PostgresMigrationIntegrationTests
     {
         await using var db = new WaterMeterDbContext(CreateOptions());
         await db.Database.MigrateAsync();
+        Assert.False(db.Database.HasPendingModelChanges());
 
         var applied = await db.Database.GetAppliedMigrationsAsync();
         Assert.Contains(applied, migration => migration.EndsWith("_InitialSchema", StringComparison.Ordinal));
@@ -68,6 +70,10 @@ public sealed class PostgresMigrationIntegrationTests
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_attempts' AND column_name='SessionId'"));
         Assert.Equal(1L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='device_command_logs' AND column_name='IdempotencyKey'"));
+        Assert.Equal(1L, await ScalarLong(connection,
+            "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname='IX_water_usage_records_ReceivedAt'"));
+        Assert.Equal(1L, await ScalarLong(connection,
+            "SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND indexname='IX_daily_frozen_logs_ReceivedAt'"));
     }
 
     [Fact]
@@ -145,6 +151,143 @@ public sealed class PostgresMigrationIntegrationTests
 
         await transaction.RollbackAsync();
     }
+
+    [Fact]
+    public async Task Retention_deletes_expired_raw_and_log_rows_in_batches_and_preserves_recent_rows()
+    {
+        await using var seed = new WaterMeterDbContext(CreateOptions());
+        await seed.Database.MigrateAsync();
+        var marker = Guid.NewGuid().ToString("N");
+        var device = new Device { SerialNumber = $"retention-{marker}", Status = (short)DeviceStatus.Active };
+        seed.Devices.Add(device);
+        await seed.SaveChangesAsync();
+
+        var now = Instant.FromUtc(2026, 10, 15, 12, 0);
+        var expired = now - Duration.FromDays(40);
+        var recent = now - Duration.FromDays(10);
+        seed.SystemEventLogs.AddRange(
+            new SystemEventLog { Category = marker, Message = "old-1", Timestamp = expired.ToDateTimeUtc() },
+            new SystemEventLog { Category = marker, Message = "old-2", Timestamp = expired.ToDateTimeUtc().AddSeconds(1) },
+            new SystemEventLog { Category = marker, Message = "recent", Timestamp = recent.ToDateTimeUtc() });
+        seed.CommunicationLogs.AddRange(
+            NewCommunicationLog(marker, expired),
+            NewCommunicationLog(marker, expired + Duration.FromSeconds(1)),
+            NewCommunicationLog(marker, recent));
+        seed.TelemetryRecords.AddRange(
+            NewTelemetryRecord(device.Id, expired),
+            NewTelemetryRecord(device.Id, expired + Duration.FromSeconds(1)),
+            NewTelemetryRecord(device.Id, recent));
+        seed.WaterUsageRecords.AddRange(
+            NewRawRecord(device.Id, expired),
+            NewRawRecord(device.Id, expired + Duration.FromSeconds(1)),
+            NewRawRecord(device.Id, recent));
+        seed.DailyFrozenLogs.AddRange(
+            NewFrozenLog(device.Id, marker, "old-1", expired),
+            NewFrozenLog(device.Id, marker, "old-2", expired + Duration.FromSeconds(1)),
+            NewFrozenLog(device.Id, marker, "recent", recent));
+        seed.AlarmStatusLogs.AddRange(
+            NewAlarmLog(device.Id, marker, "old-1", expired),
+            NewAlarmLog(device.Id, marker, "old-2", expired + Duration.FromSeconds(1)),
+            NewAlarmLog(device.Id, marker, "recent", recent));
+        await seed.SaveChangesAsync();
+
+        try
+        {
+            seed.ChangeTracker.Clear();
+            var disabled = await DataRetentionService.RunOnceAsync(seed, new RetentionOptions
+            {
+                SystemEventLogDays = 30,
+                CommunicationLogDays = 30,
+                TelemetryRecordDays = 30,
+                RawRecordDays = 30,
+                DailyFrozenLogDays = 30,
+                AlarmStatusLogDays = 30
+            }, now, CancellationToken.None);
+            Assert.Equal(0, disabled.TotalDeleted);
+            Assert.Equal(3, await seed.SystemEventLogs.CountAsync(x => x.Category == marker));
+
+            var zeroPeriods = await DataRetentionService.RunOnceAsync(seed, new RetentionOptions
+            {
+                Enabled = true,
+                BatchSize = 1
+            }, now, CancellationToken.None);
+            Assert.Equal(0, zeroPeriods.TotalDeleted);
+
+            var result = await DataRetentionService.RunOnceAsync(seed, new RetentionOptions
+            {
+                Enabled = true,
+                BatchSize = 1,
+                SystemEventLogDays = 30,
+                CommunicationLogDays = 30,
+                TelemetryRecordDays = 30,
+                RawRecordDays = 30,
+                DailyFrozenLogDays = 30,
+                AlarmStatusLogDays = 30
+            }, now, CancellationToken.None);
+
+            Assert.Equal(2, result.SystemEventLogs);
+            Assert.Equal(2, result.CommunicationLogs);
+            Assert.Equal(2, result.TelemetryRecords);
+            Assert.Equal(2, result.RawRecords);
+            Assert.Equal(2, result.DailyFrozenLogs);
+            Assert.Equal(2, result.AlarmStatusLogs);
+            Assert.Equal(12, result.TotalDeleted);
+            Assert.Equal("recent", (await seed.SystemEventLogs.SingleAsync(x => x.Category == marker)).Message);
+            Assert.Equal(1, await seed.CommunicationLogs.CountAsync(x => x.ConnectionId == marker));
+            Assert.Equal(1, await seed.TelemetryRecords.CountAsync(x => x.DeviceId == device.Id));
+            Assert.Equal(1, await seed.WaterUsageRecords.CountAsync(x => x.DeviceId == device.Id));
+            Assert.Equal($"{marker}-recent", (await seed.DailyFrozenLogs.SingleAsync(x => x.DeviceId == device.Id)).ReportId);
+            Assert.Equal($"{marker}-recent", (await seed.AlarmStatusLogs.SingleAsync(x => x.DeviceId == device.Id)).ReportId);
+        }
+        finally
+        {
+            await seed.SystemEventLogs.Where(x => x.Category == marker).ExecuteDeleteAsync();
+            await seed.CommunicationLogs.Where(x => x.ConnectionId == marker).ExecuteDeleteAsync();
+            await seed.Devices.Where(x => x.Id == device.Id).ExecuteDeleteAsync();
+        }
+    }
+
+    private static CommunicationLog NewCommunicationLog(string marker, Instant timestamp) => new()
+    {
+        MeterId = marker,
+        ConnectionId = marker,
+        Direction = "Inbound",
+        RawData = [0x01],
+        Timestamp = timestamp.ToDateTimeUtc()
+    };
+
+    private static TelemetryRecord NewTelemetryRecord(long deviceId, Instant time) => new()
+    {
+        DeviceId = deviceId,
+        RecordedAt = time,
+        TerminalTime = time
+    };
+
+    private static WaterUsageRecord NewRawRecord(long deviceId, Instant receivedAt) => new()
+    {
+        DeviceId = deviceId,
+        RecordObjectId = 0xB06B,
+        RecordIndex = 0,
+        ReceivedAt = receivedAt,
+        RawData = [0x01]
+    };
+
+    private static DailyFrozenLog NewFrozenLog(long deviceId, string marker, string suffix, Instant receivedAt) => new()
+    {
+        DeviceId = deviceId,
+        ReportId = $"{marker}-{suffix}",
+        FrozenAt = receivedAt,
+        ReceivedAt = receivedAt
+    };
+
+    private static AlarmStatusLog NewAlarmLog(long deviceId, string marker, string suffix, Instant timestamp) => new()
+    {
+        DeviceId = deviceId,
+        ReportId = $"{marker}-{suffix}",
+        Timestamp = timestamp,
+        LogType = "Event",
+        Code = "0x0001"
+    };
 
     [Theory]
     [InlineData(0xB033, 250, true)]
