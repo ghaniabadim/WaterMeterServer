@@ -136,7 +136,7 @@
 
 - `ProcessCommandResponseObject` موفقیت ذخیره را به state machine برمی‌گرداند. پاسخ ناقص، نامرتبط یا خطای ذخیره باعث خروج از `SendingCommand` نمی‌شود؛ افزایش SequenceNumber پس از موفقیت SaveChanges انجام می‌شود.
 - آزمون رگرسیون `FrameDispatcher_TruncatedCommandResponseKeepsWaitingForResponse` از مسیر عمومی DispatchAsync تأیید می‌کند پاسخ کوتاه حالت انتظار، sequence و شمارهٔ فریم سرور را تغییر نمی‌دهد. اجرای تازهٔ مجموعهٔ پروتکل: ۸۹/۸۹ موفق؛ diff check موفق.
-- چهار ارسال زمان‌بندی‌شده روی اتصال ساکت هنوز پیاده/آزمون نشده است؛ CanRetry و انتخاب مجدد ردیف در گزارش بعدی به‌تنهایی معیار retry نقشه‌راه را برآورده نمی‌کنند. شمارش attempt و ثبت مستقل هر تلاش پیش از socket write پیاده شده و E2E زیر قطع جزئی socket، نتیجهٔ `WriteFailedUnknown` را بررسی می‌کند.
+- این یادداشت تاریخی پیش از پیاده‌سازی timer سرور است. اکنون readهای 04/07/08 روی همان TCP باز هر ۳۰ ثانیه تا چهار ارسال کل retry می‌شوند؛ E2E retry دوم و پاسخ را بررسی می‌کند. آزمون مستقل exhaustion چهار ارسال و پاسخ دیررس پس از Timeout هنوز لازم است.
 
 ## پیشرفت ذخیرهٔ تله‌متری
 
@@ -204,7 +204,7 @@
 - اجرای کامل Compose پس از اصلاح فریم‌های تست پاسخ فرمان و افزودن پوشش نتیجه‌های write در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۷۳/۱۷۳**، Infrastructure/PostgreSQL **۲۷/۲۷** و E2E **۶ موفق، ۱ بار اختیاری skip**. سرویس‌های test پس از اجرا متوقف و volumeها حفظ شدند.
 - جدول `device_command_attempts` و migration مستقل اضافه شد: هر تلاش با session، sequence و وضعیت `Prepared` قبل از write ثبت می‌شود؛ پس از `FlushAsync` به `Sent` و در خطای write به `WriteFailedUnknown` تبدیل می‌شود. آزمون E2E با stream واسط، پنج بایت از قاب خروجی را روی TCP واقعی می‌نویسد و سپس خطا می‌دهد؛ دیتابیس `WriteFailedUnknown` را ثبت می‌کند و فرمان همچنان `Pending` است. جزئیات attemptها از GET فرمان دیده می‌شود. پاسخ با همان session و sequence به attempt تاریخی وصل می‌شود؛ بنابراین پاسخ دیررس تلاش قبلی، اگر قبل از نهایی‌شدن فرمان برسد، به همان فرمان می‌رسد و با sequence درخواست دیگری اشتباه نمی‌شود.
 - تلاش‌های فرمان و idempotency migration نسخه‌دار دارند؛ PostgreSQL integration suite روی volume محلی حفظ‌شده و DB تازه هر دو **۸/۸** سبز شد. کانتینر تست در پایان هر اجرا متوقف و volume پایدار حفظ می‌شود.
-- **مرحلهٔ ۶ هنوز کامل نیست:** API-to-TCP، tracking، tenant boundary، disconnect، response dispatch و retry ساکت read در E2E/PostgreSQL پوشش دارند. چهار ارسال کل با فاصلهٔ ۳۰ ثانیه پیاده شده؛ E2E همان اتصال را تا retry دوم و پاسخ موفق سنجید. timeout نهایی، باقی‌ماندن اتصال تا idle timeout معمول و رسیدن پاسخ دیررس پس از Timeout هنوز E2E مستقل ندارند. retry write عمداً انجام نمی‌شود چون نتیجهٔ قطع ارتباط مبهم است.
+- **مرحلهٔ ۶ هنوز کامل نیست:** API-to-TCP، tracking، tenant boundary، disconnect، response dispatch و retry ساکت read در E2E/PostgreSQL پوشش دارند. چهار ارسال کل با فاصلهٔ ۳۰ ثانیه پیاده شده؛ E2E همان اتصال را تا retry دوم و پاسخ موفق سنجید. timeout نهایی، بازماندن اتصال تا idle timeout معمول و پاسخ دیررس پس از Timeout هنوز E2E مستقل ندارند. retry write عمداً انجام نمی‌شود چون نتیجهٔ قطع ارتباط مبهم است.
 
 - نمونه‌بردار منابع به stream پیوستهٔ Docker stats تغییر کرد. اجرای ۱۵ اکتبر ۲۰۲۶ با ۵۰۰۰ کنتور و ۱۴۵۰۰ گزارش بدون خطا تمام شد؛ ۲۸۷ نمونه برای هر کانتینر ثبت شد. CPU/RAM peak runner **۹۹٫۵۱٪/۹۵٫۶ MiB**، Worker **۹۴٫۲۶٪/۹۳٫۷ MiB** و PostgreSQL **۹۹٫۱۷٪/۷۲٫۵ MiB** بود. سنجش peak یک profile اکنون موجود است؛ cadence هدف بیست‌ثانیه‌ای، اجرای طولانی/تکرارشونده و profileهای دیگر همچنان باز هستند.
 
