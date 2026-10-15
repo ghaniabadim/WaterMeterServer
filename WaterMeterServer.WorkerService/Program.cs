@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Prometheus;
 using System.Security.Cryptography;
 using WaterMeterServer.Application.BackgroundWorkers;
 using WaterMeterServer.Application.Dispatchers;
@@ -98,6 +99,14 @@ namespace WorkerService
             if (apiPort is < 1 or > 65535)
                 throw new InvalidOperationException("Api:Port must be between 1 and 65535.");
             var apiListen = builder.Configuration["Api:Listen"] ?? "http://127.0.0.1";
+            var metricsEnabled = builder.Configuration.GetValue<bool>("Observability:MetricsEnabled");
+            var metricsBearerToken = builder.Configuration["Observability:MetricsBearerToken"];
+            if (metricsEnabled && string.IsNullOrWhiteSpace(metricsBearerToken))
+                throw new InvalidOperationException(
+                    "Observability__MetricsBearerToken must be configured when metrics are enabled.");
+            if (metricsEnabled && System.Text.Encoding.UTF8.GetByteCount(metricsBearerToken!) < 32)
+                throw new InvalidOperationException(
+                    "Observability__MetricsBearerToken must contain at least 32 UTF-8 bytes when metrics are enabled.");
             builder.WebHost.UseUrls($"{apiListen}:{apiPort}");
             builder.Services.AddSingleton(new ApiAuthentication(authUsername, authPassword, loginScope));
             builder.Services.AddSingleton<IReadOnlyList<ApiKeyOptions>>(apiKeyOptions);
@@ -174,6 +183,34 @@ namespace WorkerService
             host.UseDefaultFiles();
             host.UseStaticFiles();
             host.UseCors("WebClient");
+            host.Use(async (context, next) =>
+            {
+                if (!context.Request.Path.StartsWithSegments("/metrics", StringComparison.OrdinalIgnoreCase))
+                {
+                    await next();
+                    return;
+                }
+
+                if (!metricsEnabled)
+                {
+                    context.Response.StatusCode = StatusCodes.Status404NotFound;
+                    return;
+                }
+
+                var authorization = context.Request.Headers.Authorization.ToString();
+                var suppliedToken = authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                    ? authorization["Bearer ".Length..].Trim()
+                    : string.Empty;
+                var expectedHash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(metricsBearerToken!));
+                var suppliedHash = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(suppliedToken));
+                if (!CryptographicOperations.FixedTimeEquals(suppliedHash, expectedHash))
+                {
+                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+                    return;
+                }
+
+                await next();
+            });
             host.Use(async (context, next) =>
             {
                 if (!context.Request.Path.StartsWithSegments("/api"))
@@ -288,6 +325,8 @@ namespace WorkerService
                     new { status = "not_ready", dependency = "database" },
                     statusCode: StatusCodes.Status503ServiceUnavailable);
             });
+            if (metricsEnabled)
+                host.MapMetrics();
             host.MapCommandRequestEndpoints();
             host.MapSmartCommandEndpoints();
             host.MapAuditEventEndpoints();

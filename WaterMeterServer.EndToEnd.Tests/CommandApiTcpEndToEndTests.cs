@@ -117,6 +117,25 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.OK, liveness.StatusCode);
             using (var readiness = await http.GetAsync("/readyz"))
                 Assert.Equal(HttpStatusCode.OK, readiness.StatusCode);
+            using (var anonymousMetrics = await http.GetAsync("/metrics"))
+                Assert.Equal(HttpStatusCode.Unauthorized, anonymousMetrics.StatusCode);
+            using (var invalidMetricsRequest = new HttpRequestMessage(HttpMethod.Get, "/METRICS/"))
+            {
+                invalidMetricsRequest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", "wrong-token");
+                using var invalidMetricsResponse = await http.SendAsync(invalidMetricsRequest);
+                Assert.Equal(HttpStatusCode.Unauthorized, invalidMetricsResponse.StatusCode);
+            }
+            using (var metricsRequest = new HttpRequestMessage(HttpMethod.Get, "/metrics"))
+            {
+                metricsRequest.Headers.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue(
+                        "Bearer", "test-only-metrics-scrape-token-32-bytes");
+                using var metricsResponse = await http.SendAsync(metricsRequest);
+                Assert.Equal(HttpStatusCode.OK, metricsResponse.StatusCode);
+                var metricsBody = await metricsResponse.Content.ReadAsStringAsync();
+                Assert.Contains("telemetry_spool_records", metricsBody, StringComparison.OrdinalIgnoreCase);
+            }
 
             var auditTestStartedAt = DateTime.UtcNow;
             using (var anonymousMeters = await http.GetAsync("/api/meters"))

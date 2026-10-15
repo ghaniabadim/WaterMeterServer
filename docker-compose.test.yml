@@ -37,6 +37,8 @@ services:
       Auth__InitialTenantCode: e2e-tenant
       Api__ApiKey: test-only-api-key
       Api__AdminApiKey: test-only-admin-api-key
+      Observability__MetricsEnabled: "true"
+      Observability__MetricsBearerToken: test-only-metrics-scrape-token-32-bytes
       Api__Role: TenantReader
       Api__TenantCode: e2e-tenant
       Api__AllowedOrigins__0: http://localhost

@@ -50,6 +50,10 @@ docker compose logs -f water-meter-server
 
 فرمان `docker compose down` سرویس‌های محلی را متوقف می‌کند و volumeها را نگه می‌دارد. `down -v` داده‌های volumeها را حذف می‌کند؛ آن را فقط برای پروژهٔ تستی که volumeهایش disposable هستند اجرا کنید. راهنمای backup/restore محلی و محدودیت‌های عملیاتی در [آمادگی تحویل و عملیات](docs/operations-readiness-fa.md) آمده است.
 
+## پایش metrics
+
+endpoint اسکرپ Prometheus روی `/metrics` به‌صورت پیش‌فرض غیرفعال است. برای فعال‌سازی، `Observability__MetricsEnabled=true` و `Observability__MetricsBearerToken` مستقل (حداقل ۳۲ بایت) را از secret manager به WorkerService بدهید؛ scrape باید با `Authorization: Bearer` انجام شود. از API keyها برای scrape استفاده نکنید. alert rule در این مخزن تعریف نشده، چون thresholdهای عملیاتی هنوز تصویب نشده‌اند. جزئیات و محدودیت‌ها در [آمادگی عملیات](docs/operations-readiness-fa.md) آمده است.
+
 ## شبیه‌ساز
 
 `WaterMeterServer.FotaSimulator` ابزار CLI شبیه‌ساز terminal/FOTA است. سناریوها، گزینه‌ها و پیش‌نیازها در [راهنمای شبیه‌ساز](WaterMeterServer.FotaSimulator/README.md) آمده‌اند. آن را فقط به WorkerService و دیتابیس آزمایشی وصل کنید.
