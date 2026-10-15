@@ -89,6 +89,8 @@ services:
       TEST_WORKER_FIRMWARE_ROOT: /var/lib/water-meter/firmware
     volumes:
       - mdm-test-firmware-data:/var/lib/water-meter/firmware
+    tmpfs:
+      - /var/lib/water-meter/disk-full-test:rw,size=16m
     restart: "no"
 
   terminal-simulator:

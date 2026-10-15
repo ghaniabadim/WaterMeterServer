@@ -1280,6 +1280,88 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Telemetry_spools_reject_real_filesystem_full_without_accepting_partial_files()
+    {
+        const string testMount = "/var/lib/water-meter/disk-full-test";
+        Assert.True(Directory.Exists(testMount), "The test-only size-limited tmpfs mount is required.");
+
+        var telemetryPath = Path.Combine(testMount, "telemetry");
+        Directory.CreateDirectory(telemetryPath);
+        try
+        {
+            using (var buffer = new DurableTelemetryBuffer(telemetryPath))
+            {
+                await FillFilesystemAsync(telemetryPath);
+                Assert.InRange(new FileInfo(Path.Combine(telemetryPath, "filesystem-filler.bin")).Length,
+                    12L * 1024 * 1024, 16L * 1024 * 1024);
+                await Assert.ThrowsAsync<IOException>(() => buffer.PushRecordAsync(new TelemetryRecord
+                {
+                    DeviceId = 9001,
+                    ReportId = "filesystem-full-telemetry",
+                    RecordedAt = Instant.FromUtc(2026, 10, 15, 12, 0),
+                    TerminalTime = Instant.FromUtc(2026, 10, 15, 11, 59),
+                    PositiveCumulative = 12.5
+                }).AsTask());
+                Assert.Empty(Directory.GetFiles(telemetryPath, "*.json"));
+                Assert.Empty(Directory.GetFiles(telemetryPath, "*.json.tmp"));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
+        }
+
+        var reportPath = Path.Combine(testMount, "reports");
+        Directory.CreateDirectory(reportPath);
+        try
+        {
+            using (var buffer = new DurableTelemetryReportBuffer(reportPath, 128 * 1024 * 1024))
+            {
+                await FillFilesystemAsync(reportPath);
+                Assert.InRange(new FileInfo(Path.Combine(reportPath, "filesystem-filler.bin")).Length,
+                    12L * 1024 * 1024, 16L * 1024 * 1024);
+                await Assert.ThrowsAsync<IOException>(() => buffer.PushReportAsync(new DurableTelemetryReport(
+                    9001, 0xB05C, "filesystem-full-report", [1, 2, 3, 4],
+                    Instant.FromUtc(2026, 10, 15, 12, 0), null)).AsTask());
+                Assert.Empty(Directory.GetFiles(reportPath, "*.json"));
+                Assert.Empty(Directory.GetFiles(reportPath, "*.json.tmp"));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(reportPath)) Directory.Delete(reportPath, recursive: true);
+        }
+    }
+
+    private static async Task FillFilesystemAsync(string directory)
+    {
+        var fillerPath = Path.Combine(directory, "filesystem-filler.bin");
+        var block = new byte[1024 * 1024];
+        long written = 0;
+        const long maximumFillBytes = 32L * 1024 * 1024;
+        await using var stream = new FileStream(fillerPath, FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, block.Length, FileOptions.Asynchronous | FileOptions.WriteThrough);
+        var reachedFilesystemLimit = false;
+        try
+        {
+            while (written < maximumFillBytes)
+            {
+                var nextLength = (int)Math.Min(block.Length, maximumFillBytes - written);
+                await stream.WriteAsync(block.AsMemory(0, nextLength));
+                written += nextLength;
+            }
+        }
+        catch (IOException) when (written > 0)
+        {
+            // Expected ENOSPC on the dedicated size-limited test tmpfs.
+            reachedFilesystemLimit = true;
+        }
+
+        if (!reachedFilesystemLimit)
+            throw new InvalidOperationException("The test tmpfs did not reach ENOSPC within the 32 MiB safety cap.");
+    }
+
+    [Fact]
     public async Task Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit()
     {
         var serial = $"report-replay-{Guid.NewGuid():N}";
