@@ -13,6 +13,37 @@ public static class ApiAccessContext
 {
     private const string ItemName = "WaterMeter.ApiAccessScope";
 
+    public static async Task AuditAuthenticationEventAsync(
+        HttpContext context,
+        SystemEventLogger logger,
+        string outcome,
+        ApiCredentialScope? scope)
+    {
+        try
+        {
+            await logger.LogEventAsync(
+                outcome == "succeeded"
+                    ? WaterMeterServer.Domain.Entities.LogLevel.Info
+                    : WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                "ApiAudit",
+                JsonSerializer.Serialize(new
+                {
+                    action = "auth.login",
+                    outcome,
+                    role = scope?.Role.ToString(),
+                    tenantCode = scope?.TenantCode,
+                    clientIp = context.Connection.RemoteIpAddress?.ToString(),
+                    traceId = context.TraceIdentifier
+                }));
+        }
+        catch (Exception exception)
+        {
+            context.RequestServices.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("ApiAudit")
+                .LogError(exception, "Failed to persist API authentication audit event.");
+        }
+    }
+
     public static ApiAccessScope Get(HttpContext context) =>
         context.Items[ItemName] as ApiAccessScope
         ?? throw new InvalidOperationException("The API authorization middleware did not resolve an access scope.");

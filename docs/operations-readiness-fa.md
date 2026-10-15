@@ -50,7 +50,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 
 - API key و login اولیه از configuration می‌آیند؛ مقدار secret را در source، log، README، shell history مشترک یا Compose committed نگذارید. فایل‌های `.env`/`.env.server` محلی‌اند.
 - endpointهای API scope نقش و tenant فعال دارند؛ Reader فقط GET/HEAD مجاز است. E2E کنترل جداسازی tenant، نقش Reader و ثبت فرمان/firmware را بررسی می‌کند.
-- audit فعلی عملیات پذیرفته‌شدهٔ فرمان و firmware، ردهای authentication/role/tenant و ردهای حساس HTTP 400/409 را در `system_event_logs` ثبت می‌کند. بدنه و payload درخواست در rejection audit درج نمی‌شود.
+- audit فعلی عملیات پذیرفته‌شدهٔ فرمان و firmware، ردهای authentication/role/tenant، ردهای حساس HTTP 400/409 و نتیجهٔ login موفق/ناموفق را در `system_event_logs` ثبت می‌کند. رخداد login فقط action/result، scope موفق، IP و trace ID را دارد؛ username، password و access token ثبت نمی‌شوند. بدنه و payload درخواست در rejection audit درج نمی‌شود.
 - retention رخدادها، raw telemetry و communication logs هنوز policy ندارد؛ job پاکسازی هم پیاده‌سازی نشده است. قبل از تعیین دورهٔ نگهداری یا اجرای delete job، مالک داده باید مدت/استثنا/دسترسی/نیاز قانونی را مشخص کند. هیچ عدد retention از روی فرض انتخاب نشده است.
 - دادهٔ audit از API فعلی برای مصرف‌کنندهٔ عمومی expose نشده است؛ role و دسترسی DB برای اپراتورها باید هنگام تحویل واقعی جداگانه بازبینی شود.
 
@@ -59,11 +59,11 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 - `/healthz` liveness فرایند HTTP را می‌دهد. `/readyz` با timeout دوثانیه‌ای فقط اتصال PostgreSQL را بررسی می‌کند و در عدم دسترسی، پاسخ 503 بدون جزئیات credential می‌دهد؛ وضعیت spool/worker یا تحویل TCP را جداگانه probe نمی‌کند. E2E مسیر سالم هر دو endpoint را بررسی می‌کند؛ آزمون عملی روی PostgreSQL آزمایشیِ متوقف‌شده 503 برای `/readyz` و هم‌زمان 200 برای `/healthz` گرفت و پس از بالا آمدن DB، `/readyz` دوباره 200 شد.
 - `TelemetryBatchProcessor`, `DurableTelemetryReportProcessor` و spoolها `System.Diagnostics.Metrics` برای retry، latency، degraded state، تعداد/حجم/سن spool و rejection تعریف می‌کنند.
 - در WorkerService فعلی Meter exporter یا scrape endpoint نصب/ثبت نشده است؛ ابزار بیرونی این instrumentها را از process جمع نمی‌کند. حدآستانه و alert عملیاتی هم تعریف نشده‌اند.
-- آخرین baseline قابل‌مقایسه در Compose ایزوله ۵۰۰۰ session هم‌زمان و ۱۴۵۰۰ report را بدون خطا persist کرد؛ نرخ persist **۸۸٫۳/s**، peak spool **۹۳۸۴** و peak اتصال DB **۴۴/۳۰۰** بود. cadence هدف ۲۰ ثانیه در اجرا **۷۲٫۴ ثانیه** شد. یک profile غیرپیش‌فرض ۱۰۵۰۰ report را نیز بدون خطا ثبت کرد؛ چون بار متفاوت است، نتیجه را با baseline ظرفیت مقایسه نمی‌کنیم. نمونه‌برداری قبلی یک‌ثانیه‌ای با profile پیش‌فرض peak CPU runner/Worker/PostgreSQL را **۲۸۷٫۷۹٪/۲۳۸٫۱۱٪/۱۵۲٫۵۰٪** و peak RAM را **۵۳۴٫۳/۲۳۵٫۸/۱۷۷٫۷MiB** نشان داد. این خروجی ظرفیت مشاهده‌شده است، نه SLO تأییدشده.
+- آخرین baseline قابل‌مقایسه در Compose ایزوله ۵۰۰۰ session هم‌زمان و ۱۴۵۰۰ report را بدون خطا persist کرد؛ نرخ persist **۸۸٫۳/s**، peak spool **۹۳۸۴** و peak اتصال DB **۴۴/۳۰۰** بود. cadence هدف ۲۰ ثانیه در اجرا **۷۲٫۴ ثانیه** شد. دو آزمایش هم‌بار با handshake/report concurrency برابر ۱۰۰/۲۵۰ و ۱۰۰/۴۰۰ به‌ترتیب schedule **۷۱٫۰s** و **۶۸٫۶s** داشتند؛ دومی report p95 را به **۲۳۱۰٫۷ms** رساند و peak اتصال DB/spool را به **۱۰۲/۳۰۰** و **۱۰۶۸۶** افزایش داد. افزایش concurrency هدف ۲۰ثانیه‌ای را محقق نکرد. profile غیرپیش‌فرض ۱۰۵۰۰ report با cadence متفاوت است و مقایسهٔ ظرفیت محسوب نمی‌شود. نمونه‌برداری قبلی یک‌ثانیه‌ای با profile پیش‌فرض peak CPU runner/Worker/PostgreSQL را **۲۸۷٫۷۹٪/۲۳۸٫۱۱٪/۱۵۲٫۵۰٪** و peak RAM را **۵۳۴٫۳/۲۳۵٫۸/۱۷۷٫۷MiB** نشان داد. این خروجی ظرفیت مشاهده‌شده است، نه SLO تأییدشده.
 
 ## خروجی‌های معتبر و باز
 
-- آزمون Compose استاندارد: Protocol **۱۲۵/۱۲۵**، Infrastructure **۱۳/۱۳** و E2E **۲/۲**؛ آزمون بار ۱/۱ موفق و فقط با wrapper مستقل اجرا می‌شود.
+- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۰/۱۳۰**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود.
 - دستور Compose load: `./scripts/run-docker-load-test.sh`. این wrapper فقط container/volumeهای دارای project `aria-sanjesh-mdm-load` را reset می‌کند.
-- migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، retention، exporter/alerting، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
+- migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، retention، exporter/alerting، pool utilization واقعی در process Worker، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
 - تصمیم retry روی اتصال read ساکت هنوز نیازمند انتخاب محصول است. تا آن تصمیم، رفتار فعلی با فریم بعدی کنتور می‌ماند.

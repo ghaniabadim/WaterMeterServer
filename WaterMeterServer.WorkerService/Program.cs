@@ -238,18 +238,8 @@ namespace WorkerService
                         context, context.RequestServices.GetRequiredService<SystemEventLogger>());
                 }
             });
-            host.MapPost("/api/auth/login", (LoginRequest request, ApiAuthentication auth) =>
-            {
-                if (!auth.ValidateCredentials(request.Username, request.Password))
-                    return Results.Unauthorized();
-                return Results.Ok(auth.IssueToken());
-            });
-            host.MapPost("/api/v1/auth/login", (LoginRequest request, ApiAuthentication auth) =>
-            {
-                if (!auth.ValidateCredentials(request.Username, request.Password))
-                    return Results.Unauthorized();
-                return Results.Ok(auth.IssueToken());
-            });
+            host.MapPost("/api/auth/login", HandleLoginAsync);
+            host.MapPost("/api/v1/auth/login", HandleLoginAsync);
             host.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
             host.MapGet("/readyz", async (WaterMeterDbContext db, HttpContext request) =>
             {
@@ -355,6 +345,28 @@ namespace WorkerService
                 throw new InvalidOperationException(
                     $"{tenantCodeKey} must identify one active tenant unless the configured role is SystemAdministrator.", ex);
             }
+        }
+
+        private static async Task<IResult> HandleLoginAsync(
+            LoginRequest request,
+            ApiAuthentication authentication,
+            HttpContext context,
+            SystemEventLogger eventLogger)
+        {
+            if (!authentication.ValidateCredentials(request.Username, request.Password))
+            {
+                await ApiAccessContext.AuditAuthenticationEventAsync(
+                    context, eventLogger, "denied", scope: null);
+                return Results.Unauthorized();
+            }
+
+            LoginResponse response = authentication.IssueToken();
+            await ApiAccessContext.AuditAuthenticationEventAsync(
+                context,
+                eventLogger,
+                "succeeded",
+                new ApiCredentialScope(response.Role, response.TenantCode));
+            return Results.Ok(response);
         }
 
         private sealed record ApiKeyOptions(string Value, ApiCredentialScope Scope);

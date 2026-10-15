@@ -155,12 +155,36 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.All(deniedAudits, message => Assert.DoesNotContain(apiKey, message));
             }
 
+            using (var rejectedLogin = await http.PostAsJsonAsync(
+                "/api/v1/auth/login", new { username, password = password + "-invalid" }))
+                Assert.Equal(HttpStatusCode.Unauthorized, rejectedLogin.StatusCode);
+
             using var login = await http.PostAsJsonAsync("/api/v1/auth/login", new { username, password });
             Assert.Equal(HttpStatusCode.OK, login.StatusCode);
             using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
             var token = loginJson.RootElement.GetProperty("accessToken").GetString();
             Assert.False(string.IsNullOrWhiteSpace(token));
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+            await using (var loginAuditDb = new WaterMeterDbContext(options))
+            {
+                var loginAudits = await loginAuditDb.SystemEventLogs.AsNoTracking()
+                    .Where(entry => entry.Category == "ApiAudit" && entry.Timestamp >= auditTestStartedAt &&
+                        entry.Message.Contains("\"action\":\"auth.login\""))
+                    .Select(entry => entry.Message)
+                    .ToListAsync();
+                Assert.Equal(2, loginAudits.Count);
+                var deniedLoginAudit = Assert.Single(loginAudits, message =>
+                    message.Contains("\"outcome\":\"denied\"", StringComparison.Ordinal));
+                var successfulLoginAudit = Assert.Single(loginAudits, message =>
+                    message.Contains("\"outcome\":\"succeeded\"", StringComparison.Ordinal));
+                Assert.Contains("\"role\":\"TenantOperator\"", successfulLoginAudit, StringComparison.Ordinal);
+                Assert.DoesNotContain(username, deniedLoginAudit, StringComparison.Ordinal);
+                Assert.DoesNotContain(password, deniedLoginAudit, StringComparison.Ordinal);
+                Assert.DoesNotContain(username, successfulLoginAudit, StringComparison.Ordinal);
+                Assert.DoesNotContain(password, successfulLoginAudit, StringComparison.Ordinal);
+                Assert.DoesNotContain(token!, successfulLoginAudit, StringComparison.Ordinal);
+            }
 
             using (var missingIdempotencyKeyClient = new HttpClient { BaseAddress = new Uri(httpBase) })
             {
@@ -326,7 +350,8 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var audit = await firmwareDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
                     entry.Category == "ApiAudit" && entry.Message.Contains("firmware.submit") &&
-                    entry.Message.Contains(meterId) && entry.Message.Contains(firmwareRequestId.ToString()));
+                    entry.Timestamp >= auditTestStartedAt && entry.Message.Contains(meterId) &&
+                    entry.Message.Contains($"\"requestId\":{firmwareRequestId}"));
                 Assert.DoesNotContain("unsafe.bin", audit.Message);
                 var firmwareRequest = await firmwareDb.FirmwareUpgradeRequests.AsNoTracking()
                     .SingleAsync(item => item.Id == firmwareRequestId);
