@@ -4,6 +4,8 @@
 **مرجع شناسه‌ها و Remote:** `Protocol Docs/Overseas water meter - Iranian electromagnetic water meter - Data IDV04_20260203.xlsx`
 **قاعدهٔ تعارض:** سند Word بر Excel مقدم است. تصمیم‌های صریح نقشه‌راه برای پروژه پذیرفته‌اند و نباید به‌عنوان الزام متن پروتکل نقل شوند.
 
+**کنترل نسخه:** فایل آرشیوی `docs/archive/protocol/Iranian Electromagnetic Water Meter Standard Communication Protocol_V0.3 (Public Version)-260416.docx` یک snapshot تاریخی و محتوای همسان با مرجع جاری نیست. مقایسهٔ مستقیم جدول‌ها نشان می‌دهد نسخهٔ جاری 260803 طول `70F2H` را از ۴۹ به ۵۰ و فیلد «مقدار باقی‌مانده» را از ۴ به ۵ بایت تغییر داده؛ مجوزهای `70F4H` و `70F5H` در نسخهٔ جاری از R به RW تغییر کرده‌اند، درحالی‌که Excel برای هر دو R می‌گوید. کد و این ماتریس باید به نسخهٔ جاری Word استناد کنند؛ اختلاف با Excel و vector قدیمی همچنان باز می‌ماند.
+
 > شماره‌صفحه‌ها از فهرست سند Word گرفته شده‌اند. تبدیل دیداری DOCX در این محیط به‌علت خطای runtime در Snap LibreOffice انجام نشد؛ بنابراین تصویر صفحات بازبینی نشده است.
 
 ## قاب، نشست و رمزنگاری
@@ -13,7 +15,7 @@
 | ترتیب بایت | §5.1، ص.۷ | در نبود تصریح خلاف، Big-endian | مسیرهای اصلی Big-endian هستند؛ تطبیق کامل payloadها ادامه دارد. |
 | قاب انتقال | §5.1، جدول قاب، ص.۷ | `68 T V L(2) MID C D CRC(2) 16`؛ `L` طول کل قاب، `D=L-10` | `TryParse_RetainsIncompleteFrameUntilAllBytesArrive`, `TryParse_HandlesTwoCoalescedFramesOneAtATime` و `TryParse_SkipsNoiseBeforeHead` این حالت‌ها را unit-test می‌کنند؛ `TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection` قطعه‌بندی و write ترکیبی را روی socket واقعی می‌سنجد. همهٔ نوع‌های فریم هنوز در سطح socket آزموده نشده‌اند. |
 | Control Domain بیرونی | §5.2، ص.۷ | `01` گزارش Terminal→Server، `02` توزیع Server→Terminal، `05` پایان نشست Server→Terminal | parser برای نوع فریم مقادیر مجاز را whitelist می‌کند؛ dispatcher ورودی کنتور با Control `02` یا `05` را با پاسخ رد می‌کند و MID/frame number ترمینال را ثبت یا state ارتباط را تغییر نمی‌دهد؛ آزمون `FrameDispatcher_RejectsServerToTerminalControlCodesFromMeter` این دو مقدار را پوشش می‌دهد. پوشش function code و پاسخ‌ها در ماتریس‌های مربوط آمده است. |
-| MID | §5.1 جدول قاب، ص.۷؛ §3.4، ص.۴ | جدول قاب می‌گوید MID پایین‌رو با آخرین بالاروی برابر است و بعد از ارسال Terminal یک واحد زیاد می‌شود؛ §3.4 قاعدهٔ کلی «بزرگ‌تر از قبلی» را می‌دهد. | دو بیان کاملاً هم‌ارز نیستند؛ باید برای هر جهت rule و تست مستقل ثبت شود. |
+| MID | §5.1 جدول قاب، ص.۷؛ §3.4، ص.۴ | جدول قاب می‌گوید MID پایین‌رو با آخرین بالاروی برابر است و بعد از ارسال Terminal یک واحد زیاد می‌شود؛ §3.4 قاعدهٔ کلی «بزرگ‌تر از قبلی» را می‌دهد. | دو بیان سند کاملاً هم‌ارز نیستند. سیاست پروژه با انتخاب کاربر: فقط MID دقیقاً بعدیِ بالاروی پذیرفته شود؛ پاسخ سرور MID همان فریم ورودی را بازتاب دهد. آزمون `FrameDispatcher_RejectsTransportFrameWithRegressedMidOrFrameNumber` رد MID عقب‌رفته/جهشی و MID پاسخ را می‌سنجد. |
 | REQID | §7.1.1، جدول Data Field، ص.۸ | فیلد دو‌بایتی؛ پاسخ همان REQID درخواست را برمی‌گرداند. با MID یکی نیست. | تطبیق پاسخ با دستگاه، نشست، function و REQID آزمون جامع ندارد. |
 | شمارهٔ فریم نشست | §3.3–3.4، ص.۴ | در نشست جدید شمارنده‌ها از نو شروع می‌شوند؛ سیستم از ۰ و Terminal از مقدار بالاتر؛ rollback نامعتبر است. | `ConnectionContext` rollback را رد می‌کند؛ reset همهٔ stateها و رفتار جهش آزمون شود. |
 | Handshake | §6.1–6.2، صص.۷–۸؛ جداول handshake؛ B.1، ص.۲۰ | درخواست `T=05/C=01`؛ پاسخ `T=05/C=02`؛ نتیجه دو‌بایتی و Session ID چهار‌بایتی تولیدشده توسط Master Station. پیشنهاد سند برای SID: ۹ رقم انتهایی meter به BCD و سپس HEX. | vectorهای رسمی درخواست/پاسخ در تست، frame/CRC و کل plaintext رمزگشایی‌شده را assert می‌کنند؛ رشتهٔ plaintext چاپی Word با ciphertext در چند بایت صفر اختلاف دارد. قرارداد پروژه می‌گوید سرور SID را تولید و نگهداری کند. |
@@ -47,6 +49,7 @@
 - Word، ضمیمهٔ A.1، جدول ۲۶، ص.۱۶: طول ۵۰ درج شده و جمع اجزای شرح‌داده‌شده هم ۵۰ است.
 - Excel، برگهٔ `Dataset ID`، ردیف ۱۲: ستون `length` مقدار ۴۹ دارد.
 - Word، ضمیمهٔ A.1، همان جدول: فیلد مقدار باقی‌مانده را ۵ بایت و واحد را 10 L شرح می‌دهد؛ Excel، `Dataset ID`، ردیف‌های ۱۹–۲۰، زیرشناسهٔ `0027H` را ۴ بایت و L ثبت می‌کند.
+- snapshot آرشیوی Word با پسوند `260416` نیز در جدول ۲۶، `70F2H` را ۴۹ بایت و همین فیلد را ۴ بایت ثبت کرده است؛ Word جاری با پسوند `260803` این دو مورد را به ۵۰ و ۵ تغییر می‌دهد. این تاریخچه نشان می‌دهد اختلاف Excel/vector ممکن است از نسخهٔ قدیمی قرارداد ناشی شده باشد، اما به‌تنهایی صحت vector قدیمی را تعیین نمی‌کند.
 - Word، ضمیمهٔ B.2.1.1، ص.۲۰: byte طول `70F2H` را `31H` (۴۹) نشان می‌دهد؛ در مرزبندی متن استخراج‌شده، شناسهٔ شیء بعدی با آن طول هم‌تراز نیست.
 - نقشه‌راه صریحاً ۵۰ را برای نسخهٔ پروژه پذیرفته است. parser و fixture مستقل اکنون ۵۰ را الزام می‌کنند؛ ناسازگاری Excel/vector ثبت می‌ماند. تست `FrameParser_ParsesOfficialPeriodicReportingFirstFrameVector` تمام plaintext حاصل از ciphertext ضمیمهٔ B.2.1 را byte-for-byte assert می‌کند. رشتهٔ `Data Domain Decryption` چاپ‌شده در Word با plaintext رمزگشایی‌شده از ciphertext در چند بایت صفر اختلاف دارد؛ تا اصلاح مرجع، آزمون ciphertext+CRC+AES را قطعی می‌گیرد و اختلاف متن چاپی را آشکار نگه می‌دارد. بردار ciphertext همچنین `70F2H` را با طول `31H` (۴۹) نشان می‌دهد؛ تست مستقل offsetهای قرارداد ۵۰‌بایتی را جدا می‌سنجد.
 

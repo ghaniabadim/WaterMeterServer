@@ -209,10 +209,12 @@ public sealed class RemoteProtocolPhase1Tests
 
         Assert.NotNull(firstResponse);
         Assert.NotNull(regressedFrame);
+        Assert.Equal((byte)5, ParseSingleFrame(firstResponse!).Mid);
         Assert.Equal((byte)0x00, ParseSingleFrame(firstResponse!).DecryptedData[6]);
         Assert.Equal((byte)0x01, ParseSingleFrame(regressedFrame!).DecryptedData[6]);
         var skippedMidResponse = await dispatcher.DispatchAsync(CreateTransportFrame(sessionId, mid: 7, frameNo: 11), context);
         Assert.NotNull(skippedMidResponse);
+        Assert.Equal((byte)7, ParseSingleFrame(skippedMidResponse!).Mid);
         Assert.Equal((byte)0x01, ParseSingleFrame(skippedMidResponse!).DecryptedData[6]);
     }
 
