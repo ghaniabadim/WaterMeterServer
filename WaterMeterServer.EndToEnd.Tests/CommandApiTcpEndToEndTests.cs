@@ -471,6 +471,30 @@ public sealed class CommandApiTcpEndToEndTests
                     .Select(item => item.Status).SingleAsync());
             Assert.Equal(1, await verify.DeviceCommandLogs.Where(item => item.Id == requestId)
                 .Select(item => item.AttemptCount).SingleAsync());
+
+            Interlocked.Exchange(ref failOutboundWrite, 0);
+            var malformedOutput = new List<string>();
+            var malformedOptions = SimulatorOptions.Create(
+                IPAddress.Loopback.ToString(),
+                port,
+                meterId,
+                aesKey,
+                chunkSize: 256,
+                timeoutSeconds: 5,
+                SimulationScenario.MalformedReport,
+                faultMode: FrameFaultMode.BadCrc);
+            using var malformedTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await new FotaTerminalSimulator(malformedOptions, malformedOutput.Add)
+                .RunAsync(malformedTimeout.Token);
+            Assert.Contains(malformedOutput, line =>
+                line.Contains("No server response received", StringComparison.Ordinal));
+
+            await using var afterMalformed = new WaterMeterDbContext(options);
+            Assert.Equal(DeviceCommandStatus.Pending,
+                await afterMalformed.DeviceCommandLogs.Where(item => item.Id == requestId)
+                    .Select(item => item.Status).SingleAsync());
+            Assert.Equal(1, await afterMalformed.DeviceCommandLogs.Where(item => item.Id == requestId)
+                .Select(item => item.AttemptCount).SingleAsync());
         }
         finally
         {
