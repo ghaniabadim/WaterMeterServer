@@ -46,6 +46,8 @@ docker compose logs -f water-meter-server
 
 سرویس API مسیر liveness یعنی `/healthz`، مسیر وابستگی DB یعنی `/readyz` و API نسخه‌دار `/api/v1` را ارائه می‌کند؛ TCP و API روی پورت‌های تنظیم‌شده در `.env` گوش می‌دهند. migration در Compose عادی خاموش است. برای دیتابیس خالی و محلی می‌توان `APPLY_DATABASE_MIGRATIONS_ON_STARTUP=true` را صریحاً فعال کرد؛ برای دیتابیسی که قبلاً schema یا داده دارد، ابتدا snapshot و تطبیق مستقل لازم است.
 
+پاکسازی retention با `Retention:*` تنظیم می‌شود، اما به‌طور پیش‌فرض خاموش است و دوره‌های هر دسته صفر هستند. پیش از فعال‌سازی باید مالک داده مدت نگهداری را برای لاگ‌ها، تله‌متری و رکوردهای خام مشخص کند؛ شرح تنظیم‌ها در [راهنمای Compose تست](docs/local-docker-test-fa.md) آمده است.
+
 فرمان `docker compose down` سرویس‌های محلی را متوقف می‌کند و volumeها را نگه می‌دارد. `down -v` داده‌های volumeها را حذف می‌کند؛ آن را فقط برای پروژهٔ تستی که volumeهایش disposable هستند اجرا کنید. راهنمای backup/restore محلی و محدودیت‌های عملیاتی در [آمادگی تحویل و عملیات](docs/operations-readiness-fa.md) آمده است.
 
 ## شبیه‌ساز
