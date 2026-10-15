@@ -52,7 +52,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 - endpointهای API scope نقش و tenant فعال دارند؛ Reader فقط GET/HEAD مجاز است. E2E کنترل جداسازی tenant، نقش Reader و ثبت فرمان/firmware را بررسی می‌کند.
 - audit فعلی عملیات پذیرفته‌شدهٔ فرمان و firmware، ردهای authentication/role/tenant، ردهای حساس HTTP 400/409 و نتیجهٔ login موفق/ناموفق را در `system_event_logs` ثبت می‌کند. رخداد login فقط action/result، scope موفق، IP و trace ID را دارد؛ username، password و access token ثبت نمی‌شوند. بدنه و payload درخواست در rejection audit درج نمی‌شود.
 - retention رخدادها، raw telemetry و communication logs هنوز policy ندارد؛ job پاکسازی هم پیاده‌سازی نشده است. قبل از تعیین دورهٔ نگهداری یا اجرای delete job، مالک داده باید مدت/استثنا/دسترسی/نیاز قانونی را مشخص کند. هیچ عدد retention از روی فرض انتخاب نشده است.
-- دادهٔ audit از API فعلی برای مصرف‌کنندهٔ عمومی expose نشده است؛ role و دسترسی DB برای اپراتورها باید هنگام تحویل واقعی جداگانه بازبینی شود.
+- مسیرهای `/api/audit/events` و `/api/v1/audit/events` فقط برای `SystemAdministrator` رخدادهای `ApiAudit` را صفحه‌بندی‌شده برمی‌گردانند؛ جزئیات exception و سایر دسته‌های لاگ expose نمی‌شوند. نقش‌های tenant-scoped پاسخ 403 می‌گیرند و تلاش ردشده ثبت می‌شود. API key مدیر سیستم با `API_ADMIN_KEY` اختیاری و مستقل از کلید معمولی تنظیم می‌شود.
 
 ## Health، metrics و alerting
 
@@ -63,7 +63,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 
 ## خروجی‌های معتبر و باز
 
-- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۲/۱۳۲**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود.
+- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۶/۱۳۶**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود.
 - دستور Compose load: `./scripts/run-docker-load-test.sh`. این wrapper فقط container/volumeهای دارای project `aria-sanjesh-mdm-load` را reset می‌کند.
 - migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، retention، exporter/alerting، pool utilization واقعی در process Worker، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
 - تصمیم retry روی اتصال read ساکت هنوز نیازمند انتخاب محصول است. تا آن تصمیم، رفتار فعلی با فریم بعدی کنتور می‌ماند.
