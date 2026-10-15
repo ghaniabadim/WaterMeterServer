@@ -53,6 +53,11 @@ Supported scenarios:
 - `install-failure`
 - `read-command`
 - `malformed-report`
+- `handshake-failure`
+
+`handshake-failure` completes the TCP exchange only through the handshake and
+expects the server's explicit `HandshakeFailure` response. It is intended for
+testing unregistered or otherwise rejected meter identities.
 
 `malformed-report` completes the handshake, then sends an invalid report frame
 and expects the server to stay silent or close the connection. Select the

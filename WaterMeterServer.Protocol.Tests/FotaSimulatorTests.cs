@@ -42,6 +42,27 @@ public sealed class FotaSimulatorTests
     }
 
     [Fact]
+    public async Task HandshakeFailureScenarioAcceptsExplicitServerRejection()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var peer = ServeHandshakeFailureAsync(listener, timeout.Token);
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 5,
+            SimulationScenario.HandshakeFailure);
+
+        await Task.WhenAll(
+            new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+            peer);
+
+        Assert.Contains(output, line =>
+            line.Contains("Handshake rejected with the expected failure status", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReadCommandScenarioRespondsToServerRequestWithoutUsingServerPacketBuilder()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -147,6 +168,7 @@ public sealed class FotaSimulatorTests
     [InlineData("install-failure")]
     [InlineData("read-command")]
     [InlineData("malformed-report")]
+    [InlineData("handshake-failure")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -196,6 +218,23 @@ public sealed class FotaSimulatorTests
 
         var endFrame = builder.BuildEndFrameResponse(sessionId, failureReport.Mid, 2, 0);
         await stream.WriteAsync(endFrame, cancellationToken);
+    }
+
+    private static async Task ServeHandshakeFailureAsync(TcpListener listener, CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(ProtocolConstants.TypeHandshake, handshake.Type);
+        var rejection = ((IProtocolBuilder)builder).BuildHandshakeResponse(
+            handshake.Mid,
+            0,
+            handshake.DecryptedData,
+            ProtocolConstants.HandshakeFailure);
+        await stream.WriteAsync(rejection, cancellationToken);
     }
 
     private static async Task<string> VerifyMalformedReportAsync(

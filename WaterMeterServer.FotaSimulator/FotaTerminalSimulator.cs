@@ -46,6 +46,12 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.HandshakeFailure)
+                {
+                    await RunHandshakeFailureAsync(timeout.Token);
+                    return;
+                }
+
                 if (_options.Scenario is SimulationScenario.InstallFailure)
                 {
                     await RunTransferAsync(timeout.Token);
@@ -306,6 +312,29 @@ namespace WaterMeterServer.FotaSimulator
             {
                 _log("Server closed the connection after the malformed report, as expected.");
             }
+        }
+
+        private async Task RunHandshakeFailureAsync(CancellationToken cancellationToken)
+        {
+            using var client = new TcpClient();
+            await client.ConnectAsync(_options.Host, _options.Port, cancellationToken);
+            NetworkStream stream = client.GetStream();
+            byte mid = NextMid();
+            await SendAsync(stream, BuildHandshakeRequest(mid), cancellationToken);
+
+            ReceivedFrame response = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(mid, response);
+            if (response.Type != ProtocolConstants.TypeHandshake || response.Plaintext.Length < 22)
+                throw new InvalidDataException("Invalid handshake failure response.");
+
+            ushort status = BinaryPrimitives.ReadUInt16BigEndian(response.Plaintext.AsSpan(20, 2));
+            if (status != ProtocolConstants.HandshakeFailure)
+            {
+                throw new InvalidOperationException(
+                    $"Expected handshake rejection 0x{ProtocolConstants.HandshakeFailure:X4}, got 0x{status:X4}.");
+            }
+
+            _log("Handshake rejected with the expected failure status.");
         }
 
         private byte[] ApplyFault(byte[] validReport, byte mid, FrameFaultMode faultMode)

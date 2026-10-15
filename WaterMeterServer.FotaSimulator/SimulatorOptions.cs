@@ -8,7 +8,8 @@ namespace WaterMeterServer.FotaSimulator
         DownloadFailure,
         InstallFailure,
         ReadCommand,
-        MalformedReport
+        MalformedReport,
+        HandshakeFailure
     }
 
     public enum FrameFaultMode
@@ -188,8 +189,9 @@ namespace WaterMeterServer.FotaSimulator
                 "install-failure" => SimulationScenario.InstallFailure,
                 "read-command" => SimulationScenario.ReadCommand,
                 "malformed-report" => SimulationScenario.MalformedReport,
+                "handshake-failure" => SimulationScenario.HandshakeFailure,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, or malformed-report.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, malformed-report, or handshake-failure.")
             };
         }
 

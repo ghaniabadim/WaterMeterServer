@@ -63,7 +63,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 
 ## خروجی‌های معتبر و باز
 
-- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۰/۱۳۰**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود.
+- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۲/۱۳۲**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود.
 - دستور Compose load: `./scripts/run-docker-load-test.sh`. این wrapper فقط container/volumeهای دارای project `aria-sanjesh-mdm-load` را reset می‌کند.
 - migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، retention، exporter/alerting، pool utilization واقعی در process Worker، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
 - تصمیم retry روی اتصال read ساکت هنوز نیازمند انتخاب محصول است. تا آن تصمیم، رفتار فعلی با فریم بعدی کنتور می‌ماند.
