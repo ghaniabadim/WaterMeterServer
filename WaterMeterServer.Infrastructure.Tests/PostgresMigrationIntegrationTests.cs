@@ -757,7 +757,7 @@ public sealed class PostgresMigrationIntegrationTests
                 CommandId = 0x70F2,
                 Status = DeviceCommandStatus.Timeout,
                 ExecutionResult = "Timed out",
-                AttemptCount = 1,
+                AttemptCount = CommandRetryPolicy.MaximumAttempts,
                 SequenceNumber = sequenceNumber,
                 SentAt = Instant.FromUtc(2026, 10, 14, 12, 0),
                 CreatedAt = Instant.FromUtc(2026, 10, 14, 11, 59)
@@ -767,16 +767,21 @@ public sealed class PostgresMigrationIntegrationTests
             await seed.SaveChangesAsync();
             deviceId = device.Id;
             commandId = command.Id;
-            seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            var firstAttemptAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+            for (var attemptNumber = 1; attemptNumber <= CommandRetryPolicy.MaximumAttempts; attemptNumber++)
             {
-                DeviceCommandLogId = commandId,
-                AttemptNumber = 1,
-                SessionId = sessionId,
-                SequenceNumber = sequenceNumber,
-                PreparedAt = Instant.FromUtc(2026, 10, 14, 12, 0),
-                SentAt = Instant.FromUtc(2026, 10, 14, 12, 0),
-                Outcome = "Sent"
-            });
+                var sentAt = firstAttemptAt + Duration.FromSeconds((attemptNumber - 1) * 30);
+                seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+                {
+                    DeviceCommandLogId = commandId,
+                    AttemptNumber = attemptNumber,
+                    SessionId = sessionId,
+                    SequenceNumber = sequenceNumber,
+                    PreparedAt = sentAt,
+                    SentAt = sentAt,
+                    Outcome = "Sent"
+                });
+            }
             await seed.SaveChangesAsync();
         }
 
@@ -814,9 +819,12 @@ public sealed class PostgresMigrationIntegrationTests
             await using var verify = new WaterMeterDbContext(CreateOptions());
             var stored = await verify.DeviceCommandLogs.SingleAsync(x => x.Id == commandId);
             Assert.Equal(DeviceCommandStatus.Timeout, stored.Status);
+            Assert.Equal(CommandRetryPolicy.MaximumAttempts, stored.AttemptCount);
             Assert.Equal("Timed out", stored.ExecutionResult);
             Assert.Null(stored.ResponsePayload);
             Assert.Null(stored.RespondedAt);
+            Assert.Equal(CommandRetryPolicy.MaximumAttempts,
+                await verify.DeviceCommandAttempts.CountAsync(x => x.DeviceCommandLogId == commandId));
         }
         finally
         {
