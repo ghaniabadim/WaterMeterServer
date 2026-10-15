@@ -26,9 +26,7 @@
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
 - `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی ۱۲۵ تست موفق و بدون شکست.
 - `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی روی PostgreSQL 17، ۱۳ تست موفق و بدون شکست.
-- `dotnet build WaterMeterServer.slnx`: ناموفق به علت `NETSDK1100`؛ پروژهٔ `WaterMeterServer.FotaClient` برای Windows هدف‌گذاری شده و build روی Linux به `EnableWindowsTargeting` نیاز دارد.
-- تلاش مجدد با `-p:EnableWindowsTargeting=true` وارد restore طولانی شد و به علت معطل‌ماندن restore لغو شد؛ build کامل solution تأیید نشده است.
-- برای حل مانع Linux، `WaterMeterServer.FotaClient.csproj` به‌صورت شرطی `EnableWindowsTargeting=true` می‌گیرد. این تغییر اجازهٔ cross-targeting روی Linux را می‌دهد اما برنامه همچنان Windows Forms و Windows-only است. تأیید build پروژه پس از دریافت Windows Desktop targeting pack لازم است؛ restore این بسته در محیط فعلی معطل شد و لغو شد.
+- `dotnet build WaterMeterServer.slnx --no-restore` در Linux با وجود پروژهٔ `net10.0-windows` موفق شد: **۰ هشدار و ۰ خطا**، شامل build شدن `WaterMeterServer.FotaClient`. property شرطی `EnableWindowsTargeting` در پروژه فعال است؛ این فقط cross-build را ممکن می‌کند و اجرای برنامه همچنان به Windows نیاز دارد.
 - سرویس PostgreSQL 17 در Compose تست پس از اجرای آزمون‌ها متوقف شد؛ volume تست حفظ شده است.
 - `git diff --check`: موفق.
 
@@ -98,7 +96,7 @@
 - شبیه‌ساز و E2Eهای مسیرهای اصلی وجود دارند؛ fixtureهای مستقل برگرفته از بردار رسمی، طیف خطاهای عمومی شبکه/پروتکل و سناریوهای گستردهٔ read/write/record هنوز ناقص‌اند.
 - آزمون بار ۵۰۰۰ اتصال موفق شد، اما cadence هدف ۲۰ ثانیه رعایت نشد. اجرای طولانی و fault زیر بار، peak منابع/connection pool به‌صورت زمان‌مند، metrics exporter/alerts و ظرفیت توافق‌شده هنوز اثبات نشده‌اند.
 - backup/restore پایگاه محلی به‌شکل آزمایشی round-trip شده؛ backup هماهنگ firmware/spool، runbook rollback نسخه، health/readiness واقعی و retention داده‌ها برای تحویل عملیاتی آماده نیستند.
-- build کامل solution روی Linux به‌دلیل Windows Desktop targeting pack تأیید نشده است.
+- build کامل solution روی Linux با `EnableWindowsTargeting` تأیید شده است؛ اجرای Windows Forms روی Linux جزو این تأیید نیست.
 
 هیچ‌یک از نتایج محلی مجوز انتشار روی VPS یا تغییر دیتابیس عملیاتی نیست.
 
