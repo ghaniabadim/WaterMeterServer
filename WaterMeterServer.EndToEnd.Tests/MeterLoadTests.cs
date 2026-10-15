@@ -50,6 +50,7 @@ public sealed class MeterLoadTests
 
         const int meterCount = 5000;
         int mixedRateDurationSeconds = ReadLoadSetting("TEST_METER_LOAD_DURATION_SECONDS", 20, 20, 120);
+        int loadTimeoutSeconds = ReadLoadSetting("TEST_METER_LOAD_TIMEOUT_SECONDS", 300, 60, 900);
         int fastCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_FAST_CADENCE_SECONDS", 5, 1, 60);
         int mediumCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_MEDIUM_CADENCE_SECONDS", 10, 1, 60);
         int slowCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_SLOW_CADENCE_SECONDS", 20, 1, 120);
@@ -66,6 +67,8 @@ public sealed class MeterLoadTests
             throw new InvalidOperationException(
                 "Load duration must be divisible by each configured report cadence.");
         }
+        if (loadTimeoutSeconds <= mixedRateDurationSeconds)
+            throw new InvalidOperationException("Load-test timeout must exceed the mixed-rate duration.");
         int expectedReportCount = meterCount +
             fastMeterCount * (mixedRateDurationSeconds / fastCadenceSeconds) +
             mediumMeterCount * (mixedRateDurationSeconds / mediumCadenceSeconds) +
@@ -73,7 +76,6 @@ public sealed class MeterLoadTests
         if (expectedReportCount > 50_000)
             throw new InvalidOperationException("This isolated load profile is limited to 50,000 reports per run.");
         // Bound database-heavy handshake bursts; connection count is still verified at 5000.
-        const int timeoutSeconds = 300;
         int expectedReconnectCount = expectedReportCount - meterCount;
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(connectionString, db => db.UseNodaTime())
@@ -136,7 +138,7 @@ public sealed class MeterLoadTests
                 seeded = true;
             }
 
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(loadTimeoutSeconds));
             sampleTask = ObserveLoadMetricsAsync(connectionString, spoolRoot, workerHttpBaseUrl,
                 workerMetricsToken, sampleCancellation.Token,
                 count => UpdateMaximum(ref peakActiveDatabaseConnections, count),
@@ -153,7 +155,8 @@ public sealed class MeterLoadTests
                         async (index, cancellationToken) =>
                         {
                             var simulatorOptions = SimulatorOptions.Create(
-                                tcpHost, tcpPort, serials[index], aesKey, 256, timeoutSeconds, SimulationScenario.Success);
+                                tcpHost, tcpPort, serials[index], aesKey, 256,
+                                Math.Min(loadTimeoutSeconds, 300), SimulationScenario.Success);
                             var simulator = new FotaTerminalSimulator(simulatorOptions, _ => { });
                             await gate.WaitAsync(cancellationToken);
                             try
@@ -231,7 +234,7 @@ public sealed class MeterLoadTests
 
             var persisted = 0;
             var drainTimer = Stopwatch.StartNew();
-            while (persisted < expectedReportCount && drainTimer.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
+            while (persisted < expectedReportCount && drainTimer.Elapsed < TimeSpan.FromSeconds(loadTimeoutSeconds))
             {
                 try
                 {
