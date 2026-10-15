@@ -1149,6 +1149,7 @@ public sealed class PostgresMigrationIntegrationTests
     {
         await DropStaleSlowTelemetryArtifactsAsync();
         const int backlogSize = 150;
+        const int requiredRetriesDuringOutage = 8;
         var serial = $"spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-backlog-{Guid.NewGuid():N}");
         long deviceId;
@@ -1197,7 +1198,8 @@ public sealed class PostgresMigrationIntegrationTests
             };
             listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
             {
-                if (instrument.Name == "telemetry.db.retry" && Interlocked.Add(ref retryCount, (int)measurement) >= 3)
+                if (instrument.Name == "telemetry.db.retry" &&
+                    Interlocked.Add(ref retryCount, (int)measurement) >= requiredRetriesDuringOutage)
                     retriesReached.TrySetResult();
             });
             listener.Start();
@@ -1208,7 +1210,8 @@ public sealed class PostgresMigrationIntegrationTests
                 null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService()))
             {
                 await outageWorker.StartAsync(CancellationToken.None);
-                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                // Keep the database unavailable through several increasing backoff intervals.
+                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(120));
                 await outageWorker.StopAsync(CancellationToken.None);
             }
 
@@ -1252,6 +1255,7 @@ public sealed class PostgresMigrationIntegrationTests
     public async Task Durable_report_spool_recovers_backlog_after_database_outage_and_restart()
     {
         const int backlogSize = 150;
+        const int requiredRetriesDuringOutage = 8;
         var serial = $"report-spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-report-spool-backlog-{Guid.NewGuid():N}");
         long deviceId;
@@ -1296,7 +1300,7 @@ public sealed class PostgresMigrationIntegrationTests
             listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
             {
                 if (instrument.Name == "telemetry.reports.db.retry" &&
-                    Interlocked.Add(ref retryCount, (int)measurement) >= 3)
+                    Interlocked.Add(ref retryCount, (int)measurement) >= requiredRetriesDuringOutage)
                     retriesReached.TrySetResult();
             });
             listener.Start();
@@ -1307,7 +1311,8 @@ public sealed class PostgresMigrationIntegrationTests
                 NullLogger<DurableTelemetryReportProcessor>.Instance))
             {
                 await outageWorker.StartAsync(CancellationToken.None);
-                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                // Keep the database unavailable through several increasing backoff intervals.
+                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(120));
                 await outageWorker.StopAsync(CancellationToken.None);
             }
 
