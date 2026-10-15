@@ -52,6 +52,12 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.SequenceFailure)
+                {
+                    await RunSequenceFailureAsync(timeout.Token);
+                    return;
+                }
+
                 if (_options.Scenario is SimulationScenario.InstallFailure)
                 {
                     await RunTransferAsync(timeout.Token);
@@ -337,6 +343,49 @@ namespace WaterMeterServer.FotaSimulator
             _log("Handshake rejected with the expected failure status.");
         }
 
+        private async Task RunSequenceFailureAsync(CancellationToken cancellationToken)
+        {
+            using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);
+            NetworkStream stream = client.GetStream();
+
+            byte validMid = NextMid();
+            await SendAsync(stream, BuildReport(validMid), cancellationToken);
+            ReceivedFrame validResponse = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(validMid, validResponse);
+            ValidateEndFrame(validResponse);
+
+            byte faultMid = _options.SequenceFault == SequenceFaultMode.MidGap
+                ? SkipOneMid()
+                : NextMid();
+            byte[] faultReport = _options.SequenceFault switch
+            {
+                SequenceFaultMode.MidGap => BuildReport(faultMid),
+                SequenceFaultMode.SessionMismatch => BuildReportWithSequence(
+                    faultMid, _sessionId ^ 1, NextTerminalFrameNumber()),
+                SequenceFaultMode.FrameRegression => BuildReportWithSequence(
+                    faultMid, _sessionId, GetRegressedTerminalFrameNumber()),
+                _ => throw new ArgumentOutOfRangeException(nameof(_options.SequenceFault))
+            };
+            await SendAsync(stream, faultReport, cancellationToken);
+
+            ReceivedFrame rejection = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(faultMid, rejection);
+            uint expectedResponseSession = _options.SequenceFault == SequenceFaultMode.SessionMismatch
+                ? _sessionId ^ 1
+                : _sessionId;
+            if (rejection.Type != ProtocolConstants.TypeTransport ||
+                rejection.Control != ProtocolConstants.ControlEndFrame ||
+                rejection.Plaintext.Length < 7 ||
+                BinaryPrimitives.ReadUInt32BigEndian(rejection.Plaintext) != expectedResponseSession ||
+                rejection.Plaintext[6] != 0x01)
+            {
+                throw new InvalidOperationException(
+                    $"Expected the server to reject the {_options.SequenceFault} sequence fault.");
+            }
+
+            _log($"Sequence fault {_options.SequenceFault} rejected as expected.");
+        }
+
         private byte[] ApplyFault(byte[] validReport, byte mid, FrameFaultMode faultMode)
         {
             if (faultMode == FrameFaultMode.InvalidPadding)
@@ -503,9 +552,22 @@ namespace WaterMeterServer.FotaSimulator
             bool includeObjectLength,
             params ReportedObject[] objects)
         {
+            return BuildReportWithSequence(mid, _sessionId, NextTerminalFrameNumber(),
+                functionCode, requestSequence, includeObjectLength, objects);
+        }
+
+        private byte[] BuildReportWithSequence(
+            byte mid,
+            uint sessionId,
+            ushort frameNumber,
+            byte functionCode = ProtocolConstants.ControlReporting,
+            ushort requestSequence = 0,
+            bool includeObjectLength = true,
+            params ReportedObject[] objects)
+        {
             using var business = new MemoryStream();
-            WriteUInt32(business, _sessionId);
-            WriteUInt16(business, NextTerminalFrameNumber());
+            WriteUInt32(business, sessionId);
+            WriteUInt16(business, frameNumber);
 
             int objectHeaderLength = includeObjectLength ? 3 : 2;
             int objectsLength = objects.Sum(item => objectHeaderLength + item.Content.Length);
@@ -768,6 +830,12 @@ namespace WaterMeterServer.FotaSimulator
             return ++_mid;
         }
 
+        private byte SkipOneMid()
+        {
+            _ = NextMid();
+            return NextMid();
+        }
+
         private ushort NextTerminalFrameNumber()
         {
             if (_terminalFrameNumber == ushort.MaxValue)
@@ -777,6 +845,12 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             return ++_terminalFrameNumber;
+        }
+
+        private ushort GetRegressedTerminalFrameNumber()
+        {
+            _ = NextTerminalFrameNumber();
+            return 1;
         }
 
         private void ResetConnectionCounters()

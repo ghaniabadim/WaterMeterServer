@@ -54,10 +54,17 @@ Supported scenarios:
 - `read-command`
 - `malformed-report`
 - `handshake-failure`
+- `sequence-failure`
 
 `handshake-failure` completes the TCP exchange only through the handshake and
 expects the server's explicit `HandshakeFailure` response. It is intended for
 testing unregistered or otherwise rejected meter identities.
+
+`sequence-failure` first sends one accepted report, then sends one invalid
+sequence and verifies the server's failure End Frame. Select the fault with
+`--sequence-fault mid|session|frame` (default: `mid`): skip a MID, use a wrong
+Session ID, or regress the frame number. The MID mode exercises the configured
+policy that only the next MID is accepted within a session.
 
 `malformed-report` completes the handshake, then sends an invalid report frame
 and expects the server to stay silent or close the connection. Select the

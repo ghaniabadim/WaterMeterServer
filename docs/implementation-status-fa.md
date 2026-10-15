@@ -168,6 +168,8 @@
 
 ## شبیه‌ساز ترمینال/FOTA و آزمون سناریو
 
+- سناریوی `sequence-failure` به شبیه‌ساز افزوده شد: پس از handshake یک گزارش با توالی معتبر ارسال می‌شود، سپس یک خطای انتخابی `--sequence-fault mid|session|frame` ساخته و پاسخ رد آن بررسی می‌شود. آزمون loopback هر سه حالت پرش MID، SID نادرست و frame number عقب‌رفته را می‌سنجد. در ۱۵ اکتبر ۲۰۲۶، آزمون اختصاصی شبیه‌ساز **۲۴/۲۴** و کل مجموعهٔ Protocol **۱۳۶/۱۳۶** سبز شد.
+
 - `FotaSimulatorTests.DownloadFailureScenarioReportsFailureAndValidatesEndFrame` یک peer آزمایشی TCP روی loopback اجرا می‌کند: handshake، درخواست 430CH، گزارش رد دانلود 4304H با علت، و پایان ارتباط را parse/اعتبارسنجی می‌کند. آزمون نشان می‌دهد شبیه‌ساز خروجی سناریوی failure را به‌عنوان اجرای موفق سناریو گزارش می‌کند.
 - سناریوی `malformed-report` در شبیه‌ساز پس از handshake یک گزارش خراب می‌فرستد؛ faultهای CRC، طول، Tail و padding نامعتبر با peer آزمایشی loopback و `FrameParser` سمت سرور بررسی می‌شوند. E2E قطع وسط write، بعد از بررسی disconnect و `WriteFailedUnknown`، simulator را برای هر چهار fault به `TcpServer` واقعی با PostgreSQL تست دوباره وصل می‌کند؛ هیچ‌کدام پاسخ نمی‌گیرند و فرمان Pending و attempt count ثابت می‌مانند. سناریوی `handshake-failure` نیز پاسخ رد handshake را از peer loopback می‌پذیرد و parse تنظیمات CLI آن آزموده می‌شود. اجرای کامل Compose پس از این گسترش: Protocol **۱۳۲/۱۳۲**، Infrastructure **۱۳/۱۳** و E2E **۵/۵**؛ load اختیاری **۱ skip**.
 - آزمون `TransferScenariosCompleteAndReportExpectedStatuses` transfer، status پذیرش 01/02، 4305، chunkهای 4306/4307، retry درخواست offset در `crc-retry`، reconnect و نتیجهٔ نصب 05/06 را با peer اسکریپت‌شده بررسی می‌کند. این آزمون‌ها FotaSimulator و FrameParser را از طریق TCP واقعی loopback اجرا می‌کنند، ولی WorkerService و DB را وارد مسیر نمی‌کنند.

@@ -9,7 +9,8 @@ namespace WaterMeterServer.FotaSimulator
         InstallFailure,
         ReadCommand,
         MalformedReport,
-        HandshakeFailure
+        HandshakeFailure,
+        SequenceFailure
     }
 
     public enum FrameFaultMode
@@ -18,6 +19,13 @@ namespace WaterMeterServer.FotaSimulator
         BadLength,
         BadTail,
         InvalidPadding
+    }
+
+    public enum SequenceFaultMode
+    {
+        MidGap,
+        SessionMismatch,
+        FrameRegression
     }
 
     public sealed class SimulatorOptions
@@ -34,6 +42,7 @@ namespace WaterMeterServer.FotaSimulator
         public int SocketWriteChunkSize { get; private set; }
         public int SocketWriteDelayMilliseconds { get; private set; }
         public FrameFaultMode FaultMode { get; private set; } = FrameFaultMode.BadCrc;
+        public SequenceFaultMode SequenceFault { get; private set; } = SequenceFaultMode.MidGap;
 
         public static SimulatorOptions Create(
             string host,
@@ -47,7 +56,8 @@ namespace WaterMeterServer.FotaSimulator
             byte[]? commandResponsePayload = null,
             int socketWriteChunkSize = 0,
             int socketWriteDelayMilliseconds = 0,
-            FrameFaultMode faultMode = FrameFaultMode.BadCrc)
+            FrameFaultMode faultMode = FrameFaultMode.BadCrc,
+            SequenceFaultMode sequenceFault = SequenceFaultMode.MidGap)
         {
             var options = new SimulatorOptions
             {
@@ -62,7 +72,8 @@ namespace WaterMeterServer.FotaSimulator
                 CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01],
                 SocketWriteChunkSize = socketWriteChunkSize,
                 SocketWriteDelayMilliseconds = socketWriteDelayMilliseconds,
-                FaultMode = faultMode
+                FaultMode = faultMode,
+                SequenceFault = sequenceFault
             };
 
             Validate(options);
@@ -103,7 +114,8 @@ namespace WaterMeterServer.FotaSimulator
                 CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01]),
                 SocketWriteChunkSize = ParseInt(Get(values, "socket-write-chunk-size"), 0, "socket-write-chunk-size"),
                 SocketWriteDelayMilliseconds = ParseInt(Get(values, "socket-write-delay-ms"), 0, "socket-write-delay-ms"),
-                FaultMode = ParseFaultMode(Get(values, "fault-mode"))
+                FaultMode = ParseFaultMode(Get(values, "fault-mode")),
+                SequenceFault = ParseSequenceFault(Get(values, "sequence-fault"))
             };
 
             Validate(options);
@@ -159,6 +171,8 @@ namespace WaterMeterServer.FotaSimulator
                 throw new ArgumentOutOfRangeException(nameof(options.SocketWriteDelayMilliseconds));
             if (!Enum.IsDefined(options.FaultMode))
                 throw new ArgumentOutOfRangeException(nameof(options.FaultMode));
+            if (!Enum.IsDefined(options.SequenceFault))
+                throw new ArgumentOutOfRangeException(nameof(options.SequenceFault));
         }
 
         private static string? Get(Dictionary<string, string> values, string key)
@@ -190,8 +204,9 @@ namespace WaterMeterServer.FotaSimulator
                 "read-command" => SimulationScenario.ReadCommand,
                 "malformed-report" => SimulationScenario.MalformedReport,
                 "handshake-failure" => SimulationScenario.HandshakeFailure,
+                "sequence-failure" => SimulationScenario.SequenceFailure,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, malformed-report, or handshake-failure.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, malformed-report, handshake-failure, or sequence-failure.")
             };
         }
 
@@ -204,6 +219,17 @@ namespace WaterMeterServer.FotaSimulator
                 "tail" => FrameFaultMode.BadTail,
                 "padding" => FrameFaultMode.InvalidPadding,
                 _ => throw new ArgumentException("Fault mode must be crc, length, tail, or padding.")
+            };
+        }
+
+        private static SequenceFaultMode ParseSequenceFault(string? value)
+        {
+            return value?.ToLowerInvariant() switch
+            {
+                null or "mid" => SequenceFaultMode.MidGap,
+                "session" => SequenceFaultMode.SessionMismatch,
+                "frame" => SequenceFaultMode.FrameRegression,
+                _ => throw new ArgumentException("Sequence fault must be mid, session, or frame.")
             };
         }
 

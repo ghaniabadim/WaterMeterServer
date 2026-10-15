@@ -62,6 +62,30 @@ public sealed class FotaSimulatorTests
             line.Contains("Handshake rejected with the expected failure status", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData(SequenceFaultMode.MidGap)]
+    [InlineData(SequenceFaultMode.SessionMismatch)]
+    [InlineData(SequenceFaultMode.FrameRegression)]
+    public async Task SequenceFailureScenarioAcceptsServerRejectionOfConfiguredFault(
+        SequenceFaultMode sequenceFault)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 5,
+            SimulationScenario.SequenceFailure, sequenceFault: sequenceFault);
+
+        await Task.WhenAll(
+            new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+            ServeSequenceFailureAsync(listener, sequenceFault, timeout.Token));
+
+        Assert.Contains(output, line =>
+            line.Contains($"Sequence fault {sequenceFault} rejected as expected", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ReadCommandScenarioRespondsToServerRequestWithoutUsingServerPacketBuilder()
     {
@@ -169,6 +193,7 @@ public sealed class FotaSimulatorTests
     [InlineData("read-command")]
     [InlineData("malformed-report")]
     [InlineData("handshake-failure")]
+    [InlineData("sequence-failure")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -235,6 +260,58 @@ public sealed class FotaSimulatorTests
             handshake.DecryptedData,
             ProtocolConstants.HandshakeFailure);
         await stream.WriteAsync(rejection, cancellationToken);
+    }
+
+    private static async Task ServeSequenceFailureAsync(TcpListener listener, CancellationToken cancellationToken)
+        => await ServeSequenceFailureAsync(listener, SequenceFaultMode.MidGap, cancellationToken);
+
+    private static async Task ServeSequenceFailureAsync(
+        TcpListener listener,
+        SequenceFaultMode sequenceFault,
+        CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        const uint sessionId = 0x1234ABCD;
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        await stream.WriteAsync(
+            ((IProtocolBuilder)builder).BuildHandshakeResponse(
+                handshake.Mid, sessionId, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess),
+            cancellationToken);
+
+        var firstReport = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(ProtocolConstants.ControlReporting, firstReport.ControlCode);
+        await stream.WriteAsync(
+            builder.BuildEndFrameResponse(sessionId, firstReport.Mid, 1, 0),
+            cancellationToken);
+
+        var skippedMidReport = await ReadFrameAsync(stream, parser, cancellationToken);
+        switch (sequenceFault)
+        {
+            case SequenceFaultMode.MidGap:
+                Assert.Equal((byte)(firstReport.Mid + 2), skippedMidReport.Mid);
+                Assert.Equal(sessionId, skippedMidReport.SessionId);
+                Assert.Equal((ushort)2, skippedMidReport.FrameNo);
+                break;
+            case SequenceFaultMode.SessionMismatch:
+                Assert.Equal((byte)(firstReport.Mid + 1), skippedMidReport.Mid);
+                Assert.Equal(sessionId ^ 1, skippedMidReport.SessionId);
+                Assert.Equal((ushort)2, skippedMidReport.FrameNo);
+                break;
+            case SequenceFaultMode.FrameRegression:
+                Assert.Equal((byte)(firstReport.Mid + 1), skippedMidReport.Mid);
+                Assert.Equal(sessionId, skippedMidReport.SessionId);
+                Assert.Equal((ushort)1, skippedMidReport.FrameNo);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(sequenceFault));
+        }
+        await stream.WriteAsync(
+            builder.BuildEndFrameResponse(skippedMidReport.SessionId, skippedMidReport.Mid, 2, 1),
+            cancellationToken);
     }
 
     private static async Task<string> VerifyMalformedReportAsync(
