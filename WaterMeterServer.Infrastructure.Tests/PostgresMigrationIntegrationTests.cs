@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
@@ -115,6 +117,51 @@ public sealed class PostgresMigrationIntegrationTests
         {
             await DropSchemaAsync(freshSchema);
             await DropSchemaAsync(legacySchema);
+        }
+    }
+
+    [Fact]
+    public async Task Migration_upgrades_initial_schema_and_preserves_legacy_telemetry()
+    {
+        const string initialMigration = "20261013171107_InitialSchema";
+        var schema = $"migration_upgrade_{Guid.NewGuid():N}";
+        await CreateSchemaAsync(schema);
+
+        try
+        {
+            await using var db = new WaterMeterDbContext(CreateSchemaOptions(schema));
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(initialMigration);
+
+            await db.Database.ExecuteSqlRawAsync("""
+                INSERT INTO devices ("SerialNumber", "Status", "LastSessionId", "IsUpgradePending")
+                VALUES ('migration-upgrade-preserved-device', 1, 0, FALSE);
+
+                INSERT INTO telemetry_records (
+                    "DeviceId", "RecordedAt", "TerminalTime", "MainVoltage", "BackupVoltage",
+                    "SignalStrength", "PositiveCumulative", "ReverseCumulative", "InstantaneousFlow",
+                    "RemainingAmount", "PumpRunningTime", "RemainingAllowance", "AdditionalUsage",
+                    "MaxDailyTraffic", "AvgDailyFlowRate")
+                SELECT "Id", TIMESTAMPTZ '2026-10-14 12:00:00+00', TIMESTAMPTZ '2026-10-14 11:59:00+00',
+                    220, 12, 4, 123.456, 0, 1.25, 10, 42, 0, 0, 100, 1
+                FROM devices WHERE "SerialNumber" = 'migration-upgrade-preserved-device';
+                """);
+
+            await migrator.MigrateAsync();
+
+            Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+            await db.Database.OpenConnectionAsync();
+            var connection = db.Database.GetDbConnection();
+            Assert.Equal(1L, await ScalarLong(connection,
+                "SELECT count(*) FROM devices WHERE \"SerialNumber\"='migration-upgrade-preserved-device'"));
+            Assert.Equal(1L, await ScalarLong(connection,
+                "SELECT count(*) FROM telemetry_records WHERE \"PositiveCumulative\"=123.456 AND \"ReportId\" IS NULL"));
+            Assert.Equal(1L, await ScalarLong(connection,
+                "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname='IX_telemetry_records_ReportId'"));
+        }
+        finally
+        {
+            await DropSchemaAsync(schema);
         }
     }
 
