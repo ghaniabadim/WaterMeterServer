@@ -54,7 +54,7 @@
 
 | شناسه | مرجع | طول payload | قالب | Remote در Excel | وضعیت کد |
 |---|---|---:|---|---|---|
-| `B064H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۱۱ | 6 | آخرین ۶ بایت شمارهٔ کنتور، BCD | بله | بایت‌های نمونهٔ رسمی در plaintext دقیق assert می‌شوند؛ decode معنایی شش‌بایت BCD در آزمون مستقل هنوز کامل نیست. |
+| `B064H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۱۱ | 6 | آخرین ۶ بایت شمارهٔ کنتور، BCD | بله | `MeterIdentificationPayloadParser.ParseB064` طول دقیق و BCD را اعتبارسنجی و ۱۲ رقم را برمی‌گرداند؛ بردار رسمی `000000000001` و ارقام ترکیبی آزموده‌اند. این مقدار هنوز برای تطبیق هویت handshake استفاده نمی‌شود، چون رابطهٔ آن‌ها از مرجع قطعی نشده است. |
 | `B05CH` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۵ | 10 | دو unsigned پنج‌بایتی، مثبت/معکوس، واحد 10 L | بله | `DailyFrozenPayloadParser.ParseB05C` دو مقدار ۴۰بیتی را با طول دقیق parse می‌کند؛ آزمون ترتیب بایت و طول افزوده شد. |
 | `B070H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۷ | 3 | سه بایت status/bit flags؛ بعضی بیت‌ها reserved | بله | `AlarmStatusPayloadParser.ParseB070` بیت‌های مصرف‌شده را مستقل map می‌کند و dispatcher از آن استفاده می‌کند؛ آزمون هر ۱۵ flag و طول افزوده شد. |
 | `70EEH` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۸ | 90 | ۱۰ رکورد × ۹ بایت؛ زمان BCD شش‌بایتی + کد رخداد دو‌بایتی + زیرکد یک‌بایتی | بله | `TerminalEventParser.Parse70EE` هر ۱۰ رکورد را مستقل parse و BCD نامعتبر را رد می‌کند؛ آزمون طول و تمام رکوردها افزوده شد. |
