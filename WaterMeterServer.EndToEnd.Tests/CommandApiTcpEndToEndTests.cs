@@ -152,6 +152,7 @@ public sealed class CommandApiTcpEndToEndTests
             .UseNpgsql(connectionString, db => db.UseNodaTime())
             .Options;
         long otherRequestId;
+        long otherFirmwareRequestId;
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -204,8 +205,19 @@ public sealed class CommandApiTcpEndToEndTests
                 SentAt = Instant.MaxValue
             };
             db.DeviceCommandLogs.Add(foreignRequest);
+            var foreignFirmwareRequest = new FirmwareUpgradeRequest
+            {
+                MeterId = otherMeterId,
+                TargetVersion = "foreign-e2e-version",
+                FilePath = Path.Combine(Path.GetTempPath(), "missing-foreign-e2e-firmware.bin"),
+                FileSize = 4,
+                FileCrc32 = 0x12345678,
+                State = UpgradeState.Idle
+            };
+            db.FirmwareUpgradeRequests.Add(foreignFirmwareRequest);
             await db.SaveChangesAsync();
             otherRequestId = foreignRequest.Id;
+            otherFirmwareRequestId = foreignFirmwareRequest.Id;
         }
 
         using var http = new HttpClient { BaseAddress = new Uri(httpBase) };
@@ -382,6 +394,18 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.NotFound, foreignMeterRequests.StatusCode);
             using (var foreignRequest = await http.GetAsync($"/api/requests/{otherRequestId}"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignRequest.StatusCode);
+            using (var foreignFirmwareStatus = await http.GetAsync($"/api/firmware/{otherFirmwareRequestId}"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignFirmwareStatus.StatusCode);
+
+            using (var foreignFirmwareForm = new MultipartFormDataContent())
+            {
+                foreignFirmwareForm.Add(new ByteArrayContent([0x10, 0x20, 0x30, 0x40]), "file", "firmware.bin");
+                foreignFirmwareForm.Add(new StringContent("2.0.0"), "targetVersion");
+                foreignFirmwareForm.Add(new StringContent("1.0.0"), "currentVersion");
+                using var foreignFirmwareSubmission = await http.PostAsync(
+                    $"/api/meters/{otherMeterId}/firmware", foreignFirmwareForm);
+                Assert.Equal(HttpStatusCode.NotFound, foreignFirmwareSubmission.StatusCode);
+            }
 
             using (var foreignRawCommand = await http.PostAsJsonAsync($"/api/meters/{otherMeterId}/requests", new
             {
@@ -526,12 +550,14 @@ public sealed class CommandApiTcpEndToEndTests
             tcp.Dispose();
             await using var db = new WaterMeterDbContext(options);
             var firmwarePaths = await db.FirmwareUpgradeRequests
-                .Where(request => request.MeterId == meterId)
+                .Where(request => request.MeterId == meterId || request.MeterId == otherMeterId)
                 .Select(request => request.FilePath)
                 .ToListAsync();
             foreach (var path in firmwarePaths)
                 if (File.Exists(path)) File.Delete(path);
-            await db.FirmwareUpgradeRequests.Where(request => request.MeterId == meterId).ExecuteDeleteAsync();
+            await db.FirmwareUpgradeRequests
+                .Where(request => request.MeterId == meterId || request.MeterId == otherMeterId)
+                .ExecuteDeleteAsync();
             await db.Devices.Where(device => device.SerialNumber == meterId || device.SerialNumber == otherMeterId)
                 .ExecuteDeleteAsync();
         }

@@ -210,6 +210,7 @@
 - درخواست‌های احراز‌شدهٔ حساس که با HTTP 400 یا 409 رد می‌شوند نیز audit می‌شوند؛ فقط route template، status، نقش/tenant، IP و trace ID ذخیره می‌شوند و بدنه، payload و کلید idempotency وارد رخداد نمی‌شود. E2E رد هدر idempotency مفقود و نبودن دادهٔ درخواست در audit را بررسی می‌کند.
 - اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۳۲/۱۳۲**، Infrastructure **۱۳/۱۳**، E2E **۵/۵** و load اختیاری **۱ skip**. سرویس‌های Worker و PostgreSQL فقط در Compose تست اجرا و بعد متوقف شدند.
 - همهٔ mutationهای فعلی API—login موفق/ناموفق، ثبت فرمان تکی/گروهی و firmware—ممیزی می‌شوند؛ GETهای عادی و endpointهای health تغییر داده ندارند؛ دسترسی ردشده به audit برای ثبت تلاش، یک رویداد هشدار می‌نویسد. در حال حاضر endpoint مدیریتی برای tenant/user در API وجود ندارد. دسترسی رخدادهای audit اکنون فقط به SystemAdministrator محدود است و E2E آن را می‌سنجد؛ مرحلهٔ هفت به‌خاطر تعیین و آزمون سیاست retention داده‌ها هنوز باز است.
+- ممیزی E2E tenant boundary اکنون شامل `GET /api/firmware/{id}` و multipart `POST /api/meters/{serial}/firmware` برای meter tenant دیگر است؛ هر دو باید 404 بدهند. اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۷۱/۱۷۱**، Infrastructure/PostgreSQL **۲۲/۲۲**، E2E **۶ موفق، ۱ بارگذاری اختیاری skip**.
 
 ## مرحلهٔ نه — سنجش ظرفیت TCP و تله‌متری (پیشرفت جزئی)
 
