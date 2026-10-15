@@ -46,6 +46,7 @@
 - `FrameDispatcher` برای `70F2H` فقط طول ۵۰ را parse می‌کند و طول دیگر را log و نادیده می‌گیرد.
 - آزمون `DispatcherIgnores70F2ObjectWithInvalidPayloadLength` طول‌های ۴۹ و ۵۱ بایتی را در قاب گزارش با framing معتبر به dispatcher می‌دهد و تأیید می‌کند هیچ فایل تله‌متری spool نمی‌شود؛ در ۱۵ اکتبر ۲۰۲۶ کل Protocol **۱۴۰/۱۴۰** سبز شد.
 - `RecordPayloadParser` و `RecordResponseParser` اضافه شدند: رکورد `B06BH` با طول ۲۵، signed 24-bit، timestamp معتبر BCD و پاسخ `07H/08H` با object ID در offset ۱۱، count در ۱۳ و داده از offset ۱۴ parse می‌شود. طول ناقص/اضافی رد می‌شود.
+- طول دقیق پاسخ رکوردهای `B033H/B034H` (۲۵۰ بایت) و `B035H/B036H` (۹۷ بایت) آزموده شد؛ آزمون محتوای خام و رد payload ناقص را برای هر شناسه جداگانه بررسی می‌کند. decode معنایی مقدارهای دوره‌ای هنوز پیاده‌سازی یا assertion نشده است. در ۱۵ اکتبر ۲۰۲۶ کل Protocol **۱۵۰/۱۵۰** سبز شد.
 - آزمون framing شامل partial، coalesced، noise prefix، CRC، Tail، PKCS#7 و CRC fixture؛ plus map تله‌متری، BCD و پاسخ رکورد است.
 - آزمون socket `TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection`، handshake را در دو قطعه می‌فرستد و باقی‌مانده به‌همراه تکرار handshake را در یک write ترکیب می‌کند؛ دو پاسخ با SID یکسان و socket باز بررسی می‌شوند. این تغییر روی Compose test-only با Protocol ۱۳۰/۱۳۰، Infrastructure ۱۳/۱۳ و E2E ۲/۲ موفق اعتبارسنجی شد؛ load تست عمداً skip ماند.
 - `FrameParser` اکنون به‌طور آزمون‌شده type، version و Control Domain بیرونی نامعتبر را رد می‌کند.

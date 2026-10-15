@@ -287,6 +287,44 @@ public sealed class TelemetryParserTests
             RecordPayloadParser.ParseB06B(result.Records[0]).TimestampUtc);
     }
 
+    [Theory]
+    [InlineData(0xB033, 250)]
+    [InlineData(0xB034, 250)]
+    [InlineData(0xB035, 97)]
+    [InlineData(0xB036, 97)]
+    public void ParseRecordResponse_UsesDocumentedLengthForPeriodRecordObjects(
+        int objectId,
+        int recordLength)
+    {
+        byte[] data = new byte[RecordResponseParser.RecordsOffset + recordLength];
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(11, 2), (ushort)objectId);
+        data[13] = 1;
+        data.AsSpan(RecordResponseParser.RecordsOffset).Fill(0xA5);
+
+        var result = RecordResponseParser.Parse(data);
+
+        Assert.Equal((ushort)objectId, result.RecordObjectId);
+        Assert.Equal((byte)1, result.RecordCount);
+        Assert.False(result.IsRejected);
+        var record = Assert.Single(result.Records);
+        Assert.Equal(recordLength, record.Length);
+        Assert.All(record, value => Assert.Equal((byte)0xA5, value));
+    }
+
+    [Theory]
+    [InlineData(0xB033, 250)]
+    [InlineData(0xB034, 250)]
+    [InlineData(0xB035, 97)]
+    [InlineData(0xB036, 97)]
+    public void ParseRecordResponse_RejectsTruncatedPeriodRecordObjects(int objectId, int recordLength)
+    {
+        byte[] data = new byte[RecordResponseParser.RecordsOffset + recordLength - 1];
+        BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(11, 2), (ushort)objectId);
+        data[13] = 1;
+
+        Assert.Throws<ArgumentException>(() => RecordResponseParser.Parse(data));
+    }
+
     [Fact]
     public void ParseRecordResponse_RecognizesRejectedCountMarkerAtOffsetThirteen()
     {

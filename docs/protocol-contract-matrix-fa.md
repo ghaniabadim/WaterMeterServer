@@ -59,10 +59,10 @@
 | `B070H` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۷ | 3 | سه بایت status/bit flags؛ بعضی بیت‌ها reserved | بله | `AlarmStatusPayloadParser.ParseB070` بیت‌های مصرف‌شده را مستقل map می‌کند و dispatcher از آن استفاده می‌کند؛ آزمون هر ۱۵ flag و طول افزوده شد. |
 | `70EEH` | Word A.1 ص.۱۶؛ Excel `Dataset ID` ردیف ۲۸ | 90 | ۱۰ رکورد × ۹ بایت؛ زمان BCD شش‌بایتی + کد رخداد دو‌بایتی + زیرکد یک‌بایتی | بله | `TerminalEventParser.Parse70EE` هر ۱۰ رکورد را مستقل parse و BCD نامعتبر را رد می‌کند؛ آزمون طول و تمام رکوردها افزوده شد. |
 | `B06BH` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۰ | **25، طبق جمع فیلدها و نقشه‌راه** | زمان BCD پنج‌بایتی + تجمعی مثبت ۸ + تجمعی معکوس ۸ + دبی signed سه‌بایتی + رزرو ۱ | بله | parser مستقل ۲۵‌بایتی و تست offset/signedness اضافه شد. خانهٔ طول Word به صورت `1 7` استخراج می‌شود؛ اجزا جمعاً ۲۵ هستند. |
-| `B033H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۵ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
-| `B034H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۷ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
-| `B035H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۹ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
-| `B036H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۷۱ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | آزمون payload و حد آرایه لازم است. |
+| `B033H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۵ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | `RecordResponseParser` طول دقیق ۲۵۰ را enforce می‌کند؛ `ParseRecordResponse_UsesDocumentedLengthForPeriodRecordObjects` مرز آرایه را می‌سنجد. محتوا فعلاً خام ذخیره می‌شود و decode مقدارها پوشش ندارد. |
+| `B034H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۷ | 250 | `YYMM` دو‌بایتی + ۳۱ مقدار ۸‌بایتی | بله | `RecordResponseParser` طول دقیق ۲۵۰ را enforce می‌کند؛ `ParseRecordResponse_UsesDocumentedLengthForPeriodRecordObjects` مرز آرایه را می‌سنجد. محتوا فعلاً خام ذخیره می‌شود و decode مقدارها پوشش ندارد. |
+| `B035H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۶۹ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | `RecordResponseParser` طول دقیق ۹۷ را enforce می‌کند؛ `ParseRecordResponse_UsesDocumentedLengthForPeriodRecordObjects` مرز آرایه را می‌سنجد. محتوا فعلاً خام ذخیره می‌شود و decode مقدارها پوشش ندارد. |
+| `B036H` | Word A.4 جدول ۲۸ ص.۱۹؛ Excel `Record` ردیف ۷۱ | 97 | `YY` یک‌بایتی + ۱۲ مقدار ۸‌بایتی | بله | `RecordResponseParser` طول دقیق ۹۷ را enforce می‌کند؛ `ParseRecordResponse_UsesDocumentedLengthForPeriodRecordObjects` مرز آرایه را می‌سنجد. محتوا فعلاً خام ذخیره می‌شود و decode مقدارها پوشش ندارد. |
 
 ## اشیای read/write مهم
 
