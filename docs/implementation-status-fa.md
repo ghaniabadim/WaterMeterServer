@@ -24,7 +24,7 @@
 
 - آخرین اجرای کامل Compose تست در ۱۵ اکتبر ۲۰۲۶، پس از افزودن job و migration retention، با Protocol **۱۵۸/۱۵۸**، Infrastructure/PostgreSQL **۱۸/۱۸** و E2E **۵/۵** موفق بود؛ load اختیاری **۱ skip** ماند. کانتینرهای Worker و PostgreSQL فقط در Compose تست اجرا شدند و در پایان متوقف شدند؛ volumeهای تست حفظ شدند.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
-- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی ۱۲۵ تست موفق و بدون شکست.
+- `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: در ۱۵ اکتبر ۲۰۲۶ اجرای تازه داخل کانتینر **۱۵۸/۱۵۸** موفق شد. اجرای مستقیم روی میزبان به‌دلیل محدودیت sandbox در بازکردن socketهای VSTest متوقف شد؛ اجرای کانتینری تست‌های TCP را پوشش داد.
 - `dotnet test WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای Docker محلی روی PostgreSQL 17، ۱۳ تست موفق و بدون شکست.
 - `dotnet build WaterMeterServer.slnx --no-restore` در Linux با وجود پروژهٔ `net10.0-windows` موفق شد: **۰ هشدار و ۰ خطا**، شامل build شدن `WaterMeterServer.FotaClient`. property شرطی `EnableWindowsTargeting` در پروژه فعال است؛ این فقط cross-build را ممکن می‌کند و اجرای برنامه همچنان به Windows نیاز دارد.
 - سرویس PostgreSQL 17 در Compose تست پس از اجرای آزمون‌ها متوقف شد؛ volume تست حفظ شده است.
