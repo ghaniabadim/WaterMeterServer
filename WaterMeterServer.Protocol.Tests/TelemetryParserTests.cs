@@ -152,6 +152,71 @@ public sealed class TelemetryParserTests
         Assert.Equal(0xA5, result.Reserved);
     }
 
+    [Theory]
+    [InlineData(0xB033)]
+    [InlineData(0xB034)]
+    public void ParseDailyPeriodRecord_UsesBcdYearMonthAndThirtyOneUnsignedLiterValues(int objectId)
+    {
+        var payload = new byte[RecordPayloadParser.DailyCumulativePayloadLength];
+        payload[0] = 0x24;
+        payload[1] = 0x02;
+        for (int index = 0; index < 31; index++)
+            BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(2 + index * 8, 8), (ulong)(1000 + index));
+
+        var result = objectId == 0xB033
+            ? RecordPayloadParser.ParseB033(payload)
+            : RecordPayloadParser.ParseB034(payload);
+
+        Assert.Equal(2024, result.Year);
+        Assert.Equal(2, result.Month);
+        Assert.Equal(31, result.ValuesInLiters.Count);
+        Assert.Equal(1000ul, result.ValuesInLiters[0]);
+        Assert.Equal(1030ul, result.ValuesInLiters[30]);
+    }
+
+    [Theory]
+    [InlineData(0xB035)]
+    [InlineData(0xB036)]
+    public void ParseMonthlyPeriodRecord_UsesBcdYearAndTwelveUnsignedLiterValues(int objectId)
+    {
+        var payload = new byte[RecordPayloadParser.MonthlyCumulativePayloadLength];
+        payload[0] = 0x25;
+        for (int index = 0; index < 12; index++)
+            BinaryPrimitives.WriteUInt64BigEndian(payload.AsSpan(1 + index * 8, 8), (ulong)(2000 + index));
+
+        var result = objectId == 0xB035
+            ? RecordPayloadParser.ParseB035(payload)
+            : RecordPayloadParser.ParseB036(payload);
+
+        Assert.Equal(2025, result.Year);
+        Assert.Null(result.Month);
+        Assert.Equal(12, result.ValuesInLiters.Count);
+        Assert.Equal(2000ul, result.ValuesInLiters[0]);
+        Assert.Equal(2011ul, result.ValuesInLiters[11]);
+    }
+
+    [Theory]
+    [InlineData(0x2A, 0x01)]
+    [InlineData(0x24, 0x1A)]
+    [InlineData(0x24, 0x13)]
+    public void ParseDailyPeriodRecord_RejectsInvalidBcdAndMonthRange(byte year, byte month)
+    {
+        var payload = new byte[RecordPayloadParser.DailyCumulativePayloadLength];
+        payload[0] = year;
+        payload[1] = month;
+
+        Assert.Throws<ArgumentException>(() => RecordPayloadParser.ParseB033(payload));
+    }
+
+    [Fact]
+    public void ParseMonthlyPeriodRecord_RejectsInvalidBcdYear()
+    {
+        var payload = new byte[RecordPayloadParser.MonthlyCumulativePayloadLength];
+        payload[0] = 0x2A;
+
+        Assert.Throws<ArgumentException>(() => RecordPayloadParser.ParseB035(payload));
+    }
+
     [Fact]
     public void Parse70EE_ParsesAllTenEventRecordsIndependently()
     {
@@ -299,7 +364,11 @@ public sealed class TelemetryParserTests
         byte[] data = new byte[RecordResponseParser.RecordsOffset + recordLength];
         BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(11, 2), (ushort)objectId);
         data[13] = 1;
-        data.AsSpan(RecordResponseParser.RecordsOffset).Fill(0xA5);
+        var rawRecord = data.AsSpan(RecordResponseParser.RecordsOffset);
+        rawRecord.Fill(0xA5);
+        rawRecord[0] = 0x24;
+        if (objectId is 0xB033 or 0xB034)
+            rawRecord[1] = 0x02;
 
         var result = RecordResponseParser.Parse(data);
 
@@ -308,7 +377,9 @@ public sealed class TelemetryParserTests
         Assert.False(result.IsRejected);
         var record = Assert.Single(result.Records);
         Assert.Equal(recordLength, record.Length);
-        Assert.All(record, value => Assert.Equal((byte)0xA5, value));
+        Assert.Equal((byte)0x24, record[0]);
+        Assert.All(record.Skip(objectId is 0xB033 or 0xB034 ? 2 : 1),
+            value => Assert.Equal((byte)0xA5, value));
     }
 
     [Theory]

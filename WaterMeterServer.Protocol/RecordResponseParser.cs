@@ -39,8 +39,24 @@ public static class RecordResponseParser
         for (int index = 0; index < recordCount; index++)
         {
             records[index] = decryptedData.Slice(offset, recordLength).ToArray();
-            if (objectId == 0xB06B)
-                _ = RecordPayloadParser.ParseB06B(records[index]);
+            switch (objectId)
+            {
+                case 0xB06B:
+                    _ = RecordPayloadParser.ParseB06B(records[index]);
+                    break;
+                case 0xB033:
+                    _ = RecordPayloadParser.ParseB033(records[index]);
+                    break;
+                case 0xB034:
+                    _ = RecordPayloadParser.ParseB034(records[index]);
+                    break;
+                case 0xB035:
+                    _ = RecordPayloadParser.ParseB035(records[index]);
+                    break;
+                case 0xB036:
+                    _ = RecordPayloadParser.ParseB036(records[index]);
+                    break;
+            }
             offset += recordLength;
         }
 

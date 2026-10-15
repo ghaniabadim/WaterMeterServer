@@ -146,6 +146,136 @@ public sealed class PostgresMigrationIntegrationTests
         await transaction.RollbackAsync();
     }
 
+    [Theory]
+    [InlineData(0xB033, 250, true)]
+    [InlineData(0xB034, 250, true)]
+    [InlineData(0xB035, 97, false)]
+    [InlineData(0xB036, 97, false)]
+    public async Task DispatcherStoresValidPeriodRecordsAndCompletesRecordCommand(
+        int objectId,
+        int recordLength,
+        bool hasMonth)
+    {
+        const string aesKey = "676F6C64636172643030323530323533";
+        const ushort sequence = 17;
+        var serial = $"period-record-{Guid.NewGuid():N}";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+        var now = Instant.FromUtc(2026, 10, 14, 12, 0);
+        long deviceId;
+        long commandId;
+
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            var command = new DeviceCommandLog
+            {
+                Device = device,
+                FunctionCode = 0x08,
+                CommandId = objectId,
+                Status = DeviceCommandStatus.Pending,
+                AttemptCount = 1,
+                SequenceNumber = sequence,
+                SentAt = now,
+                CreatedAt = now,
+                RequestPayload = [0x01]
+            };
+            seed.Devices.Add(device);
+            seed.DeviceCommandLogs.Add(command);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+            commandId = command.Id;
+            seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            {
+                DeviceCommandLogId = commandId,
+                AttemptNumber = 1,
+                SessionId = sessionId,
+                SequenceNumber = sequence,
+                PreparedAt = now,
+                SentAt = now,
+                Outcome = "Sent"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var services = new ServiceCollection()
+                .AddLogging()
+                .AddDbContext<WaterMeterDbContext>(options =>
+                    options.UseNpgsql(ConnectionString, npgsql => npgsql.UseNodaTime()))
+                .BuildServiceProvider();
+            var dispatcher = new WaterMeterServer.Application.Dispatchers.FrameDispatcher(
+                NullLogger<WaterMeterServer.Application.Dispatchers.FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService(aesKey)),
+                sessions,
+                telemetryBuffer: null!,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue());
+
+            byte[] report = new byte[RecordResponseParser.RecordsOffset + recordLength];
+            BinaryPrimitives.WriteUInt32BigEndian(report, sessionId);
+            BinaryPrimitives.WriteUInt16BigEndian(report.AsSpan(4), 1);
+            BinaryPrimitives.WriteUInt16BigEndian(report.AsSpan(6), checked((ushort)(report.Length - 8)));
+            report[8] = 0x88;
+            BinaryPrimitives.WriteUInt16BigEndian(report.AsSpan(9), sequence);
+            BinaryPrimitives.WriteUInt16BigEndian(report.AsSpan(11), (ushort)objectId);
+            report[13] = 1;
+            report[RecordResponseParser.RecordsOffset] = 0x24;
+            if (hasMonth)
+                report[RecordResponseParser.RecordsOffset + 1] = 0x02;
+            var valuesOffset = RecordResponseParser.RecordsOffset + (hasMonth ? 2 : 1);
+            BinaryPrimitives.WriteUInt64BigEndian(report.AsSpan(valuesOffset), 12345);
+            var expectedRawRecord = report.AsSpan(RecordResponseParser.RecordsOffset).ToArray();
+
+            var frame = new MeterFrame(
+                WaterMeterServer.Domain.Constants.ProtocolConstants.TypeTransport,
+                0,
+                0,
+                mid: 1,
+                control: WaterMeterServer.Domain.Constants.ProtocolConstants.ControlReporting,
+                decryptedData: report)
+            {
+                SessionId = sessionId,
+                FrameNo = 1
+            };
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                Device = new Device { Id = deviceId, SerialNumber = serial },
+                CurrentState = ConnectionContext.TransportState.SendingCommand,
+                SequenceNumber = sequence
+            };
+            context.ResetForNewSession(sessionId);
+            context.Device = new Device { Id = deviceId, SerialNumber = serial };
+            context.CurrentState = ConnectionContext.TransportState.SendingCommand;
+            context.SequenceNumber = sequence;
+
+            var response = await dispatcher.DispatchAsync(frame, context);
+            Assert.NotNull(response);
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var storedCommand = await verify.DeviceCommandLogs.SingleAsync(item => item.Id == commandId);
+            Assert.Equal(DeviceCommandStatus.Succeeded, storedCommand.Status);
+            Assert.NotNull(storedCommand.ResponsePayload);
+            var storedRecord = await verify.WaterUsageRecords.SingleAsync(item => item.DeviceId == deviceId);
+            Assert.Equal((ushort)objectId, storedRecord.RecordObjectId);
+            Assert.Equal(expectedRawRecord, storedRecord.RawData);
+            if (hasMonth)
+                Assert.Equal(Instant.FromUtc(2024, 2, 1, 0, 0), storedRecord.RecordTime);
+            else
+                Assert.Equal(Instant.FromUtc(2024, 1, 1, 0, 0), storedRecord.RecordTime);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(item => item.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.WaterUsageRecords.Where(item => item.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(item => item.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
     [Fact]
     public async Task Concurrent_command_status_updates_reject_the_stale_writer()
     {

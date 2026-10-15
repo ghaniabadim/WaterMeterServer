@@ -1244,13 +1244,32 @@ namespace WaterMeterServer.Application.Dispatchers
                     return Utils.DateTimeToInstant(record.TimestampUtc);
                 }
 
-                if ((recordObjectId == 0xB033 || recordObjectId == 0xB034) &&
-                    raw.Length >= 2)
+                if (recordObjectId == 0xB033 && raw.Length == RecordPayloadParser.DailyCumulativePayloadLength)
                 {
-                    int year = 2000 + Utils.BcdToByte(raw[0]);
-                    int month = Utils.BcdToByte(raw[1]);
+                    var period = RecordPayloadParser.ParseB033(raw);
                     return Utils.DateTimeToInstant(
-                        new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc));
+                        new DateTime(period.Year, period.Month!.Value, 1, 0, 0, 0, DateTimeKind.Utc));
+                }
+
+                if (recordObjectId == 0xB034 && raw.Length == RecordPayloadParser.DailyCumulativePayloadLength)
+                {
+                    var period = RecordPayloadParser.ParseB034(raw);
+                    return Utils.DateTimeToInstant(
+                        new DateTime(period.Year, period.Month!.Value, 1, 0, 0, 0, DateTimeKind.Utc));
+                }
+
+                if (recordObjectId == 0xB035 && raw.Length == RecordPayloadParser.MonthlyCumulativePayloadLength)
+                {
+                    var period = RecordPayloadParser.ParseB035(raw);
+                    return Utils.DateTimeToInstant(
+                        new DateTime(period.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+                }
+
+                if (recordObjectId == 0xB036 && raw.Length == RecordPayloadParser.MonthlyCumulativePayloadLength)
+                {
+                    var period = RecordPayloadParser.ParseB036(raw);
+                    return Utils.DateTimeToInstant(
+                        new DateTime(period.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc));
                 }
             }
             catch (ArgumentException)
