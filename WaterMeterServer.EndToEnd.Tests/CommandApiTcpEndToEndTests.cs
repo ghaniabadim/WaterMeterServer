@@ -39,9 +39,10 @@ public sealed class CommandApiTcpEndToEndTests
         var username = RequiredEnvironment("TEST_WORKER_USERNAME");
         var password = RequiredEnvironment("TEST_WORKER_PASSWORD");
         var apiKey = RequiredEnvironment("TEST_WORKER_API_KEY");
+        var adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
         var firmwareRoot = RequiredEnvironment("TEST_WORKER_FIRMWARE_ROOT");
         ValidateTestEnvironment(connectionString, httpBase, tcpHost, tcpPort, aesKey, username, password, apiKey,
-            firmwareRoot);
+            adminApiKey, firmwareRoot);
 
         var crypto = new AesCryptoService(aesKey);
         var parser = new FrameParser(crypto);
@@ -135,6 +136,8 @@ public sealed class CommandApiTcpEndToEndTests
                 reader.DefaultRequestHeaders.Add("X-Api-Key", apiKey);
                 using var readerMeters = await reader.GetAsync("/api/v1/meters");
                 Assert.Equal(HttpStatusCode.OK, readerMeters.StatusCode);
+                using var readerAudit = await reader.GetAsync("/api/v1/audit/events");
+                Assert.Equal(HttpStatusCode.Forbidden, readerAudit.StatusCode);
                 using var readerCommand = await reader.PostAsJsonAsync($"/api/meters/{meterId}/commands", new
                 {
                     operation = "read", objectId = 0x70DA
@@ -153,6 +156,13 @@ public sealed class CommandApiTcpEndToEndTests
                     .ToListAsync();
                 Assert.Equal(2, deniedAudits.Count);
                 Assert.All(deniedAudits, message => Assert.DoesNotContain(apiKey, message));
+                var auditReadDenial = await deniedAuditDb.SystemEventLogs.AsNoTracking()
+                    .Where(entry => entry.Category == "ApiAudit" && entry.Timestamp >= auditTestStartedAt &&
+                        entry.Message.Contains("audit.events.read") &&
+                        entry.Message.Contains("system_administrator_required"))
+                    .Select(entry => entry.Message)
+                    .SingleAsync();
+                Assert.DoesNotContain(apiKey, auditReadDenial);
             }
 
             using (var rejectedLogin = await http.PostAsJsonAsync(
@@ -184,6 +194,21 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.DoesNotContain(username, successfulLoginAudit, StringComparison.Ordinal);
                 Assert.DoesNotContain(password, successfulLoginAudit, StringComparison.Ordinal);
                 Assert.DoesNotContain(token!, successfulLoginAudit, StringComparison.Ordinal);
+            }
+
+            using (var adminAuditClient = new HttpClient { BaseAddress = new Uri(httpBase) })
+            {
+                adminAuditClient.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
+                using var auditResponse = await adminAuditClient.GetAsync("/api/v1/audit/events?limit=10");
+                Assert.Equal(HttpStatusCode.OK, auditResponse.StatusCode);
+                using var auditJson = JsonDocument.Parse(await auditResponse.Content.ReadAsStringAsync());
+                Assert.InRange(auditJson.RootElement.GetArrayLength(), 1, 10);
+                Assert.Contains(auditJson.RootElement.EnumerateArray(), entry =>
+                    entry.GetProperty("message").GetString()!.Contains("auth.login", StringComparison.Ordinal));
+                Assert.All(auditJson.RootElement.EnumerateArray(), entry =>
+                    Assert.False(entry.TryGetProperty("exceptionDetails", out _)));
+                using var invalidLimit = await adminAuditClient.GetAsync("/api/audit/events?limit=101");
+                Assert.Equal(HttpStatusCode.BadRequest, invalidLimit.StatusCode);
             }
 
             using (var missingIdempotencyKeyClient = new HttpClient { BaseAddress = new Uri(httpBase) })
@@ -682,6 +707,7 @@ public sealed class CommandApiTcpEndToEndTests
         string username,
         string password,
         string apiKey,
+        string adminApiKey,
         string firmwareRoot)
     {
         var database = new NpgsqlConnectionStringBuilder(connectionString);
@@ -701,6 +727,7 @@ public sealed class CommandApiTcpEndToEndTests
         Assert.Equal("test-admin", username);
         Assert.Equal("test-only-password", password);
         Assert.Equal("test-only-api-key", apiKey);
+        Assert.Equal("test-only-admin-api-key", adminApiKey);
         Assert.Equal("/var/lib/water-meter/firmware", firmwareRoot);
     }
 

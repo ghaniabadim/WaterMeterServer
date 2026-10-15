@@ -101,6 +101,33 @@ public static class ApiAccessContext
         }
     }
 
+    public static async Task AuditRestrictedReadDeniedAsync(
+        HttpContext context, SystemEventLogger logger, ApiAccessScope scope)
+    {
+        try
+        {
+            await logger.LogEventAsync(
+                WaterMeterServer.Domain.Entities.LogLevel.Warning,
+                "ApiAudit",
+                JsonSerializer.Serialize(new
+                {
+                    action = "audit.events.read",
+                    outcome = "denied",
+                    reason = "system_administrator_required",
+                    role = scope.Role.ToString(),
+                    tenantId = scope.TenantId,
+                    clientIp = context.Connection.RemoteIpAddress?.ToString(),
+                    traceId = context.TraceIdentifier
+                }));
+        }
+        catch (Exception exception)
+        {
+            context.RequestServices.GetRequiredService<ILoggerFactory>()
+                .CreateLogger("ApiAudit")
+                .LogError(exception, "Failed to persist denied audit-read event.");
+        }
+    }
+
     public static async Task AuditSensitiveRequestRejectionAsync(HttpContext context, SystemEventLogger logger)
     {
         try

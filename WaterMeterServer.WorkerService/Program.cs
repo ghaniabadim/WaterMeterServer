@@ -62,6 +62,7 @@ namespace WorkerService
             if (tcpMaxBufferedBytes < maximumFrameLengthBytes + tcpReadBufferBytes || tcpMaxBufferedBytes > 8 * 1024 * 1024)
                 throw new InvalidOperationException("TcpServer:MaxBufferedBytes must fit MaxFrameLengthBytes plus ReadBufferBytes and be at most 8388608.");
 
+            var apiKeyOptions = new List<ApiKeyOptions>();
             var apiKey = builder.Configuration["Api:ApiKey"];
             var authUsername = builder.Configuration["Auth:InitialUsername"];
             var authPassword = builder.Configuration["Auth:InitialPassword"];
@@ -72,14 +73,19 @@ namespace WorkerService
             var apiKeyScope = string.IsNullOrWhiteSpace(apiKey)
                 ? null
                 : ReadApiCredentialScope(builder.Configuration, "Api:Role", "Api:TenantCode");
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                apiKeyOptions.Add(new ApiKeyOptions(apiKey, apiKeyScope!));
+            var adminApiKey = builder.Configuration["Api:AdminApiKey"];
+            if (!string.IsNullOrWhiteSpace(adminApiKey))
+                apiKeyOptions.Add(new ApiKeyOptions(adminApiKey,
+                    ApiCredentialScope.Create(WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator, null)));
             var apiPort = builder.Configuration.GetValue<int?>("Api:Port") ?? 5080;
             if (apiPort is < 1 or > 65535)
                 throw new InvalidOperationException("Api:Port must be between 1 and 65535.");
             var apiListen = builder.Configuration["Api:Listen"] ?? "http://127.0.0.1";
             builder.WebHost.UseUrls($"{apiListen}:{apiPort}");
             builder.Services.AddSingleton(new ApiAuthentication(authUsername, authPassword, loginScope));
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                builder.Services.AddSingleton(new ApiKeyOptions(apiKey, apiKeyScope!));
+            builder.Services.AddSingleton<IReadOnlyList<ApiKeyOptions>>(apiKeyOptions);
             var allowedOrigins = builder.Configuration
                 .GetSection("Api:AllowedOrigins")
                 .Get<string[]>() ?? Array.Empty<string>();
@@ -180,13 +186,20 @@ namespace WorkerService
                 {
                     auth.TryGetTokenScope(authorization.ToString()["Bearer ".Length..].Trim(), out credentialScope);
                 }
-                if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied) &&
-                    context.RequestServices.GetService<ApiKeyOptions>() is { } options)
+                if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied))
                 {
-                    if (CryptographicOperations.FixedTimeEquals(
-                        System.Text.Encoding.UTF8.GetBytes(supplied.ToString()),
-                        System.Text.Encoding.UTF8.GetBytes(options.Value)))
-                        credentialScope = options.Scope;
+                    byte[] suppliedBytes = System.Text.Encoding.UTF8.GetBytes(supplied.ToString());
+                    foreach (ApiKeyOptions options in context.RequestServices
+                        .GetRequiredService<IReadOnlyList<ApiKeyOptions>>())
+                    {
+                        if (CryptographicOperations.FixedTimeEquals(
+                            suppliedBytes,
+                            System.Text.Encoding.UTF8.GetBytes(options.Value)))
+                        {
+                            credentialScope = options.Scope;
+                            break;
+                        }
+                    }
                 }
                 if (credentialScope is null)
                 {
@@ -261,6 +274,7 @@ namespace WorkerService
             });
             host.MapCommandRequestEndpoints();
             host.MapSmartCommandEndpoints();
+            host.MapAuditEventEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {

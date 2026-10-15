@@ -15,26 +15,27 @@ tags:
   - name: Meters
   - name: Commands
   - name: Firmware
-  paths:
-    /api/auth/login:
-      post:
-        tags: [Authentication]
-        security: []
-        requestBody:
-          required: true
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [username, password]
-                properties:
-                  username: { type: string }
-                  password: { type: string, format: password }
-        responses:
-          '200':
-            description: Access token
-          '401':
-            description: Invalid credentials
+  - name: Audit
+paths:
+  /api/auth/login:
+    post:
+      tags: [Authentication]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Access token
+        '401':
+          description: Invalid credentials
   /api/meters:
     get:
       tags: [Meters]
@@ -114,6 +115,35 @@ tags:
                 $ref: '#/components/schemas/CommandRequest'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/audit/events:
+    get:
+      tags: [Audit]
+      summary: خواندن رخدادهای audit برای SystemAdministrator
+      operationId: listAuditEvents
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: beforeId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: رخدادهای audit از جدید به قدیم
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer, format: int64 }
+                    level: { type: string }
+                    message: { type: string, description: JSON محتوای audit }
+                    timestamp: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: دسترسی فقط برای نقش SystemAdministrator مجاز است }
   /api/command-catalog:
     get:
       tags: [Commands]
