@@ -43,13 +43,32 @@ public sealed class MeterLoadTests
             throw new InvalidOperationException("Meter load test only accepts the dedicated local Docker test environment.");
 
         const int meterCount = 5000;
-        const int mixedRateDurationSeconds = 20;
-        const int expectedReportCount = 14500;
+        int mixedRateDurationSeconds = ReadLoadSetting("TEST_METER_LOAD_DURATION_SECONDS", 20, 20, 120);
+        int fastCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_FAST_CADENCE_SECONDS", 5, 1, 60);
+        int mediumCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_MEDIUM_CADENCE_SECONDS", 10, 1, 60);
+        int slowCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_SLOW_CADENCE_SECONDS", 20, 1, 120);
+        int fastMeterCount = ReadLoadSetting("TEST_METER_LOAD_FAST_METER_COUNT", 1000, 0, meterCount);
+        int mediumMeterCount = ReadLoadSetting(
+            "TEST_METER_LOAD_MEDIUM_METER_COUNT", 1500, 0, meterCount - fastMeterCount);
+        int slowMeterCount = meterCount - fastMeterCount - mediumMeterCount;
+        int parallelHandshakes = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_HANDSHAKES", 40, 1, 100);
+        int parallelReports = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_REPORTS", 250, 1, 500);
+        if (mixedRateDurationSeconds % fastCadenceSeconds != 0 ||
+            mixedRateDurationSeconds % mediumCadenceSeconds != 0 ||
+            mixedRateDurationSeconds % slowCadenceSeconds != 0)
+        {
+            throw new InvalidOperationException(
+                "Load duration must be divisible by each configured report cadence.");
+        }
+        int expectedReportCount = meterCount +
+            fastMeterCount * (mixedRateDurationSeconds / fastCadenceSeconds) +
+            mediumMeterCount * (mixedRateDurationSeconds / mediumCadenceSeconds) +
+            slowMeterCount * (mixedRateDurationSeconds / slowCadenceSeconds);
+        if (expectedReportCount > 50_000)
+            throw new InvalidOperationException("This isolated load profile is limited to 50,000 reports per run.");
         // Bound database-heavy handshake bursts; connection count is still verified at 5000.
-        const int parallelHandshakes = 40;
-        const int parallelReports = 250;
         const int timeoutSeconds = 300;
-        const int expectedReconnectCount = expectedReportCount - meterCount;
+        int expectedReconnectCount = expectedReportCount - meterCount;
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(connectionString, db => db.UseNodaTime())
             .Options;
@@ -158,16 +177,22 @@ public sealed class MeterLoadTests
                 });
 
             var mixedRateStart = Stopwatch.GetTimestamp();
-            for (var elapsedSeconds = 5; elapsedSeconds <= mixedRateDurationSeconds; elapsedSeconds += 5)
+            for (var elapsedSeconds = 1; elapsedSeconds <= mixedRateDurationSeconds; elapsedSeconds++)
             {
                 var remaining = TimeSpan.FromSeconds(elapsedSeconds) - Stopwatch.GetElapsedTime(mixedRateStart);
                 if (remaining > TimeSpan.Zero)
                     await Task.Delay(remaining, timeout.Token);
 
-                var dueMeters = Enumerable.Range(0, meterCount).Where(index =>
-                    index < 1000 ||
-                    (elapsedSeconds % 10 == 0 && index is >= 1000 and < 2500) ||
-                    (elapsedSeconds == 20 && index >= 2500)).ToArray();
+                var dueMeters = new List<int>();
+                if (elapsedSeconds % fastCadenceSeconds == 0)
+                    dueMeters.AddRange(Enumerable.Range(0, fastMeterCount));
+                if (elapsedSeconds % mediumCadenceSeconds == 0)
+                    dueMeters.AddRange(Enumerable.Range(fastMeterCount, mediumMeterCount));
+                if (elapsedSeconds % slowCadenceSeconds == 0)
+                    dueMeters.AddRange(Enumerable.Range(fastMeterCount + mediumMeterCount, slowMeterCount));
+                if (dueMeters.Count == 0)
+                    continue;
+
                 await Parallel.ForEachAsync(dueMeters,
                     new ParallelOptions { MaxDegreeOfParallelism = parallelHandshakes, CancellationToken = timeout.Token },
                     async (index, cancellationToken) =>
@@ -231,6 +256,10 @@ public sealed class MeterLoadTests
                 $"handshakes_per_second={meterCount / handshakeTimer.Elapsed.TotalSeconds:F1} " +
                 $"handshake_p50_ms={Percentile(handshakeLatencies, 0.50):F1} handshake_p95_ms={Percentile(handshakeLatencies, 0.95):F1} " +
                 $"mixed_rate_target_seconds={mixedRateDurationSeconds} mixed_rate_elapsed_seconds={mixedRateElapsedSeconds:F1} " +
+                $"fast_meters={fastMeterCount} fast_cadence_seconds={fastCadenceSeconds} " +
+                $"medium_meters={mediumMeterCount} medium_cadence_seconds={mediumCadenceSeconds} " +
+                $"slow_meters={slowMeterCount} slow_cadence_seconds={slowCadenceSeconds} " +
+                $"parallel_handshakes={parallelHandshakes} parallel_reports={parallelReports} " +
                 $"reports_expected={expectedReportCount} " +
                 $"reconnect_handshakes={expectedReconnectCount} " +
                 $"reconnect_handshakes_per_second={expectedReconnectCount / mixedRateElapsedSeconds:F1} " +
@@ -273,6 +302,18 @@ public sealed class MeterLoadTests
     private static string Required(string name) =>
         Environment.GetEnvironmentVariable(name)
         ?? throw new InvalidOperationException($"{name} is required for the isolated load test.");
+
+    private static int ReadLoadSetting(string name, int defaultValue, int minimum, int maximum)
+    {
+        var value = Environment.GetEnvironmentVariable(name);
+        if (value is null)
+            return defaultValue;
+
+        if (!int.TryParse(value, out var parsed) || parsed < minimum || parsed > maximum)
+            throw new InvalidOperationException($"{name} must be an integer from {minimum} to {maximum}.");
+
+        return parsed;
+    }
 
     private static async Task ObserveLoadMetricsAsync(
         string connectionString, string spoolRoot, CancellationToken cancellationToken,
