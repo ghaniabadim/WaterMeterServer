@@ -135,6 +135,31 @@ public sealed class FrameParserBoundaryTests
     }
 
     [Fact]
+    public void TryParse_DoesNotThrowForDeterministicRandomFramesWithValidCrc()
+    {
+        var parser = CreateParser();
+        var random = new Random(0x5E5510);
+
+        for (int iteration = 0; iteration < 2_000; iteration++)
+        {
+            int blockCount = random.Next(1, 9);
+            int totalLength = 10 + blockCount * 16;
+            byte[] raw = new byte[totalLength];
+            random.NextBytes(raw);
+            raw[0] = 0x68;
+            raw[4] = (byte)totalLength;
+            ushort crc = Crc16.Calculate(raw.AsSpan(5, raw.Length - 8));
+            raw[^3] = (byte)(crc >> 8);
+            raw[^2] = (byte)crc;
+            raw[^1] = 0x16;
+
+            Exception? exception = Record.Exception(() => ParseOne(parser, raw));
+            Assert.True(exception is null,
+                $"Iteration {iteration} threw {exception?.GetType().Name}: {exception?.Message}");
+        }
+    }
+
+    [Fact]
     public void Crc16_MatchesAppendixCAlgorithmVector()
     {
         Assert.Equal(0x31C3, Crc16.Calculate("123456789"u8));
@@ -142,4 +167,10 @@ public sealed class FrameParserBoundaryTests
 
     private static FrameParser CreateParser() =>
         new(new AesCryptoService(AesKey));
+
+    private static void ParseOne(FrameParser parser, byte[] raw)
+    {
+        var buffer = new ReadOnlySequence<byte>(raw);
+        parser.TryParse(ref buffer, out _, out _, out _);
+    }
 }
