@@ -41,7 +41,7 @@ docker compose exec -T postgres sh -c \
 docker compose down
 ```
 
-این dump فقط PostgreSQL را پوشش می‌دهد؛ volumeهای `firmware-data` و `telemetry-spool` جدا هستند. راهبرد backup/restore هماهنگ و آزموده‌شده برای دیتابیس و این volumeها هنوز آمادهٔ تحویل عملیاتی نیست. فایل dump ممکن است دادهٔ حساس داشته باشد؛ آن را در Git یا پوشهٔ اشتراکی commit نکنید.
+این dump فقط PostgreSQL را پوشش می‌دهد؛ volumeهای `firmware-data` و `telemetry-spool` جدا هستند. برای تمرین محلیِ بازیابی هر سه جزء در volumeهای مستقل و disposable، `./scripts/test-local-backup-restore.sh` را اجرا کنید. این اسکریپت PostgreSQL ساختگی را dump می‌گیرد، markerها را از volumeهای spool و firmware آرشیو می‌کند، هر سه را به volumeهای تازه برمی‌گرداند و markerها را می‌خواند؛ cleanup فقط container، network و volumeهای دارای شناسهٔ یکتای همان اجرا را حذف می‌کند. آزمون، انتقال پایهٔ artifactها را بررسی می‌کند، اما سازگاری زمانی backup زندهٔ دیتابیس با spool/firmware، حجم واقعی، مجوزها، کلیدها، restore عملیاتی یا rollback نسخه را اثبات نمی‌کند. راهبرد backup/restore هماهنگ و آزموده‌شده برای تحویل عملیاتی هنوز آماده نیست. فایل dump ممکن است دادهٔ حساس داشته باشد؛ آن را در Git یا پوشهٔ اشتراکی commit نکنید.
 
 ## Rollback و recovery
 
