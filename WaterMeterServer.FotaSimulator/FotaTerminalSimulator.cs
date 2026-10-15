@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Binary;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Infrastructure.Security;
 using WaterMeterServer.Protocol;
@@ -36,6 +37,12 @@ namespace WaterMeterServer.FotaSimulator
                 if (_options.Scenario is SimulationScenario.ReadCommand)
                 {
                     await RunReadCommandAsync(timeout.Token);
+                    return;
+                }
+
+                if (_options.Scenario is SimulationScenario.MalformedReport)
+                {
+                    await RunMalformedReportAsync(timeout.Token);
                     return;
                 }
 
@@ -270,6 +277,75 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             _log($"Read response accepted for object 0x{requestedObjectId:X4}; server ended the session normally.");
+        }
+
+        private async Task RunMalformedReportAsync(CancellationToken cancellationToken)
+        {
+            using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);
+            NetworkStream stream = client.GetStream();
+            byte mid = NextMid();
+            byte[] report = BuildReport(mid);
+            byte[] malformed = ApplyFault(report, mid, _options.FaultMode);
+            await SendAsync(stream, malformed, cancellationToken);
+            _log($"Malformed report sent with fault={_options.FaultMode}.");
+
+            using var quietPeriod = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            quietPeriod.CancelAfter(TimeSpan.FromMilliseconds(500));
+            try
+            {
+                var response = await ReadFrameAsync(stream, quietPeriod.Token);
+                throw new InvalidDataException(
+                    $"Server responded to a malformed report with control 0x{response.Control:X2}.");
+            }
+            catch (OperationCanceledException) when (
+                !cancellationToken.IsCancellationRequested && quietPeriod.IsCancellationRequested)
+            {
+                _log("No server response received for malformed report, as expected.");
+            }
+            catch (EndOfStreamException)
+            {
+                _log("Server closed the connection after the malformed report, as expected.");
+            }
+        }
+
+        private byte[] ApplyFault(byte[] validReport, byte mid, FrameFaultMode faultMode)
+        {
+            if (faultMode == FrameFaultMode.InvalidPadding)
+            {
+                byte[] ciphertext;
+                using (Aes aes = Aes.Create())
+                {
+                    aes.Key = Convert.FromHexString(_options.AesKey);
+                    aes.Mode = CipherMode.ECB;
+                    aes.Padding = PaddingMode.None;
+                    using var encryptor = aes.CreateEncryptor();
+                    ciphertext = encryptor.TransformFinalBlock(new byte[16], 0, 16);
+                }
+
+                return WrapPacket(
+                    ProtocolConstants.TypeTransport,
+                    mid,
+                    ProtocolConstants.ControlReporting,
+                    ciphertext);
+            }
+
+            byte[] malformed = validReport.ToArray();
+            switch (faultMode)
+            {
+                case FrameFaultMode.BadCrc:
+                    malformed[^3] ^= 0x01;
+                    break;
+                case FrameFaultMode.BadLength:
+                    BinaryPrimitives.WriteUInt16BigEndian(malformed.AsSpan(3, 2), ushort.MaxValue);
+                    break;
+                case FrameFaultMode.BadTail:
+                    malformed[^1] ^= 0x01;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(faultMode));
+            }
+
+            return malformed;
         }
 
         private async Task ReportInstallationResultAsync(

@@ -7,7 +7,16 @@ namespace WaterMeterServer.FotaSimulator
         Resume,
         DownloadFailure,
         InstallFailure,
-        ReadCommand
+        ReadCommand,
+        MalformedReport
+    }
+
+    public enum FrameFaultMode
+    {
+        BadCrc,
+        BadLength,
+        BadTail,
+        InvalidPadding
     }
 
     public sealed class SimulatorOptions
@@ -23,6 +32,7 @@ namespace WaterMeterServer.FotaSimulator
         public byte[] CommandResponsePayload { get; private set; } = [0x01];
         public int SocketWriteChunkSize { get; private set; }
         public int SocketWriteDelayMilliseconds { get; private set; }
+        public FrameFaultMode FaultMode { get; private set; } = FrameFaultMode.BadCrc;
 
         public static SimulatorOptions Create(
             string host,
@@ -35,7 +45,8 @@ namespace WaterMeterServer.FotaSimulator
             ushort commandObjectId = 0x70DA,
             byte[]? commandResponsePayload = null,
             int socketWriteChunkSize = 0,
-            int socketWriteDelayMilliseconds = 0)
+            int socketWriteDelayMilliseconds = 0,
+            FrameFaultMode faultMode = FrameFaultMode.BadCrc)
         {
             var options = new SimulatorOptions
             {
@@ -49,7 +60,8 @@ namespace WaterMeterServer.FotaSimulator
                 CommandObjectId = commandObjectId,
                 CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01],
                 SocketWriteChunkSize = socketWriteChunkSize,
-                SocketWriteDelayMilliseconds = socketWriteDelayMilliseconds
+                SocketWriteDelayMilliseconds = socketWriteDelayMilliseconds,
+                FaultMode = faultMode
             };
 
             Validate(options);
@@ -89,7 +101,8 @@ namespace WaterMeterServer.FotaSimulator
                 CommandObjectId = ParseHexUShort(Get(values, "object-id"), 0x70DA),
                 CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01]),
                 SocketWriteChunkSize = ParseInt(Get(values, "socket-write-chunk-size"), 0, "socket-write-chunk-size"),
-                SocketWriteDelayMilliseconds = ParseInt(Get(values, "socket-write-delay-ms"), 0, "socket-write-delay-ms")
+                SocketWriteDelayMilliseconds = ParseInt(Get(values, "socket-write-delay-ms"), 0, "socket-write-delay-ms"),
+                FaultMode = ParseFaultMode(Get(values, "fault-mode"))
             };
 
             Validate(options);
@@ -143,6 +156,8 @@ namespace WaterMeterServer.FotaSimulator
                 throw new ArgumentOutOfRangeException(nameof(options.SocketWriteChunkSize));
             if (options.SocketWriteDelayMilliseconds is < 0 or > 1000)
                 throw new ArgumentOutOfRangeException(nameof(options.SocketWriteDelayMilliseconds));
+            if (!Enum.IsDefined(options.FaultMode))
+                throw new ArgumentOutOfRangeException(nameof(options.FaultMode));
         }
 
         private static string? Get(Dictionary<string, string> values, string key)
@@ -172,8 +187,21 @@ namespace WaterMeterServer.FotaSimulator
                 "download-failure" => SimulationScenario.DownloadFailure,
                 "install-failure" => SimulationScenario.InstallFailure,
                 "read-command" => SimulationScenario.ReadCommand,
+                "malformed-report" => SimulationScenario.MalformedReport,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, or read-command.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, or malformed-report.")
+            };
+        }
+
+        private static FrameFaultMode ParseFaultMode(string? value)
+        {
+            return value?.ToLowerInvariant() switch
+            {
+                null or "crc" => FrameFaultMode.BadCrc,
+                "length" => FrameFaultMode.BadLength,
+                "tail" => FrameFaultMode.BadTail,
+                "padding" => FrameFaultMode.InvalidPadding,
+                _ => throw new ArgumentException("Fault mode must be crc, length, tail, or padding.")
             };
         }
 

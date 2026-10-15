@@ -84,6 +84,32 @@ public sealed class FotaSimulatorTests
     }
 
     [Theory]
+    [InlineData(FrameFaultMode.BadCrc, "CRC mismatch")]
+    [InlineData(FrameFaultMode.BadLength, "Invalid frame length: 65535")]
+    [InlineData(FrameFaultMode.BadTail, "Invalid frame tail")]
+    [InlineData(FrameFaultMode.InvalidPadding, "AES payload decryption failed")]
+    public async Task MalformedReportScenarioEmitsFramesRejectedByProtocolParser(
+        FrameFaultMode faultMode,
+        string expectedFailure)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var parserPeer = VerifyMalformedReportAsync(listener, timeout.Token);
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 5,
+            SimulationScenario.MalformedReport, faultMode: faultMode);
+
+        await new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token);
+        var failureReason = await parserPeer.WaitAsync(timeout.Token);
+
+        Assert.Contains(expectedFailure, failureReason, StringComparison.Ordinal);
+        Assert.Contains(output, line => line.Contains("No server response received", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(SimulationScenario.Success, 0x01, 0x05)]
     [InlineData(SimulationScenario.CrcRetry, 0x01, 0x05)]
     [InlineData(SimulationScenario.Resume, 0x02, 0x05)]
@@ -120,6 +146,7 @@ public sealed class FotaSimulatorTests
     [InlineData("download-failure")]
     [InlineData("install-failure")]
     [InlineData("read-command")]
+    [InlineData("malformed-report")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -169,6 +196,36 @@ public sealed class FotaSimulatorTests
 
         var endFrame = builder.BuildEndFrameResponse(sessionId, failureReport.Mid, 2, 0);
         await stream.WriteAsync(endFrame, cancellationToken);
+    }
+
+    private static async Task<string> VerifyMalformedReportAsync(
+        TcpListener listener,
+        CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        await stream.WriteAsync(
+            ((IProtocolBuilder)builder).BuildHandshakeResponse(
+                handshake.Mid, 0x1234ABCD, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess),
+            cancellationToken);
+
+        using var received = new MemoryStream();
+        var buffer = new byte[512];
+        while (true)
+        {
+            int count = await stream.ReadAsync(buffer, cancellationToken);
+            if (count == 0)
+                break;
+            received.Write(buffer, 0, count);
+        }
+
+        var input = new ReadOnlySequence<byte>(received.ToArray());
+        Assert.False(parser.TryParse(ref input, out _, out _, out var failureReason));
+        return Assert.IsType<string>(failureReason);
     }
 
     private static async Task ServeReadCommandAsync(TcpListener listener, CancellationToken cancellationToken)

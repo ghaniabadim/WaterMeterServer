@@ -52,6 +52,13 @@ Supported scenarios:
 - `download-failure`
 - `install-failure`
 - `read-command`
+- `malformed-report`
+
+`malformed-report` completes the handshake, then sends an invalid report frame
+and expects the server to stay silent or close the connection. Select the
+fault with `--fault-mode crc|length|tail|padding` (default: `crc`). This is
+useful with an isolated test server; the protocol test suite also checks each
+fault against the server frame parser over loopback TCP.
 
 For `read-command`, queue exactly one read command for the meter before starting
 the simulator. The default object is `70DA` with response payload `01`. In the
