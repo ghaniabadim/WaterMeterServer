@@ -802,6 +802,58 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Bulk_telemetry_persistence_keeps_legacy_identity_scoped_to_device_and_time()
+    {
+        long firstDeviceId;
+        long secondDeviceId;
+        var time = Instant.FromUtc(2026, 10, 13, 12, 0);
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var first = new Device { SerialNumber = $"legacy-a-{Guid.NewGuid():N}" };
+            var second = new Device { SerialNumber = $"legacy-b-{Guid.NewGuid():N}" };
+            seed.Devices.AddRange(first, second);
+            await seed.SaveChangesAsync();
+            firstDeviceId = first.Id;
+            secondDeviceId = second.Id;
+            seed.TelemetryRecords.Add(new TelemetryRecord
+            {
+                DeviceId = firstDeviceId, ReportId = null, RecordedAt = time,
+                TerminalTime = time, PositiveCumulative = 10
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var worker = new WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor(
+                null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WaterMeterServer.Application.BackgroundWorkers.TelemetryBatchProcessor>.Instance,
+                null!, new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+            await using (var db = new WaterMeterDbContext(CreateOptions()))
+            {
+                await worker.PersistBatchAsync(db,
+                [
+                    new TelemetryRecord { DeviceId = firstDeviceId, ReportId = "new-id-for-legacy-replay",
+                        RecordedAt = time, TerminalTime = time, PositiveCumulative = 10 },
+                    new TelemetryRecord { DeviceId = secondDeviceId, ReportId = "different-device-same-time",
+                        RecordedAt = time, TerminalTime = time, PositiveCumulative = 20 }
+                ], CancellationToken.None);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            Assert.Equal(1, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == firstDeviceId));
+            Assert.Equal(1, await verify.TelemetryRecords.CountAsync(x => x.DeviceId == secondDeviceId));
+            Assert.Equal(0, await verify.HourlyWaterUsages.CountAsync(x => x.DeviceId == firstDeviceId));
+            Assert.Equal(1, (await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == secondDeviceId)).SampleCount);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == firstDeviceId || x.Id == secondDeviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Durable_spool_replay_after_commit_before_ack_survives_restart_without_double_aggregation()
     {
         var serial = $"spool-replay-{Guid.NewGuid():N}";

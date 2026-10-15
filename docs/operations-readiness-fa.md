@@ -64,7 +64,7 @@ rollback نسخهٔ برنامه باید با سازگاری schema بررسی 
 
 ## خروجی‌های معتبر و باز
 
-- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶، پس از migration و job retention: Protocol **۱۵۸/۱۵۸**، Infrastructure **۱۸/۱۸** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود. آخرین اجرای مستقل load با report concurrency=۵۰۰ تعداد **۱۴۵۰۰** گزارش را بدون خطا ثبت کرد، اما کندتر از concurrency=۴۰۰ بود. آزمون migration، نبود اختلاف EF model با snapshot و اجرای پاکسازی روی ردیف‌های synthetic را پوشش می‌دهد.
+- آخرین آزمون Compose استاندارد در ۱۵ اکتبر ۲۰۲۶، پس از بهینه‌سازی batch persist: Protocol **۱۵۸/۱۵۸**، Infrastructure **۱۹/۱۹** و E2E **۵/۵**؛ آزمون load اختیاری در اجرای استاندارد skip می‌شود و با wrapper مستقل اجرا می‌شود. اجرای load هم‌بار report concurrency=۵۰۰، ۱۴۵۰۰ گزارش را بدون خطا ثبت کرد؛ persist از **۸۱٫۶/s** به **۱۲۶٫۰/s** و drain از **۳۹٫۶۹s** به **۶٫۷۸s** رسید، اما cycle p95 از **۲۹۱۹٫۲ms** به **۴۱۶۰٫۸ms** بدتر شد و schedule **۷۲٫۳s** باقی ماند. این تغییر backlog را بهتر تخلیه می‌کند اما هدف cadence محقق نشده است. آزمون migration و پاکسازی روی ردیف‌های synthetic را پوشش می‌دهد.
 - دستور Compose load: `./scripts/run-docker-load-test.sh`. این wrapper فقط container/volumeهای دارای project `aria-sanjesh-mdm-load` را reset می‌کند.
 - migration اولیه فقط DB خالی را پوشش می‌دهد؛ upgrade legacy، تعیین دوره‌های retention از سوی مالک داده، exporter/alerting، pool utilization واقعی در process Worker، backup کامل همهٔ volumeها و rollback نسخه در production باز هستند.
 - تصمیم retry روی اتصال read ساکت هنوز نیازمند انتخاب محصول است. تا آن تصمیم، رفتار فعلی با فریم بعدی کنتور می‌ماند.

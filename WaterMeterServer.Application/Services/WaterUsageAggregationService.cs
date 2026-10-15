@@ -12,93 +12,80 @@ namespace WaterMeterServer.Application.Services
             IReadOnlyCollection<TelemetryRecord> records,
             CancellationToken cancellationToken = default)
         {
-            foreach (var group in records
+            var validRecords = records
                 .Where(x => x.PositiveCumulative >= 0 && x.ReverseCumulative >= 0)
-                .GroupBy(x => x.DeviceId))
-            {
-                await AggregateHourlyAsync(db, group, cancellationToken);
-                await AggregateDailyAsync(db, group, cancellationToken);
-                await AggregateMonthlyAsync(db, group, cancellationToken);
-            }
-        }
+                .ToArray();
+            if (validRecords.Length == 0) return;
 
-        private static async Task AggregateHourlyAsync(
-            WaterMeterDbContext db,
-            IEnumerable<TelemetryRecord> records,
-            CancellationToken cancellationToken)
-        {
-            foreach (var group in records.GroupBy(x => TruncateToHour(x.RecordedAt)))
+            var deviceIds = validRecords.Select(x => x.DeviceId).Distinct().ToArray();
+            var hourlyGroups = validRecords
+                .GroupBy(x => new HourlyKey(x.DeviceId, TruncateToHour(x.RecordedAt)))
+                .ToArray();
+            var hourStarts = hourlyGroups.Select(x => x.Key.HourStart).Distinct().ToArray();
+            var hourlyRows = await db.HourlyWaterUsages
+                .Where(x => deviceIds.Contains(x.DeviceId) && hourStarts.Contains(x.HourStart))
+                .ToDictionaryAsync(x => new HourlyKey(x.DeviceId, x.HourStart), cancellationToken);
+            foreach (var group in hourlyGroups)
             {
-                var deviceId = group.First().DeviceId;
-                var row = await db.HourlyWaterUsages
-                    .SingleOrDefaultAsync(
-                        x => x.DeviceId == deviceId && x.HourStart == group.Key,
-                        cancellationToken);
-                if (row == null)
+                if (!hourlyRows.TryGetValue(group.Key, out var row))
                 {
-                    row = new HourlyWaterUsage
-                    {
-                        DeviceId = deviceId,
-                        HourStart = group.Key
-                    };
+                    row = new HourlyWaterUsage { DeviceId = group.Key.DeviceId, HourStart = group.Key.HourStart };
                     db.HourlyWaterUsages.Add(row);
+                    hourlyRows.Add(group.Key, row);
                 }
-
                 Apply(row, group);
             }
-        }
 
-        private static async Task AggregateDailyAsync(
-            WaterMeterDbContext db,
-            IEnumerable<TelemetryRecord> records,
-            CancellationToken cancellationToken)
-        {
-            foreach (var group in records.GroupBy(x => ToUtcDate(x.RecordedAt)))
+            var dailyGroups = validRecords
+                .GroupBy(x => new DailyKey(x.DeviceId, ToUtcDate(x.RecordedAt)))
+                .ToArray();
+            var usageDates = dailyGroups.Select(x => x.Key.UsageDate).Distinct().ToArray();
+            var dailyRows = await db.DailyWaterUsages
+                .Where(x => deviceIds.Contains(x.DeviceId) && usageDates.Contains(x.UsageDate))
+                .ToDictionaryAsync(x => new DailyKey(x.DeviceId, x.UsageDate), cancellationToken);
+            foreach (var group in dailyGroups)
             {
-                var deviceId = group.First().DeviceId;
-                var row = await db.DailyWaterUsages
-                    .SingleOrDefaultAsync(
-                        x => x.DeviceId == deviceId && x.UsageDate == group.Key,
-                        cancellationToken);
-                if (row == null)
+                if (!dailyRows.TryGetValue(group.Key, out var row))
                 {
-                    row = new DailyWaterUsage { DeviceId = deviceId, UsageDate = group.Key };
+                    row = new DailyWaterUsage { DeviceId = group.Key.DeviceId, UsageDate = group.Key.UsageDate };
                     db.DailyWaterUsages.Add(row);
+                    dailyRows.Add(group.Key, row);
                 }
-
                 Apply(row, group);
             }
-        }
 
-        private static async Task AggregateMonthlyAsync(
-            WaterMeterDbContext db,
-            IEnumerable<TelemetryRecord> records,
-            CancellationToken cancellationToken)
-        {
-            foreach (var group in records.GroupBy(x =>
-                new { x.RecordedAt.InUtc().Year, Month = x.RecordedAt.InUtc().Month }))
+            var monthlyGroups = validRecords
+                .GroupBy(x =>
+                {
+                    var date = x.RecordedAt.InUtc();
+                    return new MonthlyKey(x.DeviceId, date.Year, date.Month);
+                })
+                .ToArray();
+            var years = monthlyGroups.Select(x => x.Key.UsageYear).Distinct().ToArray();
+            var months = monthlyGroups.Select(x => x.Key.UsageMonth).Distinct().ToArray();
+            var monthlyRows = await db.MonthlyWaterUsages
+                .Where(x => deviceIds.Contains(x.DeviceId) && years.Contains(x.UsageYear) && months.Contains(x.UsageMonth))
+                .ToDictionaryAsync(x => new MonthlyKey(x.DeviceId, x.UsageYear, x.UsageMonth), cancellationToken);
+            foreach (var group in monthlyGroups)
             {
-                var deviceId = group.First().DeviceId;
-                var row = await db.MonthlyWaterUsages
-                    .SingleOrDefaultAsync(
-                        x => x.DeviceId == deviceId &&
-                             x.UsageYear == group.Key.Year &&
-                             x.UsageMonth == group.Key.Month,
-                        cancellationToken);
-                if (row == null)
+                if (!monthlyRows.TryGetValue(group.Key, out var row))
                 {
                     row = new MonthlyWaterUsage
                     {
-                        DeviceId = deviceId,
-                        UsageYear = group.Key.Year,
-                        UsageMonth = group.Key.Month
+                        DeviceId = group.Key.DeviceId,
+                        UsageYear = group.Key.UsageYear,
+                        UsageMonth = group.Key.UsageMonth
                     };
                     db.MonthlyWaterUsages.Add(row);
+                    monthlyRows.Add(group.Key, row);
                 }
-
                 Apply(row, group);
             }
         }
+
+        private readonly record struct HourlyKey(long DeviceId, Instant HourStart);
+        private readonly record struct DailyKey(long DeviceId, LocalDate UsageDate);
+        private readonly record struct MonthlyKey(long DeviceId, int UsageYear, int UsageMonth);
 
         private static void Apply<T>(T row, IEnumerable<TelemetryRecord> source)
             where T : class

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -7,6 +8,7 @@ using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Application.Services;
 using WaterMeterServer.Protocol;
 using System.Diagnostics.Metrics;
+using System.Linq.Expressions;
 using System.Text;
 
 namespace WaterMeterServer.Application.BackgroundWorkers
@@ -97,11 +99,33 @@ namespace WaterMeterServer.Application.BackgroundWorkers
                 record.ReportId ??= ReportIdentity.Create(record.DeviceId, 0x70F2,
                     Encoding.UTF8.GetBytes($"{record.TerminalTime}:{record.PositiveCumulative:R}:{record.ReverseCumulative:R}:{record.InstantaneousFlow:R}"));
             }
-            foreach (var record in records.DistinctBy(record => record.ReportId))
-                if (!await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
-                        db.TelemetryRecords, existing => existing.ReportId == record.ReportId ||
-                        (existing.ReportId == null && existing.DeviceId == record.DeviceId && existing.RecordedAt == record.RecordedAt), cancellationToken))
-                    pending.Add(record);
+            var distinctRecords = records.DistinctBy(record => record.ReportId).ToArray();
+            var reportIds = distinctRecords.Select(record => record.ReportId!).ToArray();
+            var existingReportIds = await db.TelemetryRecords.AsNoTracking()
+                .Where(existing => existing.ReportId != null && reportIds.Contains(existing.ReportId))
+                .Select(existing => existing.ReportId!)
+                .ToHashSetAsync(cancellationToken);
+
+            var legacyCandidates = distinctRecords
+                .Where(record => !existingReportIds.Contains(record.ReportId!))
+                .ToArray();
+            var existingLegacyKeys = new HashSet<(long DeviceId, NodaTime.Instant RecordedAt)>();
+            if (legacyCandidates.Length > 0)
+            {
+                var legacyPredicate = BuildLegacyKeyPredicate(legacyCandidates);
+                var legacyRows = await db.TelemetryRecords.AsNoTracking()
+                    .Where(existing => existing.ReportId == null)
+                    .Where(legacyPredicate)
+                    .Select(existing => new { existing.DeviceId, existing.RecordedAt })
+                    .ToListAsync(cancellationToken);
+                existingLegacyKeys = legacyRows
+                    .Select(existing => (existing.DeviceId, existing.RecordedAt))
+                    .ToHashSet();
+            }
+
+            pending.AddRange(distinctRecords.Where(record =>
+                !existingReportIds.Contains(record.ReportId!) &&
+                !existingLegacyKeys.Contains((record.DeviceId, record.RecordedAt))));
 
             if (pending.Count > 0)
             {
@@ -111,6 +135,23 @@ namespace WaterMeterServer.Application.BackgroundWorkers
             }
             await transaction.CommitAsync(cancellationToken);
             PersistenceLatency.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+        }
+
+        private static Expression<Func<WaterMeterServer.Domain.Entities.TelemetryRecord, bool>>
+            BuildLegacyKeyPredicate(IReadOnlyCollection<WaterMeterServer.Domain.Entities.TelemetryRecord> records)
+        {
+            var parameter = Expression.Parameter(typeof(WaterMeterServer.Domain.Entities.TelemetryRecord), "record");
+            var deviceId = Expression.Property(parameter, nameof(WaterMeterServer.Domain.Entities.TelemetryRecord.DeviceId));
+            var recordedAt = Expression.Property(parameter, nameof(WaterMeterServer.Domain.Entities.TelemetryRecord.RecordedAt));
+            Expression body = Expression.Constant(false);
+            foreach (var record in records)
+            {
+                var sameDevice = Expression.Equal(deviceId, Expression.Constant(record.DeviceId));
+                var sameTime = Expression.Equal(recordedAt, Expression.Constant(record.RecordedAt));
+                body = Expression.OrElse(body, Expression.AndAlso(sameDevice, sameTime));
+            }
+
+            return Expression.Lambda<Func<WaterMeterServer.Domain.Entities.TelemetryRecord, bool>>(body, parameter);
         }
     }
 }
