@@ -52,7 +52,8 @@ public sealed class FotaSimulatorTests
         var output = new List<string>();
         var options = SimulatorOptions.Create(
             IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 10,
-            SimulationScenario.ReadCommand, 0x70DA, [0x02]);
+            SimulationScenario.ReadCommand, 0x70DA, [0x02], socketWriteChunkSize: 2,
+            socketWriteDelayMilliseconds: 1);
 
         try
         {
@@ -66,6 +67,20 @@ public sealed class FotaSimulatorTests
         {
             timeout.Cancel();
         }
+    }
+
+    [Fact]
+    public void SimulatorOptions_ConfigureFragmentedSocketWrites()
+    {
+        var options = SimulatorOptions.Parse([
+            "--meter-id", "000000000001",
+            "--key", AesKey,
+            "--scenario", "read-command",
+            "--socket-write-chunk-size", "2",
+            "--socket-write-delay-ms", "1"]);
+
+        Assert.Equal(2, options.SocketWriteChunkSize);
+        Assert.Equal(1, options.SocketWriteDelayMilliseconds);
     }
 
     [Theory]

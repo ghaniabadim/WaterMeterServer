@@ -612,6 +612,7 @@ public sealed class PostgresMigrationIntegrationTests
     [Fact]
     public async Task Durable_spool_recovers_large_backlog_after_database_outage_and_restart()
     {
+        await DropStaleSlowTelemetryArtifactsAsync();
         const int backlogSize = 150;
         var serial = $"spool-backlog-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-spool-backlog-{Guid.NewGuid():N}");
@@ -715,6 +716,7 @@ public sealed class PostgresMigrationIntegrationTests
     [Fact]
     public async Task Slow_database_timeout_keeps_spooled_record_until_retry_succeeds()
     {
+        await DropStaleSlowTelemetryArtifactsAsync();
         var serial = $"slow-db-spool-{Guid.NewGuid():N}";
         var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-slow-db-spool-{Guid.NewGuid():N}");
         var suffix = Guid.NewGuid().ToString("N");
@@ -740,7 +742,7 @@ public sealed class PostgresMigrationIntegrationTests
                     CREATE FUNCTION public.{{functionName}}() RETURNS trigger
                     LANGUAGE plpgsql AS $$
                     BEGIN
-                        PERFORM pg_sleep(2);
+                        PERFORM pg_sleep(5);
                         RETURN NEW;
                     END;
                     $$;
@@ -760,7 +762,7 @@ public sealed class PostgresMigrationIntegrationTests
                 TerminalTime = at,
                 PositiveCumulative = 88
             });
-            var shortTimeout = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 1 }.ConnectionString;
+            var shortTimeout = new NpgsqlConnectionStringBuilder(ConnectionString) { CommandTimeout = 3 }.ConnectionString;
             var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
                 .UseNpgsql(shortTimeout, provider => provider.UseNodaTime())
                 .Options;
@@ -789,6 +791,14 @@ public sealed class PostgresMigrationIntegrationTests
                 await retryObserved.Task.WaitAsync(TimeSpan.FromSeconds(15));
                 Assert.Single(Directory.GetFiles(spoolPath, "*.json"));
                 await DropSlowTelemetryTriggerAsync(triggerName, functionName);
+                await using (var triggerCheck = new NpgsqlConnection(ConnectionString))
+                {
+                    await triggerCheck.OpenAsync();
+                    await using var command = triggerCheck.CreateCommand();
+                    command.CommandText = "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = @name AND NOT tgisinternal)";
+                    command.Parameters.AddWithValue("name", triggerName);
+                    Assert.False((bool)(await command.ExecuteScalarAsync())!);
+                }
 
                 var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(20);
                 while (Directory.GetFiles(spoolPath, "*.json").Length != 0 && DateTime.UtcNow < deadline)
@@ -922,6 +932,32 @@ public sealed class PostgresMigrationIntegrationTests
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
         command.CommandText = $"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE;";
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private static async Task DropStaleSlowTelemetryArtifactsAsync()
+    {
+        await using var connection = new NpgsqlConnection(ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            DO $cleanup$
+            DECLARE artifact RECORD;
+            BEGIN
+                FOR artifact IN
+                    SELECT trigger.tgname, procedure.proname
+                    FROM pg_trigger AS trigger
+                    JOIN pg_proc AS procedure ON procedure.oid = trigger.tgfoid
+                    WHERE trigger.tgrelid = 'public.telemetry_records'::regclass
+                      AND trigger.tgname LIKE 'slow_telemetry_%'
+                      AND NOT trigger.tgisinternal
+                LOOP
+                    EXECUTE format('DROP TRIGGER %I ON public.telemetry_records', artifact.tgname);
+                    EXECUTE format('DROP FUNCTION IF EXISTS public.%I()', artifact.proname);
+                END LOOP;
+            END
+            $cleanup$;
+            """;
         await command.ExecuteNonQueryAsync();
     }
 

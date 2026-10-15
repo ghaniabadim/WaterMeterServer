@@ -605,13 +605,29 @@ namespace WaterMeterServer.FotaSimulator
                 plaintext);
         }
 
-        private static async Task SendAsync(
+        private async Task SendAsync(
             NetworkStream stream,
             byte[] packet,
             CancellationToken cancellationToken)
         {
-            await stream.WriteAsync(packet, cancellationToken);
-            await stream.FlushAsync(cancellationToken);
+            int chunkSize = _options.SocketWriteChunkSize;
+            if (chunkSize == 0 || chunkSize >= packet.Length)
+            {
+                await stream.WriteAsync(packet, cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                return;
+            }
+
+            for (int offset = 0; offset < packet.Length; offset += chunkSize)
+            {
+                int length = Math.Min(chunkSize, packet.Length - offset);
+                await stream.WriteAsync(packet.AsMemory(offset, length), cancellationToken);
+                await stream.FlushAsync(cancellationToken);
+                if (offset + length < packet.Length && _options.SocketWriteDelayMilliseconds > 0)
+                {
+                    await Task.Delay(_options.SocketWriteDelayMilliseconds, cancellationToken);
+                }
+            }
         }
 
         private byte[] WrapPacket(byte type, byte mid, byte control, byte[] encryptedData)

@@ -21,6 +21,8 @@ namespace WaterMeterServer.FotaSimulator
         public SimulationScenario Scenario { get; private set; } = SimulationScenario.Success;
         public ushort CommandObjectId { get; private set; } = 0x70DA;
         public byte[] CommandResponsePayload { get; private set; } = [0x01];
+        public int SocketWriteChunkSize { get; private set; }
+        public int SocketWriteDelayMilliseconds { get; private set; }
 
         public static SimulatorOptions Create(
             string host,
@@ -31,7 +33,9 @@ namespace WaterMeterServer.FotaSimulator
             int timeoutSeconds,
             SimulationScenario scenario,
             ushort commandObjectId = 0x70DA,
-            byte[]? commandResponsePayload = null)
+            byte[]? commandResponsePayload = null,
+            int socketWriteChunkSize = 0,
+            int socketWriteDelayMilliseconds = 0)
         {
             var options = new SimulatorOptions
             {
@@ -43,7 +47,9 @@ namespace WaterMeterServer.FotaSimulator
                 TimeoutSeconds = timeoutSeconds,
                 Scenario = scenario,
                 CommandObjectId = commandObjectId,
-                CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01]
+                CommandResponsePayload = commandResponsePayload?.ToArray() ?? [0x01],
+                SocketWriteChunkSize = socketWriteChunkSize,
+                SocketWriteDelayMilliseconds = socketWriteDelayMilliseconds
             };
 
             Validate(options);
@@ -81,7 +87,9 @@ namespace WaterMeterServer.FotaSimulator
                 TimeoutSeconds = ParseInt(Get(values, "timeout"), 120, "timeout"),
                 Scenario = ParseScenario(Get(values, "scenario")),
                 CommandObjectId = ParseHexUShort(Get(values, "object-id"), 0x70DA),
-                CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01])
+                CommandResponsePayload = ParseBase64(Get(values, "response-base64"), [0x01]),
+                SocketWriteChunkSize = ParseInt(Get(values, "socket-write-chunk-size"), 0, "socket-write-chunk-size"),
+                SocketWriteDelayMilliseconds = ParseInt(Get(values, "socket-write-delay-ms"), 0, "socket-write-delay-ms")
             };
 
             Validate(options);
@@ -131,6 +139,10 @@ namespace WaterMeterServer.FotaSimulator
                 throw new ArgumentOutOfRangeException(nameof(options.CommandObjectId));
             if (options.CommandResponsePayload.Length is < 1 or > byte.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(options.CommandResponsePayload));
+            if (options.SocketWriteChunkSize is < 0 or > 4096)
+                throw new ArgumentOutOfRangeException(nameof(options.SocketWriteChunkSize));
+            if (options.SocketWriteDelayMilliseconds is < 0 or > 1000)
+                throw new ArgumentOutOfRangeException(nameof(options.SocketWriteDelayMilliseconds));
         }
 
         private static string? Get(Dictionary<string, string> values, string key)

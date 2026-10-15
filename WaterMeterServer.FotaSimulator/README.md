@@ -76,3 +76,6 @@ server components to verify the simulator's emitted response independently.
 
 The `success`, `crc-retry`, and `resume` scenarios reconnect after download
 completion and report `4304H` status `0x05` to complete installation.
+
+
+For TCP fragmentation testing, pass `--socket-write-chunk-size 2` to split every terminal frame into two-byte writes. An optional `--socket-write-delay-ms 1` inserts a delay between chunks; the default sends each frame in one write.
