@@ -986,7 +986,11 @@ public sealed class PostgresMigrationIntegrationTests
             var reports = new[]
             {
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB05C,
-                    ReportIdentity.Create(deviceId, 0xB05C, frozenPayload, receivedAt), frozenPayload, receivedAt, receivedAt),
+                    ReportIdentity.Create(deviceId, 0xB05C, frozenPayload, receivedAt, sessionId: 100, mid: 1),
+                    frozenPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB05C,
+                    ReportIdentity.Create(deviceId, 0xB05C, frozenPayload, receivedAt, sessionId: 100, mid: 2),
+                    frozenPayload, receivedAt, receivedAt),
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB070,
                     ReportIdentity.Create(deviceId, 0xB070, alarmPayload, receivedAt, sessionId: 100, mid: 1),
                     alarmPayload, receivedAt, receivedAt),
@@ -997,7 +1001,11 @@ public sealed class PostgresMigrationIntegrationTests
                     ReportIdentity.Create(deviceId, 0xB070, alarmPayload, receivedAt, sessionId: 100, mid: 3),
                     alarmPayload, receivedAt, receivedAt),
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0x70EE,
-                    ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt), eventPayload, receivedAt, receivedAt)
+                    ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt, sessionId: 100, mid: 1),
+                    eventPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0x70EE,
+                    ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt, sessionId: 100, mid: 2),
+                    eventPayload, receivedAt, receivedAt)
             };
             var worker = new WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor(
                 null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor>.Instance);
@@ -1009,11 +1017,16 @@ public sealed class PostgresMigrationIntegrationTests
             }
 
             await using var verify = new WaterMeterDbContext(CreateOptions());
-            Assert.Equal(1, await verify.DailyFrozenLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(2, await verify.DailyFrozenLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(2, await verify.DailyFrozenLogs.Where(x => x.DeviceId == deviceId)
+                .Select(x => x.ReportId).Distinct().CountAsync());
             Assert.Equal(1, await verify.DeviceDailyFrozenSnapshots.CountAsync(x => x.DeviceId == deviceId));
-            Assert.Equal(6, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(7, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
             Assert.Equal(3, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId && x.LogType == "StatusReport"));
             Assert.Equal(3, await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "StatusReport")
+                .Select(x => x.ReportId).Distinct().CountAsync());
+            Assert.Equal(2, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId && x.LogType == "Event"));
+            Assert.Equal(2, await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "Event")
                 .Select(x => x.ReportId).Distinct().CountAsync());
             Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).MeterRemoved);
             Assert.True((await verify.DeviceAlarmSnapshots.SingleAsync(x => x.DeviceId == deviceId)).LowBattery);
