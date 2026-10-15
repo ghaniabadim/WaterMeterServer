@@ -29,6 +29,105 @@ public sealed class CommandApiTcpEndToEndTests
     private const string HandshakeHex = "680500003A01017EDFFC051800D1BA253D8199ABB21EDC11CD2B2D8E03FBB8F45B7815CA66C7077E28404F0B9FA99503CEE6EE31696BDAE34416";
 
     [Fact]
+    public async Task DisconnectMidTelemetryFrameDoesNotSpoolOrAcknowledgeReport()
+    {
+        var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
+        var aesKey = RequiredEnvironment("TEST_WORKER_AES_KEY");
+        ValidateTestDatabase(connectionString, aesKey);
+
+        var meterId = Random.Shared.NextInt64(100_000_000_000, 999_999_999_999).ToString();
+        var crypto = new AesCryptoService(aesKey);
+        var parser = new FrameParser(crypto);
+        var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, db => db.UseNodaTime())
+            .Options;
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(options))
+        {
+            await seed.Database.MigrateAsync();
+            var meter = new Device { SerialNumber = meterId, Status = (short)DeviceStatus.Active };
+            seed.Devices.Add(meter);
+            await seed.SaveChangesAsync();
+            deviceId = meter.Id;
+        }
+
+        var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-partial-telemetry-{Guid.NewGuid():N}");
+        var telemetrySpool = new DurableTelemetryBuffer(spoolPath);
+        var port = GetFreePort();
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddDbContext<WaterMeterDbContext>(db => db.UseNpgsql(connectionString, npgsql => npgsql.UseNodaTime()))
+            .AddScoped<IDeviceRegistry, DeviceRegistry>()
+            .BuildServiceProvider();
+        var sessions = new SessionManager();
+        var logQueue = new LogQueue();
+        var dispatcher = new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(crypto),
+            sessions,
+            telemetrySpool,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            logQueue);
+        var server = new TcpServer(
+            port,
+            parser,
+            dispatcher,
+            NullLogger<TcpServer>.Instance,
+            logQueue,
+            new SystemEventLogger(services),
+            sessions,
+            maxConnections: 2,
+            idleTimeout: TimeSpan.FromSeconds(5),
+            readBufferBytes: 4096,
+            scopeFactory: services.GetRequiredService<IServiceScopeFactory>());
+        using var shutdown = new CancellationTokenSource();
+        var serverTask = server.StartAsync(shutdown.Token);
+        using var tcp = new TcpClient();
+
+        try
+        {
+            await tcp.ConnectAsync(IPAddress.Loopback, port);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(BuildHandshakeFrame(crypto, meterId));
+            var handshakeResponse = ParseSingleFrame(parser, await ReadFrameAsync(stream));
+            var sessionId = BinaryPrimitives.ReadUInt32BigEndian(handshakeResponse.DecryptedData.AsSpan(22, 4));
+            Assert.NotEqual(0u, sessionId);
+            await logQueue.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+
+            var report = BuildTelemetryReport(crypto, sessionId, mid: 1, frameNumber: 1);
+            var completeFrame = ParseSingleFrame(new FrameParser(crypto), report);
+            Assert.Equal(sessionId, completeFrame.SessionId);
+            Assert.Equal((byte)1, completeFrame.DecryptedData[11]);
+            Assert.Equal((ushort)0x70F2, BinaryPrimitives.ReadUInt16BigEndian(completeFrame.DecryptedData.AsSpan(12, 2)));
+            await stream.WriteAsync(report.AsMemory(0, report.Length / 2));
+
+            using (var noAcknowledgement = new CancellationTokenSource(TimeSpan.FromMilliseconds(300)))
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                    await stream.ReadExactlyAsync(new byte[1], noAcknowledgement.Token));
+            }
+
+            tcp.Client.Shutdown(SocketShutdown.Send);
+            Assert.True(await IsClosedAsync(stream, TimeSpan.FromSeconds(3)));
+
+            await using (var verify = new WaterMeterDbContext(options))
+                Assert.False(await verify.TelemetryRecords.AnyAsync(record => record.DeviceId == deviceId));
+            Assert.Empty(Directory.GetFiles(spoolPath, "*.json"));
+            Assert.Empty(Directory.GetFiles(spoolPath, "*.json.tmp"));
+        }
+        finally
+        {
+            tcp.Dispose();
+            shutdown.Cancel();
+            await serverTask.WaitAsync(TimeSpan.FromSeconds(5));
+            telemetrySpool.Dispose();
+            if (Directory.Exists(spoolPath)) Directory.Delete(spoolPath, recursive: true);
+            await using var cleanup = new WaterMeterDbContext(options);
+            await cleanup.Devices.Where(device => device.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Authenticated_api_command_is_tracked_after_disconnect_then_completed_by_terminal_simulator()
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
@@ -604,6 +703,65 @@ public sealed class CommandApiTcpEndToEndTests
         business[8] = 0x01; // Terminal report.
         BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(9), 1);
         business[11] = 0;
+        var encrypted = crypto.Encrypt(business);
+        var packet = new byte[10 + encrypted.Length];
+        packet[0] = ProtocolConstants.Head;
+        packet[1] = ProtocolConstants.TypeTransport;
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(3), (ushort)packet.Length);
+        packet[5] = mid;
+        packet[6] = ProtocolConstants.ControlReporting;
+        encrypted.CopyTo(packet.AsSpan(7));
+        BinaryPrimitives.WriteUInt16BigEndian(packet.AsSpan(packet.Length - 3),
+            Crc16.Calculate(packet.AsSpan(5, packet.Length - 8)));
+        packet[^1] = ProtocolConstants.Tail;
+        return packet;
+    }
+
+    private static byte[] BuildHandshakeFrame(AesCryptoService crypto, string meterId)
+    {
+        var business = new byte[41];
+        BinaryPrimitives.WriteUInt16BigEndian(business, 0x0902);
+        business[2] = (byte)meterId.Length;
+        Utils.StringToBcd(meterId).CopyTo(business, 3);
+        business[20] = 0x01;
+        var now = DateTime.UtcNow;
+        business[21] = Utils.ByteToBcd(now.Year % 100);
+        business[22] = Utils.ByteToBcd(now.Month);
+        business[23] = Utils.ByteToBcd(now.Day);
+        business[24] = Utils.ByteToBcd(now.Hour);
+        business[25] = Utils.ByteToBcd(now.Minute);
+        business[26] = Utils.ByteToBcd(now.Second);
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(32, 2), 0x0002);
+        business[34] = 0x01;
+        business[35] = 0x05;
+
+        var encrypted = crypto.Encrypt(business);
+        var frame = new byte[10 + encrypted.Length];
+        frame[0] = ProtocolConstants.Head;
+        frame[1] = ProtocolConstants.TypeHandshake;
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(3), (ushort)frame.Length);
+        frame[5] = 1;
+        frame[6] = 0x01;
+        encrypted.CopyTo(frame, 7);
+        BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(frame.Length - 3),
+            Crc16.Calculate(frame.AsSpan(5, frame.Length - 8)));
+        frame[^1] = ProtocolConstants.Tail;
+        return frame;
+    }
+
+    private static byte[] BuildTelemetryReport(AesCryptoService crypto, uint sessionId, byte mid, ushort frameNumber)
+    {
+        var business = new byte[65];
+        BinaryPrimitives.WriteUInt32BigEndian(business, sessionId);
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(4), frameNumber);
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(6), (ushort)(business.Length - 11));
+        business[8] = 0x01;
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(9), 1);
+        business[11] = 1;
+        BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(12), 0x70F2);
+        business[14] = 50;
+        new byte[] { 0x26, 0x10, 0x15, 0x12, 0x00, 0x00 }.CopyTo(business, 15);
+
         var encrypted = crypto.Encrypt(business);
         var packet = new byte[10 + encrypted.Length];
         packet[0] = ProtocolConstants.Head;
