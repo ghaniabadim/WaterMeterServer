@@ -55,6 +55,7 @@ Supported scenarios:
 - `malformed-report`
 - `handshake-failure`
 - `sequence-failure`
+- `duplicate-report`
 
 `handshake-failure` completes the TCP exchange only through the handshake and
 expects the server's explicit `HandshakeFailure` response. It is intended for
@@ -65,6 +66,12 @@ sequence and verifies the server's failure End Frame. Select the fault with
 `--sequence-fault mid|session|frame` (default: `mid`): skip a MID, use a wrong
 Session ID, or regress the frame number. The MID mode exercises the configured
 policy that only the next MID is accepted within a session.
+
+`duplicate-report` sends the same report bytes twice with the same MID and
+frame number, then verifies that the server replays the exact cached response.
+Queue one read command for the meter first so the connection remains active
+after the initial report; otherwise the server may end the session instead of
+servicing a duplicate.
 
 `malformed-report` completes the handshake, then sends an invalid report frame
 and expects the server to stay silent or close the connection. Select the

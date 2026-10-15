@@ -58,6 +58,12 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.DuplicateReport)
+                {
+                    await RunDuplicateReportAsync(timeout.Token);
+                    return;
+                }
+
                 if (_options.Scenario is SimulationScenario.InstallFailure)
                 {
                     await RunTransferAsync(timeout.Token);
@@ -384,6 +390,44 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             _log($"Sequence fault {_options.SequenceFault} rejected as expected.");
+        }
+
+        private async Task RunDuplicateReportAsync(CancellationToken cancellationToken)
+        {
+            using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);
+            NetworkStream stream = client.GetStream();
+
+            byte mid = NextMid();
+            byte[] report = BuildReport(mid);
+            await SendAsync(stream, report, cancellationToken);
+
+            ReceivedFrame firstResponse = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(mid, firstResponse);
+            ValidateDuplicateScenarioCommand(firstResponse);
+
+            await SendAsync(stream, report, cancellationToken);
+            ReceivedFrame duplicateResponse = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(mid, duplicateResponse);
+            if (!firstResponse.Raw.AsSpan().SequenceEqual(duplicateResponse.Raw))
+            {
+                throw new InvalidDataException(
+                    "The server did not replay the exact cached response for a duplicate report.");
+            }
+
+            _log($"Duplicate report MID 0x{mid:X2} received the exact cached response.");
+        }
+
+        private void ValidateDuplicateScenarioCommand(ReceivedFrame response)
+        {
+            if (response.Type != ProtocolConstants.TypeTransport ||
+                response.Control != ProtocolConstants.ControlDistribution ||
+                response.Plaintext.Length < 14 ||
+                BinaryPrimitives.ReadUInt32BigEndian(response.Plaintext) != _sessionId ||
+                response.Plaintext[8] != ProtocolConstants.FunCodeReadData)
+            {
+                throw new InvalidDataException(
+                    "The duplicate-report scenario requires a queued read command for this meter.");
+            }
         }
 
         private byte[] ApplyFault(byte[] validReport, byte mid, FrameFaultMode faultMode)
@@ -769,7 +813,8 @@ namespace WaterMeterServer.FotaSimulator
                 packet[1],
                 packet[5],
                 packet[6],
-                plaintext);
+                plaintext,
+                packet);
         }
 
         private async Task SendAsync(
@@ -880,6 +925,7 @@ namespace WaterMeterServer.FotaSimulator
             byte Type,
             byte Mid,
             byte Control,
-            byte[] Plaintext);
+            byte[] Plaintext,
+            byte[] Raw);
     }
 }

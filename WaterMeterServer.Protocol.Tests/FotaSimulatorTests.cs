@@ -87,6 +87,26 @@ public sealed class FotaSimulatorTests
     }
 
     [Fact]
+    public async Task DuplicateReportScenarioAcceptsExactCachedResponseReplay()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 5,
+            SimulationScenario.DuplicateReport);
+
+        await Task.WhenAll(
+            new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+            ServeDuplicateReportAsync(listener, timeout.Token));
+
+        Assert.Contains(output, line =>
+            line.Contains("received the exact cached response", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReadCommandScenarioRespondsToServerRequestWithoutUsingServerPacketBuilder()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -194,6 +214,7 @@ public sealed class FotaSimulatorTests
     [InlineData("malformed-report")]
     [InlineData("handshake-failure")]
     [InlineData("sequence-failure")]
+    [InlineData("duplicate-report")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -312,6 +333,38 @@ public sealed class FotaSimulatorTests
         await stream.WriteAsync(
             builder.BuildEndFrameResponse(skippedMidReport.SessionId, skippedMidReport.Mid, 2, 1),
             cancellationToken);
+    }
+
+    private static async Task ServeDuplicateReportAsync(TcpListener listener, CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        const uint sessionId = 0x1234ABCD;
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        await stream.WriteAsync(
+            ((IProtocolBuilder)builder).BuildHandshakeResponse(
+                handshake.Mid, sessionId, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess),
+            cancellationToken);
+
+        var firstReport = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(ProtocolConstants.ControlReporting, firstReport.ControlCode);
+        var cachedResponse = builder.BuildReadCommandRequest(
+            sessionId,
+            firstReport.Mid,
+            frameNumber: 1,
+            requestNumber: 42,
+            commands: [new DeviceCommandLog { CommandId = 0x70DA }]);
+        await stream.WriteAsync(cachedResponse, cancellationToken);
+
+        var duplicateReport = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(firstReport.Mid, duplicateReport.Mid);
+        Assert.Equal(firstReport.SessionId, duplicateReport.SessionId);
+        Assert.Equal(firstReport.FrameNo, duplicateReport.FrameNo);
+        Assert.Equal(firstReport.DecryptedData, duplicateReport.DecryptedData);
+        await stream.WriteAsync(cachedResponse, cancellationToken);
     }
 
     private static async Task<string> VerifyMalformedReportAsync(
