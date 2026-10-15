@@ -52,6 +52,7 @@ Supported scenarios:
 - `download-failure`
 - `install-failure`
 - `read-command`
+- `read-command-retry` (keeps the TCP session silent until the server retransmits the same read request after 30 seconds, then responds)
 - `malformed-report`
 - `handshake-failure`
 - `sequence-failure`

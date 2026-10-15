@@ -36,6 +36,8 @@ namespace WaterMeterServer.Domain.Models
         public byte[]? LastResponse { get; set; }
         public List<long> PreparedCommandAttemptIds { get; } = new();
         public bool PreparedCommandsFlushed { get; set; }
+        public DateTime? ReadCommandRetryAtUtc { get; set; }
+        public int ReadCommandAttemptsOnConnection { get; set; }
 
         public TerminalFrameDisposition AcceptTerminalFrame(byte mid, ushort frameNumber)
         {
@@ -72,6 +74,8 @@ namespace WaterMeterServer.Domain.Models
             LastResponse = null;
             PreparedCommandAttemptIds.Clear();
             PreparedCommandsFlushed = false;
+            ReadCommandRetryAtUtc = null;
+            ReadCommandAttemptsOnConnection = 0;
         }
 
         public ushort NextServerFrameNumber()

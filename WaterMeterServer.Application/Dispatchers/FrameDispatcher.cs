@@ -133,6 +133,15 @@ namespace WaterMeterServer.Application.Dispatchers
             return data;
         }
 
+        public Task<byte[]?> RetryPendingReadCommandAsync(MeterFrame frame, ConnectionContext context)
+        {
+            if (context.CurrentState != ConnectionContext.TransportState.SendingCommand ||
+                !context.ReadCommandRetryAtUtc.HasValue)
+                return Task.FromResult<byte[]?>(null);
+
+            return SendPendingCommands(frame, context);
+        }
+
         private async Task<byte[]?> HandleHandshakeAsync(MeterFrame frame, ConnectionContext context)
         {
             _logger.LogInformation("Processing handshake for Mid: {Mid}", frame.Mid);
@@ -282,6 +291,8 @@ namespace WaterMeterServer.Application.Dispatchers
                     }
 
                     if (context.Device != null) context.Device.HasPendingCommands = false;
+                    context.ReadCommandRetryAtUtc = null;
+                    context.ReadCommandAttemptsOnConnection = 0;
                     context.CurrentState = ConnectionContext.TransportState.FirmwareUpgrading;
                     return await HandleTransportAsync(frame, context);
 
@@ -824,6 +835,15 @@ namespace WaterMeterServer.Application.Dispatchers
                                 Outcome = "Prepared"
                             });
                         }
+
+                        context.ReadCommandAttemptsOnConnection = pendingCommands
+                            .Where(command => command.FunctionCode is
+                                ProtocolConstants.FunCodeReadData or
+                                ProtocolConstants.FunCodeReadRecordsByTime or
+                                ProtocolConstants.FunCodeReadRecentRecords)
+                            .Select(command => command.AttemptCount)
+                            .DefaultIfEmpty(0)
+                            .Max();
 
                         await db.SaveChangesAsync();
                         context.PreparedCommandAttemptIds.AddRange(

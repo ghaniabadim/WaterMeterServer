@@ -128,7 +128,7 @@ public sealed class CommandApiTcpEndToEndTests
     }
 
     [Fact]
-    public async Task Authenticated_api_command_is_tracked_after_disconnect_then_completed_by_terminal_simulator()
+    public async Task Authenticated_api_read_command_retries_on_same_silent_tcp_connection_and_completes()
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         var httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
@@ -221,7 +221,6 @@ public sealed class CommandApiTcpEndToEndTests
         }
 
         using var http = new HttpClient { BaseAddress = new Uri(httpBase) };
-        using var tcp = new TcpClient();
         try
         {
             using (var liveness = await http.GetAsync("/healthz"))
@@ -446,52 +445,26 @@ public sealed class CommandApiTcpEndToEndTests
             }))
                 Assert.Equal(HttpStatusCode.Conflict, idempotencyConflict.StatusCode);
 
-            await tcp.ConnectAsync(tcpHost, tcpPort);
-            var stream = tcp.GetStream();
-            await stream.WriteAsync(Convert.FromHexString(HandshakeHex));
-            var handshakeResponse = ParseSingleFrame(parser, await ReadFrameAsync(stream));
-            Assert.Equal(ProtocolConstants.TypeHandshake, handshakeResponse.Type);
-            Assert.Equal((ushort)0, BinaryPrimitives.ReadUInt16BigEndian(handshakeResponse.DecryptedData.AsSpan(20, 2)));
-            var sessionId = BinaryPrimitives.ReadUInt32BigEndian(handshakeResponse.DecryptedData.AsSpan(22, 4));
-            Assert.NotEqual(0u, sessionId);
+            var firstReadCommandSeen = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var simulatorOptions = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 120,
+                SimulationScenario.ReadCommandRetry, 0x70DA, [0x01]);
+            var simulatorTask = new FotaTerminalSimulator(simulatorOptions, message =>
+            {
+                if (message.StartsWith("Read command received.", StringComparison.Ordinal))
+                    firstReadCommandSeen.TrySetResult();
+            }).RunAsync();
 
-            // An empty, valid report closes the initial reporting phase and prompts the queued command.
-            await stream.WriteAsync(BuildEmptyReport(crypto, sessionId, mid: 1, frameNumber: 1));
-            var commandFrame = ParseSingleFrame(parser, await ReadFrameAsync(stream));
-            Assert.Equal(ProtocolConstants.TypeTransport, commandFrame.Type);
-            Assert.Equal(ProtocolConstants.ControlDistribution, commandFrame.ControlCode);
-            Assert.Equal(ProtocolConstants.FunCodeReadData, commandFrame.DecryptedData[8]);
-            Assert.Equal(0x70DA, BinaryPrimitives.ReadUInt16BigEndian(commandFrame.DecryptedData.AsSpan(12, 2)));
-            tcp.Dispose(); // The meter has received the complete command but disconnects before responding.
-
+            await firstReadCommandSeen.Task.WaitAsync(TimeSpan.FromSeconds(10));
             using var trackingJson = JsonDocument.Parse(await WaitForSentAttemptAsync(http, requestId));
             Assert.Equal("Pending", trackingJson.RootElement.GetProperty("status").GetString());
             Assert.Equal(1, trackingJson.RootElement.GetProperty("attemptCount").GetInt32());
             var attempts = trackingJson.RootElement.GetProperty("attempts");
             Assert.Equal(1, attempts.GetArrayLength());
             Assert.Equal("Sent", attempts[0].GetProperty("outcome").GetString());
-            Assert.Equal(sessionId, attempts[0].GetProperty("sessionId").GetUInt32());
-            Assert.Equal(
-                trackingJson.RootElement.GetProperty("sentAt").GetRawText(),
-                attempts[0].GetProperty("sentAt").GetRawText());
             Assert.False(trackingJson.RootElement.GetProperty("nextActionAt").ValueKind == JsonValueKind.Null);
 
-            // Age the test-only attempt so the normal retry eligibility window can be
-            // exercised immediately; production retry timing remains 30 seconds.
-            await using (var retryDb = new WaterMeterDbContext(options))
-            {
-                var pending = await retryDb.DeviceCommandLogs.SingleAsync(item => item.Id == requestId);
-                pending.SentAt = Instant.MinValue;
-                var latestAttempt = await retryDb.DeviceCommandAttempts
-                    .SingleAsync(attempt => attempt.DeviceCommandLogId == requestId && attempt.AttemptNumber == pending.AttemptCount);
-                latestAttempt.SentAt = Instant.MinValue;
-                await retryDb.SaveChangesAsync();
-            }
-
-            var simulatorOptions = SimulatorOptions.Create(
-                tcpHost, tcpPort, meterId, aesKey, 256, 10,
-                SimulationScenario.ReadCommand, 0x70DA, [0x01]);
-            await new FotaTerminalSimulator(simulatorOptions, _ => { }).RunAsync();
+            await simulatorTask.WaitAsync(TimeSpan.FromSeconds(100));
 
             using var completedTracking = JsonDocument.Parse(
                 await WaitForCommandStatusAsync(http, requestId, "Succeeded"));
@@ -499,6 +472,10 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(2, completedTracking.RootElement.GetProperty("attemptCount").GetInt32());
             var completedAttempts = completedTracking.RootElement.GetProperty("attempts");
             Assert.Equal(2, completedAttempts.GetArrayLength());
+            Assert.Equal(completedAttempts[0].GetProperty("sessionId").GetUInt32(),
+                completedAttempts[1].GetProperty("sessionId").GetUInt32());
+            Assert.Equal(completedAttempts[0].GetProperty("sequenceNumber").GetUInt16(),
+                completedAttempts[1].GetProperty("sequenceNumber").GetUInt16());
             Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
 
             http.DefaultRequestHeaders.Remove("Idempotency-Key");
@@ -574,7 +551,6 @@ public sealed class CommandApiTcpEndToEndTests
         }
         finally
         {
-            tcp.Dispose();
             await using var db = new WaterMeterDbContext(options);
             var firmwarePaths = await db.FirmwareUpgradeRequests
                 .Where(request => request.MeterId == meterId || request.MeterId == otherMeterId)

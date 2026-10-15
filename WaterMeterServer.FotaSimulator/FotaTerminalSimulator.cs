@@ -34,7 +34,7 @@ namespace WaterMeterServer.FotaSimulator
 
             try
             {
-                if (_options.Scenario is SimulationScenario.ReadCommand)
+                if (_options.Scenario is SimulationScenario.ReadCommand or SimulationScenario.ReadCommandRetry)
                 {
                     await RunReadCommandAsync(timeout.Token);
                     return;
@@ -280,6 +280,27 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             _log($"Read command received. Object=0x{requestedObjectId:X4}, REQID={requestSequence}.");
+            if (_options.Scenario is SimulationScenario.ReadCommandRetry)
+            {
+                ushort initialFrameNumber = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(4, 2));
+                var retry = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(reportMid, retry);
+                ushort retryFrameNumber = retry.Plaintext.Length >= 6
+                    ? BinaryPrimitives.ReadUInt16BigEndian(retry.Plaintext.AsSpan(4, 2))
+                    : (ushort)0;
+                if (retry.Type != ProtocolConstants.TypeTransport ||
+                    retry.Control != ProtocolConstants.ControlDistribution ||
+                    retry.Plaintext.Length != command.Plaintext.Length ||
+                    !retry.Plaintext.AsSpan(6).SequenceEqual(command.Plaintext.AsSpan(6)) ||
+                    retryFrameNumber <= initialFrameNumber)
+                {
+                    throw new InvalidDataException("Timed read retry did not preserve command content and REQID while advancing the server frame number.");
+                }
+
+                command = retry;
+                _log("Timed read retry received on the same TCP session.");
+            }
+
             byte responseMid = NextMid();
             if (_options.CommandResponseRejected)
             {

@@ -252,18 +252,79 @@ namespace WaterMeterServer.Networking
 
         private async Task ProcessLinesAsync(ConnectionContext context, CancellationToken cancellationToken)
         {
+            MeterFrame? retryFrame = null;
             while (true)
             {
                 ReadResult result;
                 using (var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
-                    readCancellation.CancelAfter(_idleTimeout);
+                    var waitTimeout = _idleTimeout;
+                    if (context.ReadCommandRetryAtUtc is DateTime retryAt)
+                    {
+                        var untilRetry = retryAt - DateTime.UtcNow;
+                        waitTimeout = untilRetry > TimeSpan.Zero ? untilRetry : TimeSpan.FromMilliseconds(1);
+                    }
+                    readCancellation.CancelAfter(waitTimeout);
                     try
                     {
                         result = await context.Reader.ReadAsync(readCancellation.Token);
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                     {
+                        if (context.ReadCommandRetryAtUtc is DateTime scheduledRetryAt &&
+                            DateTime.UtcNow < scheduledRetryAt)
+                        {
+                            continue;
+                        }
+
+                        if (context.ReadCommandRetryAtUtc is DateTime dueAt && DateTime.UtcNow >= dueAt)
+                        {
+                            if (context.ReadCommandAttemptsOnConnection >= CommandRetryPolicy.MaximumAttempts)
+                            {
+                                _logger.LogWarning(
+                                    "Read command timed out after {Attempts} attempts on the active TCP connection. Meter={MeterId}, Session={SessionId}",
+                                    context.ReadCommandAttemptsOnConnection,
+                                    context.MeterId,
+                                    context.SessionId);
+                                context.ReadCommandRetryAtUtc = null;
+                                continue;
+                            }
+
+                            if (retryFrame != null)
+                            {
+                                var retryResponse = await _dispatcher.RetryPendingReadCommandAsync(retryFrame, context);
+                                if (retryResponse != null)
+                                {
+                                    await context.Writer.WriteAsync(retryResponse, cancellationToken);
+                                    await context.Writer.FlushAsync(cancellationToken);
+                                    context.PreparedCommandsFlushed = context.PreparedCommandAttemptIds.Count > 0;
+                                    await FinalizePreparedCommandAttemptsAsync(context, sent: true, error: null);
+                                    await _logQueue.Writer.WriteAsync(new CommunicationLog
+                                    {
+                                        MeterId = context.MeterId ?? "UNKNOWN",
+                                        ConnectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION",
+                                        Direction = "Outbound",
+                                        RawData = retryResponse,
+                                        FrameType = ProtocolConstants.TypeTransport,
+                                        ControlCode = retryResponse.Length > 6 ? retryResponse[6] : null,
+                                        Mid = retryResponse.Length > 5 ? retryResponse[5] : null,
+                                        SessionId = context.SessionId,
+                                        Result = "RetrySent",
+                                        Timestamp = DateTime.UtcNow
+                                    }, cancellationToken);
+                                }
+                                else
+                                {
+                                    context.ReadCommandRetryAtUtc = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+                                }
+                            }
+                            else
+                            {
+                                context.ReadCommandRetryAtUtc = DateTime.UtcNow + TimeSpan.FromSeconds(1);
+                            }
+                            continue;
+                        }
+
                         _logger.LogInformation(
                             "Closing idle TCP connection {ConnectionId} after {IdleTimeout}.",
                             context.ConnectionId,
@@ -311,6 +372,8 @@ namespace WaterMeterServer.Networking
                         {
                             var startedAt = Stopwatch.GetTimestamp();
                             var response = await _dispatcher.DispatchAsync(frame, context);
+                            if (response != null && context.CurrentState == ConnectionContext.TransportState.SendingCommand)
+                                retryFrame = frame;
 
                             var meterId = context.MeterId ?? "UNKNOWN";
                             var connectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION";
@@ -406,6 +469,27 @@ namespace WaterMeterServer.Networking
                     attempt.SentAt = sent ? now : null;
                     attempt.Error = sent ? null : error;
                     if (sent) attempt.DeviceCommandLog.SentAt = now;
+                }
+                var readAttempts = attempts.Where(attempt => attempt.DeviceCommandLog.FunctionCode is
+                    ProtocolConstants.FunCodeReadData or
+                    ProtocolConstants.FunCodeReadRecordsByTime or
+                    ProtocolConstants.FunCodeReadRecentRecords).ToArray();
+                if (sent && readAttempts.Length > 0)
+                {
+                    context.ReadCommandAttemptsOnConnection = readAttempts.Max(attempt => attempt.AttemptNumber);
+                    context.ReadCommandRetryAtUtc = DateTime.UtcNow + CommandRetryPolicy.RetryInterval;
+                    _logger.LogInformation(
+                        "Scheduled server-initiated read retry {Attempt}/{MaximumAttempts} in {RetryInterval}. Meter={MeterId}, Session={SessionId}",
+                        context.ReadCommandAttemptsOnConnection,
+                        CommandRetryPolicy.MaximumAttempts,
+                        CommandRetryPolicy.RetryInterval,
+                        context.MeterId,
+                        context.SessionId);
+                }
+                else
+                {
+                    context.ReadCommandAttemptsOnConnection = 0;
+                    context.ReadCommandRetryAtUtc = null;
                 }
                 await db.SaveChangesAsync();
                 context.PreparedCommandAttemptIds.Clear();
