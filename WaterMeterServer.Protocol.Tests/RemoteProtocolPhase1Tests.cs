@@ -237,6 +237,41 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.Equal((ushort)0, context.ServerFrameNumber);
     }
 
+    [Theory]
+    [InlineData(ProtocolConstants.ControlDistribution)]
+    [InlineData(ProtocolConstants.ControlEndFrame)]
+    public async Task FrameDispatcher_RejectsServerToTerminalControlCodesFromMeter(byte controlCode)
+    {
+        var sessions = new SessionManager();
+        const string meterId = "1234567890";
+        var sessionId = sessions.GenerateSessionId(meterId);
+        var context = new ConnectionContext { MeterId = meterId, Device = new Device { Id = 42 } };
+        context.ResetForNewSession(sessionId);
+        var dispatcher = CreateDispatcher(sessions);
+        var frame = new MeterFrame(
+            ProtocolConstants.TypeTransport,
+            version: 0,
+            length: 0,
+            mid: 1,
+            control: controlCode,
+            decryptedData: new byte[35])
+        {
+            SessionId = sessionId,
+            FrameNo = 1
+        };
+
+        var response = await dispatcher.DispatchAsync(frame, context);
+
+        Assert.NotNull(response);
+        var parsed = ParseSingleFrame(response!);
+        Assert.Equal(ProtocolConstants.ControlEndFrame, parsed.ControlCode);
+        Assert.Equal((byte)0x01, parsed.DecryptedData[6]);
+        Assert.Equal(ConnectionContext.TransportState.WaitForReporting, context.CurrentState);
+        Assert.Null(context.LastTerminalMid);
+        Assert.Null(context.LastTerminalFrameNumber);
+        Assert.Equal((ushort)1, context.ServerFrameNumber);
+    }
+
     private static FrameDispatcher CreateDispatcher(ISessionManager sessions)
     {
         using var services = new ServiceCollection().BuildServiceProvider();

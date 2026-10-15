@@ -77,6 +77,18 @@ namespace WaterMeterServer.Application.Dispatchers
                         context.NextServerFrameNumber(),
                         0x01);
                 }
+                else if (frame.ControlCode != ProtocolConstants.ControlReporting)
+                {
+                    _logger.LogWarning(
+                        "Rejected terminal frame with server-to-terminal Control Code. Meter={MeterId}, Control={ControlCode}",
+                        context.MeterId,
+                        frame.ControlCode);
+                    data = _protocolBuilder.BuildEndFrameResponse(
+                        frame.SessionId,
+                        frame.Mid,
+                        context.NextServerFrameNumber(),
+                        0x01);
+                }
                 else
                 {
                     var disposition = context.AcceptTerminalFrame(

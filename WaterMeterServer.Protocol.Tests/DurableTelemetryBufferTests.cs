@@ -312,7 +312,8 @@ public sealed class DurableTelemetryBufferTests
             payload[13] = 0x5C;
             payload[14] = DailyFrozenPayloadParser.PayloadLength;
             payload[19] = 42;
-            var frame = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 1, 0x02, payload)
+            var frame = new MeterFrame(
+                ProtocolConstants.TypeTransport, 0, 0, 1, ProtocolConstants.ControlReporting, payload)
             {
                 SessionId = sessionId,
                 FrameNo = 1
@@ -328,7 +329,8 @@ public sealed class DurableTelemetryBufferTests
             Assert.NotNull(response);
             Assert.Equal(response, await dispatcher.DispatchAsync(frame, context));
 
-            var nextMidFrame = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 2, 0x02, payload)
+            var nextMidFrame = new MeterFrame(
+                ProtocolConstants.TypeTransport, 0, 0, 2, ProtocolConstants.ControlReporting, payload)
             {
                 SessionId = sessionId,
                 FrameNo = 2
