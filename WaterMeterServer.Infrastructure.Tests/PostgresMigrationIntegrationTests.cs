@@ -1381,6 +1381,7 @@ public sealed class PostgresMigrationIntegrationTests
             var frozenPayload = new byte[DailyFrozenPayloadParser.PayloadLength];
             frozenPayload[4] = 10;
             var alarmPayload = new byte[] { 0x02, 0x00, 0x08 };
+            var identityPayload = Convert.FromHexString("000000000001");
             var eventPayload = new byte[TerminalEventParser.PayloadLength];
             for (var index = 0; index < TerminalEventParser.EventCount; index++)
             {
@@ -1412,7 +1413,13 @@ public sealed class PostgresMigrationIntegrationTests
                     eventPayload, receivedAt, receivedAt),
                 new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0x70EE,
                     ReportIdentity.Create(deviceId, 0x70EE, eventPayload, receivedAt, sessionId: 100, mid: 2),
-                    eventPayload, receivedAt, receivedAt)
+                    eventPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB064,
+                    ReportIdentity.Create(deviceId, 0xB064, identityPayload, receivedAt, sessionId: 100, mid: 1),
+                    identityPayload, receivedAt, receivedAt),
+                new WaterMeterServer.Domain.Models.DurableTelemetryReport(deviceId, 0xB064,
+                    ReportIdentity.Create(deviceId, 0xB064, identityPayload, receivedAt, sessionId: 100, mid: 2),
+                    identityPayload, receivedAt, receivedAt)
             };
             var worker = new WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor(
                 null!, null!, Microsoft.Extensions.Logging.Abstractions.NullLogger<WaterMeterServer.Application.BackgroundWorkers.DurableTelemetryReportProcessor>.Instance);
@@ -1428,7 +1435,12 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(2, await verify.DailyFrozenLogs.Where(x => x.DeviceId == deviceId)
                 .Select(x => x.ReportId).Distinct().CountAsync());
             Assert.Equal(1, await verify.DeviceDailyFrozenSnapshots.CountAsync(x => x.DeviceId == deviceId));
-            Assert.Equal(7, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(9, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId));
+            Assert.Equal(2, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId && x.LogType == "IdentificationReport"));
+            Assert.Equal(2, await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "IdentificationReport")
+                .Select(x => x.ReportId).Distinct().CountAsync());
+            Assert.All(await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "IdentificationReport").ToArrayAsync(),
+                log => Assert.Equal("000000000001", log.Description));
             Assert.Equal(3, await verify.AlarmStatusLogs.CountAsync(x => x.DeviceId == deviceId && x.LogType == "StatusReport"));
             Assert.Equal(3, await verify.AlarmStatusLogs.Where(x => x.DeviceId == deviceId && x.LogType == "StatusReport")
                 .Select(x => x.ReportId).Distinct().CountAsync());

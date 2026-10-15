@@ -1607,6 +1607,21 @@ namespace WaterMeterServer.Application.Dispatchers
                             break;
 
                         case 0xB064: // Terminal identification parameters
+                            if (len == MeterIdentificationPayloadParser.PayloadLengthB064)
+                            {
+                                _ = MeterIdentificationPayloadParser.ParseB064(
+                                    frame.DecryptedData.AsSpan(currentOffset, len));
+                                await EnqueueDurableReportAsync(deviceId, 0xB064,
+                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
+                                    frame.SessionId, frame.Mid);
+                            }
+                            else
+                            {
+                                _logger.LogWarning(
+                                    "Ignoring B064 object with invalid payload length {Length}; expected {ExpectedLength}.",
+                                    len,
+                                    MeterIdentificationPayloadParser.PayloadLengthB064);
+                            }
                             currentOffset += len;
                             break;
 

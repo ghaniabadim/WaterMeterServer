@@ -121,14 +121,14 @@
 
 ### دوام تله‌متری و خطای دیتابیس
 
-1. **[رفع جزئی] دوام حافظه‌ای با spool دیسکی جایگزین شده است.** `DurableTelemetryBuffer` برای 70F2 و `DurableTelemetryReportBuffer` برای B05C/B070/70EE فایل را پیش از پاسخ فریم flush می‌کنند؛ سقف دیسک باعث رد صریح می‌شود. دوام directory metadata فقط در Linux fsync می‌شود و رفتار filesystemهای دیگر/خرابی سخت‌افزار هنوز آزمون نشده است.
+1. **[رفع جزئی] دوام حافظه‌ای با spool دیسکی جایگزین شده است.** `DurableTelemetryBuffer` برای 70F2 و `DurableTelemetryReportBuffer` برای B064/B05C/B070/70EE فایل را پیش از پاسخ فریم flush می‌کنند؛ سقف دیسک باعث رد صریح می‌شود. دوام directory metadata فقط در Linux fsync می‌شود و رفتار filesystemهای دیگر/خرابی سخت‌افزار هنوز آزمون نشده است.
 2. **[رفع] batch تا commit و acknowledgement نگه داشته می‌شود.** worker بعد از commit تراکنش فایل‌ها را حذف می‌کند؛ retry پس از خطای DB با backoff می‌ماند. آزمون‌های restart/replay PostgreSQL از duplicate aggregation و log جلوگیری می‌کنند.
 3. **[رفع جزئی]** تلفات داده به ثبت `SystemEventLogger` وابسته نیست؛ فایل پذیرفته‌شده تا commit باقی می‌ماند و counterهای retry/reject/latency وجود دارند. رفتار عملیاتی در قطعی طولانی و پرشدن دیسک هنوز load/fault-test نشده است.
 4. **[رفع در محدودهٔ سیاست انتخاب‌شده]** شناسهٔ پایدار با SID/MID ساخته می‌شود؛ retry همان batch و duplicate همان فریم idempotent هستند. گزارش هم‌محتوا در MID یا نشست جدید یک report جدا می‌سازد و aggregation را یک‌بار برای همان report افزایش می‌دهد؛ این رفتار مصداق تصمیم کاربر است، نه exactly-once معنایی در برابر reconnect.
 5. **[رفع جزئی]** مکث پنج‌ثانیه‌ای پس از هر batch موفق حذف شده، backoff شکست حداکثر ۳۰ ثانیه و batch حداکثر ۱۰۰ است. هنوز اندازه‌گیری نرخ واقعی، تأخیر و تعداد worker مناسب برای بار هدف نداریم؛ file index اکنون انتخاب batch و gaugeها را بدون پیمایش کل پوشه انجام می‌دهد.
 6. **[باز؛ نیازمند load test]** پرشدن spool و `FullMode.Wait` می‌تواند پردازش frameهای چند meter را کند کند چون queue/consumer مشترک است. باید چندکنتوری و backpressure زیر بار سنجیده شود.
 7. **[رفع]** parser و صف 70F2 روی طول دقیق ۵۰ بایت هم‌راستا هستند؛ parser length دیگر را رد می‌کند و آزمون طول ۴۹/۵۱ بایت دارد.
-8. **[رفع] دوام پذیرش هم‌راستا شده است.** 70F2 و B05C/B070/70EE پیش از پاسخ در spool پایدار ثبت می‌شوند و workerهای جداگانه تراکنشی persist/ack می‌کنند. B070 هر گزارش را با ReportId یکتا ذخیره می‌کند؛ B05C raw log و 70EE رخدادهای parseشده را نگه می‌دارند.
+8. **[رفع جزئی] دوام پذیرش هم‌راستا شده است.** 70F2 و B064/B05C/B070/70EE پیش از پاسخ در spool پایدار ثبت می‌شوند و workerهای جداگانه تراکنشی persist/ack می‌کنند. B064 در `alarm_status_logs` با نوع `IdentificationReport` و شناسهٔ یکتا ذخیره می‌شود؛ B070 هر گزارش را با ReportId یکتا ذخیره می‌کند؛ B05C raw log و 70EE رخدادهای parseشده را نگه می‌دارند. فهرست همهٔ شناسه‌های Remote/پشتیبانی‌شده هنوز exhaustive نیست.
 
 ### اولویت‌های پیشنهادی پیش از اصلاح
 

@@ -197,12 +197,12 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Fact]
-    public async Task DurableReportIsRestoredAfterRestartAndRemovedOnlyAfterAcknowledgement()
+    public async Task DurableB064ReportIsRestoredAfterRestartAndRemovedOnlyAfterAcknowledgement()
     {
         var path = Path.Combine(Path.GetTempPath(), "mdm-report-spool-test-" + Guid.NewGuid());
         var receivedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
-        var report = new DurableTelemetryReport(42, 0xB05C, "stable-frozen-report",
-            [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], receivedAt, receivedAt - Duration.FromSeconds(1));
+        var report = new DurableTelemetryReport(42, 0xB064, "stable-identification-report",
+            Convert.FromHexString("000000000001"), receivedAt, receivedAt - Duration.FromSeconds(1));
         try
         {
             using (var first = new DurableTelemetryReportBuffer(path, 1024 * 1024))
@@ -359,7 +359,7 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Fact]
-    public async Task DispatcherPersistsFrozenReportBeforeReturningContinueResponse()
+    public async Task DispatcherPersistsDurableReportsBeforeReturningContinueResponse()
     {
         var reportsPath = Path.Combine(Path.GetTempPath(), "mdm-report-dispatch-test-" + Guid.NewGuid());
         var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-telemetry-dispatch-test-" + Guid.NewGuid());
@@ -383,13 +383,17 @@ public sealed class DurableTelemetryBufferTests
                 new LogQueue(),
                 reportBuffer);
 
-            var payload = new byte[25];
+            var payload = new byte[34];
             payload[8] = 0x41; // reporting function with continuation requested
-            payload[11] = 1;
+            payload[11] = 2;
             payload[12] = 0xB0;
             payload[13] = 0x5C;
             payload[14] = DailyFrozenPayloadParser.PayloadLength;
             payload[19] = 42;
+            payload[25] = 0xB0;
+            payload[26] = 0x64;
+            payload[27] = MeterIdentificationPayloadParser.PayloadLengthB064;
+            Convert.FromHexString("000000000001").CopyTo(payload, 28);
             var frame = new MeterFrame(
                 ProtocolConstants.TypeTransport, 0, 0, 1, ProtocolConstants.ControlReporting, payload)
             {
@@ -416,14 +420,18 @@ public sealed class DurableTelemetryBufferTests
             Assert.NotNull(await dispatcher.DispatchAsync(nextMidFrame, context));
 
             var persisted = await reportBuffer.PopReportsAsync(10, CancellationToken.None);
-            Assert.Equal(2, persisted.Length);
-            Assert.NotEqual(persisted[0].ReportId, persisted[1].ReportId);
-            Assert.All(persisted, report =>
-            {
-                Assert.Equal(42, report.DeviceId);
-                Assert.Equal((ushort)0xB05C, report.ObjectId);
-                Assert.Equal(payload.AsSpan(15, 10).ToArray(), report.Payload);
-            });
+            Assert.Equal(4, persisted.Length);
+            Assert.Equal(2, persisted.Count(report => report.ObjectId == 0xB05C));
+            Assert.Equal(2, persisted.Count(report => report.ObjectId == 0xB064));
+            Assert.Equal(2, persisted.Where(report => report.ObjectId == 0xB05C)
+                .Select(report => report.ReportId).Distinct().Count());
+            Assert.Equal(2, persisted.Where(report => report.ObjectId == 0xB064)
+                .Select(report => report.ReportId).Distinct().Count());
+            Assert.All(persisted, report => Assert.Equal(42, report.DeviceId));
+            Assert.All(persisted.Where(report => report.ObjectId == 0xB05C), report =>
+                Assert.Equal(payload.AsSpan(15, 10).ToArray(), report.Payload));
+            Assert.All(persisted.Where(report => report.ObjectId == 0xB064), report =>
+                Assert.Equal(Convert.FromHexString("000000000001"), report.Payload));
         }
         finally
         {

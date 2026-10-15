@@ -83,6 +83,9 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
             cancellationToken.ThrowIfCancellationRequested();
             switch (report.ObjectId)
             {
+                case 0xB064:
+                    await PersistIdentificationAsync(db, report, cancellationToken);
+                    break;
                 case 0xB05C:
                     await PersistDailyFrozenAsync(db, report, cancellationToken);
                     break;
@@ -99,6 +102,26 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         PersistenceLatency.Record(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+    }
+
+    private static async Task PersistIdentificationAsync(
+        WaterMeterDbContext db,
+        DurableTelemetryReport report,
+        CancellationToken cancellationToken)
+    {
+        var identifier = MeterIdentificationPayloadParser.ParseB064(report.Payload);
+        if (await db.AlarmStatusLogs.AnyAsync(x => x.ReportId == report.ReportId, cancellationToken)) return;
+
+        db.AlarmStatusLogs.Add(new AlarmStatusLog
+        {
+            DeviceId = report.DeviceId,
+            ReportId = report.ReportId,
+            Timestamp = report.ReceivedAt,
+            LogType = "IdentificationReport",
+            Code = "B064",
+            IsActive = false,
+            Description = identifier
+        });
     }
 
     private static async Task PersistDailyFrozenAsync(

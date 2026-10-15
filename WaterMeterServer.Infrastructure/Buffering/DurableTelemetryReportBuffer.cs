@@ -53,7 +53,7 @@ public sealed class DurableTelemetryReportBuffer : IDurableTelemetryReportBuffer
     {
         ArgumentNullException.ThrowIfNull(report);
         if (report.DeviceId <= 0) throw new ArgumentOutOfRangeException(nameof(report));
-        if (report.ObjectId is not (0xB05C or 0xB070 or 0x70EE))
+        if (report.ObjectId is not (0xB064 or 0xB05C or 0xB070 or 0x70EE))
             throw new ArgumentOutOfRangeException(nameof(report), "Only supported durable report object IDs may be spooled.");
         if (string.IsNullOrWhiteSpace(report.ReportId)) throw new ArgumentException("A stable report ID is required.", nameof(report));
         if (report.Payload.Length == 0) throw new ArgumentException("A report payload is required.", nameof(report));
@@ -185,7 +185,7 @@ public sealed class DurableTelemetryReportBuffer : IDurableTelemetryReportBuffer
 
         public DurableTelemetryReport ToReport()
         {
-            if (Version != 1 || DeviceId <= 0 || ObjectId is not (0xB05C or 0xB070 or 0x70EE) ||
+            if (Version != 1 || DeviceId <= 0 || ObjectId is not (0xB064 or 0xB05C or 0xB070 or 0x70EE) ||
                 string.IsNullOrWhiteSpace(ReportId) || Payload is not { Length: > 0 })
                 throw new InvalidDataException("Unsupported or invalid telemetry report spool record.");
             try
