@@ -984,6 +984,86 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Out_of_order_reports_and_skewed_terminal_clock_aggregate_by_server_receive_time()
+    {
+        var serial = $"out-of-order-{Guid.NewGuid():N}";
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var receivedAt = Instant.FromUtc(2026, 10, 15, 12, 0);
+            var implausibleTerminalTimes = new[]
+            {
+                Instant.FromUtc(2020, 1, 1, 0, 0),
+                Instant.FromUtc(2040, 1, 1, 0, 0),
+                Instant.FromUtc(2010, 1, 1, 0, 0)
+            };
+            var records = new[]
+            {
+                new TelemetryRecord
+                {
+                    DeviceId = deviceId, ReportId = Guid.NewGuid().ToString("N"),
+                    RecordedAt = receivedAt + Duration.FromMinutes(20),
+                    TerminalTime = implausibleTerminalTimes[0], PositiveCumulative = 130, ReverseCumulative = 4
+                },
+                new TelemetryRecord
+                {
+                    DeviceId = deviceId, ReportId = Guid.NewGuid().ToString("N"),
+                    RecordedAt = receivedAt, TerminalTime = implausibleTerminalTimes[1],
+                    PositiveCumulative = 100, ReverseCumulative = 1
+                },
+                new TelemetryRecord
+                {
+                    DeviceId = deviceId, ReportId = Guid.NewGuid().ToString("N"),
+                    RecordedAt = receivedAt + Duration.FromMinutes(10),
+                    TerminalTime = implausibleTerminalTimes[2], PositiveCumulative = 115, ReverseCumulative = 2
+                }
+            };
+            using var worker = new TelemetryBatchProcessor(null!, null!,
+                NullLogger<TelemetryBatchProcessor>.Instance, null!,
+                new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+            await using (var db = new WaterMeterDbContext(CreateOptions()))
+            {
+                // Persist the newest reading first, then deliver older readings in a separate batch.
+                await worker.PersistBatchAsync(db, records[..1], CancellationToken.None);
+                await worker.PersistBatchAsync(db, records[1..], CancellationToken.None);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var hourly = await verify.HourlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId);
+            var daily = await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId);
+            var monthly = await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId);
+            Assert.Equal(3, hourly.SampleCount);
+            Assert.Equal(receivedAt, hourly.FirstReadingAt);
+            Assert.Equal(receivedAt + Duration.FromMinutes(20), hourly.LastReadingAt);
+            Assert.Equal(100, hourly.InitialPositiveCumulative);
+            Assert.Equal(130, hourly.FinalPositiveCumulative);
+            Assert.Equal(30, hourly.PositiveUsage);
+            Assert.Equal(1, hourly.InitialReverseCumulative);
+            Assert.Equal(4, hourly.FinalReverseCumulative);
+            Assert.Equal(3, hourly.ReverseUsage);
+            Assert.Equal(3, daily.SampleCount);
+            Assert.Equal(3, monthly.SampleCount);
+            Assert.Equal(new LocalDate(2026, 10, 15), daily.UsageDate);
+            Assert.Equal(2026, monthly.UsageYear);
+            Assert.Equal(10, monthly.UsageMonth);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task Durable_spool_replay_after_commit_before_ack_survives_restart_without_double_aggregation()
     {
         var serial = $"spool-replay-{Guid.NewGuid():N}";
