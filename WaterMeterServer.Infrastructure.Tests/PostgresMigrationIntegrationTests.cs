@@ -1169,6 +1169,107 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Durable_report_spool_recovers_backlog_after_database_outage_and_restart()
+    {
+        const int backlogSize = 150;
+        var serial = $"report-spool-backlog-{Guid.NewGuid():N}";
+        var spoolPath = Path.Combine(Path.GetTempPath(), $"mdm-report-spool-backlog-{Guid.NewGuid():N}");
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            var receivedAt = Instant.FromUtc(2026, 10, 15, 12, 0);
+            var payload = Convert.FromHexString("000000000001");
+            using (var firstProcess = new DurableTelemetryReportBuffer(spoolPath, 16 * 1024 * 1024))
+            {
+                for (var index = 0; index < backlogSize; index++)
+                {
+                    var reportId = ReportIdentity.Create(deviceId, 0xB064, payload, receivedAt,
+                        sessionId: 100, mid: (byte)(index + 1));
+                    await firstProcess.PushReportAsync(new DurableTelemetryReport(
+                        deviceId, 0xB064, reportId, payload, receivedAt, null));
+                }
+            }
+
+            var unavailableOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
+                .UseNpgsql("Host=127.0.0.1;Port=55439;Database=mdm_test;Username=mdm_test;Password=mdm_test_only_password",
+                    options => options.UseNodaTime())
+                .Options;
+            using var unavailableServices = CreateDbServiceProvider(unavailableOptions);
+            var retriesReached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retryCount = 0;
+            using var listener = new System.Diagnostics.Metrics.MeterListener();
+            listener.InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name == "WaterMeterServer.TelemetryReports" &&
+                    instrument.Name == "telemetry.reports.db.retry")
+                    meterListener.EnableMeasurementEvents(instrument);
+            };
+            listener.SetMeasurementEventCallback<long>((instrument, measurement, _, _) =>
+            {
+                if (instrument.Name == "telemetry.reports.db.retry" &&
+                    Interlocked.Add(ref retryCount, (int)measurement) >= 3)
+                    retriesReached.TrySetResult();
+            });
+            listener.Start();
+
+            using (var outageBuffer = new DurableTelemetryReportBuffer(spoolPath, 16 * 1024 * 1024))
+            using (var outageWorker = new DurableTelemetryReportProcessor(
+                outageBuffer, unavailableServices.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<DurableTelemetryReportProcessor>.Instance))
+            {
+                await outageWorker.StartAsync(CancellationToken.None);
+                await retriesReached.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                await outageWorker.StopAsync(CancellationToken.None);
+            }
+
+            await using (var verifyOutage = new WaterMeterDbContext(CreateOptions()))
+                Assert.Equal(0, await verifyOutage.AlarmStatusLogs.CountAsync(x =>
+                    x.DeviceId == deviceId && x.LogType == "IdentificationReport"));
+            Assert.Equal(backlogSize, Directory.GetFiles(spoolPath, "*.json").Length);
+
+            using var recoveredServices = CreateDbServiceProvider(CreateOptions());
+            using (var recoveredBuffer = new DurableTelemetryReportBuffer(spoolPath, 16 * 1024 * 1024))
+            using (var recoveredWorker = new DurableTelemetryReportProcessor(
+                recoveredBuffer, recoveredServices.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<DurableTelemetryReportProcessor>.Instance))
+            {
+                await recoveredWorker.StartAsync(CancellationToken.None);
+                var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(30);
+                while (Directory.GetFiles(spoolPath, "*.json").Length != 0 && DateTime.UtcNow < deadline)
+                    await Task.Delay(100);
+                Assert.Empty(Directory.GetFiles(spoolPath, "*.json"));
+                await recoveredWorker.StopAsync(CancellationToken.None);
+            }
+
+            await using (var verify = new WaterMeterDbContext(CreateOptions()))
+            {
+                var identities = await verify.AlarmStatusLogs.AsNoTracking()
+                    .Where(x => x.DeviceId == deviceId && x.LogType == "IdentificationReport")
+                    .Select(x => new { x.ReportId, x.Description })
+                    .ToArrayAsync();
+                Assert.Equal(backlogSize, identities.Length);
+                Assert.Equal(backlogSize, identities.Select(x => x.ReportId).Distinct().Count());
+                Assert.All(identities, identity => Assert.Equal("000000000001", identity.Description));
+            }
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            if (Directory.Exists(spoolPath)) Directory.Delete(spoolPath, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task Slow_database_timeout_keeps_spooled_record_until_retry_succeeds()
     {
         await DropStaleSlowTelemetryArtifactsAsync();
