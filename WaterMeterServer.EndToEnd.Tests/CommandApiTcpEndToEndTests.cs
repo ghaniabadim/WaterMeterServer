@@ -353,8 +353,12 @@ public sealed class CommandApiTcpEndToEndTests
         }
     }
 
-    [Fact]
-    public async Task Prepared_command_attempt_is_unknown_when_tcp_write_fails_mid_frame()
+    [Theory]
+    [InlineData(FrameFaultMode.BadCrc)]
+    [InlineData(FrameFaultMode.BadLength)]
+    [InlineData(FrameFaultMode.BadTail)]
+    [InlineData(FrameFaultMode.InvalidPadding)]
+    public async Task Malformed_terminal_report_is_ignored_after_tcp_write_failure(FrameFaultMode faultMode)
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         var aesKey = RequiredEnvironment("TEST_WORKER_AES_KEY");
@@ -482,7 +486,7 @@ public sealed class CommandApiTcpEndToEndTests
                 chunkSize: 256,
                 timeoutSeconds: 5,
                 SimulationScenario.MalformedReport,
-                faultMode: FrameFaultMode.BadCrc);
+                faultMode: faultMode);
             using var malformedTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await new FotaTerminalSimulator(malformedOptions, malformedOutput.Add)
                 .RunAsync(malformedTimeout.Token);
