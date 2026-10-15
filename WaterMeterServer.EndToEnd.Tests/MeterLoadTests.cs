@@ -58,7 +58,7 @@ public sealed class MeterLoadTests
             "TEST_METER_LOAD_MEDIUM_METER_COUNT", 1500, 0, meterCount - fastMeterCount);
         int slowMeterCount = meterCount - fastMeterCount - mediumMeterCount;
         int parallelHandshakes = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_HANDSHAKES", 40, 1, 100);
-        int parallelReports = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_REPORTS", 250, 1, 500);
+        int parallelReports = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_REPORTS", 250, 1, 1000);
         if (mixedRateDurationSeconds % fastCadenceSeconds != 0 ||
             mixedRateDurationSeconds % mediumCadenceSeconds != 0 ||
             mixedRateDurationSeconds % slowCadenceSeconds != 0)
