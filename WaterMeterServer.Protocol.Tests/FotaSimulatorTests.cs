@@ -107,6 +107,25 @@ public sealed class FotaSimulatorTests
     }
 
     [Fact]
+    public async Task InvalidObjectScenarioSendsFramed70F2WithWrongLengthAndAcceptsEndFrame()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var output = new List<string>();
+        var options = SimulatorOptions.Create(
+            IPAddress.Loopback.ToString(), port, "000000000001", AesKey, 256, 5,
+            SimulationScenario.InvalidObject);
+
+        await Task.WhenAll(
+            new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
+            ServeInvalidObjectAsync(listener, timeout.Token));
+
+        Assert.Contains(output, line => line.Contains("49-byte payload was ignored", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReadCommandScenarioRespondsToServerRequestWithoutUsingServerPacketBuilder()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -215,6 +234,7 @@ public sealed class FotaSimulatorTests
     [InlineData("handshake-failure")]
     [InlineData("sequence-failure")]
     [InlineData("duplicate-report")]
+    [InlineData("invalid-object")]
     public void SimulatorOptionsParseEveryDocumentedScenario(string scenario)
     {
         var options = SimulatorOptions.Parse(
@@ -365,6 +385,27 @@ public sealed class FotaSimulatorTests
         Assert.Equal(firstReport.FrameNo, duplicateReport.FrameNo);
         Assert.Equal(firstReport.DecryptedData, duplicateReport.DecryptedData);
         await stream.WriteAsync(cachedResponse, cancellationToken);
+    }
+
+    private static async Task ServeInvalidObjectAsync(TcpListener listener, CancellationToken cancellationToken)
+    {
+        var crypto = new AesCryptoService(AesKey);
+        var parser = new FrameParser(crypto);
+        var builder = new ProtocolBuilder(crypto);
+        const uint sessionId = 0x1234ABCD;
+        using var client = await listener.AcceptTcpClientAsync(cancellationToken);
+        var stream = client.GetStream();
+        var handshake = await ReadFrameAsync(stream, parser, cancellationToken);
+        await stream.WriteAsync(
+            ((IProtocolBuilder)builder).BuildHandshakeResponse(
+                handshake.Mid, sessionId, handshake.DecryptedData, ProtocolConstants.HandshakeSuccess),
+            cancellationToken);
+
+        var report = await ReadFrameAsync(stream, parser, cancellationToken);
+        Assert.Equal(ProtocolConstants.ControlReporting, report.ControlCode);
+        Assert.True(FotaPayloadParser.TryFindReportedObject(report.DecryptedData, 0x70F2, out var objectPayload));
+        Assert.Equal(49, objectPayload.Length);
+        await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, report.Mid, 1, 0), cancellationToken);
     }
 
     private static async Task<string> VerifyMalformedReportAsync(

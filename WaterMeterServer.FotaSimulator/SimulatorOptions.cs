@@ -11,7 +11,8 @@ namespace WaterMeterServer.FotaSimulator
         MalformedReport,
         HandshakeFailure,
         SequenceFailure,
-        DuplicateReport
+        DuplicateReport,
+        InvalidObject
     }
 
     public enum FrameFaultMode
@@ -207,8 +208,9 @@ namespace WaterMeterServer.FotaSimulator
                 "handshake-failure" => SimulationScenario.HandshakeFailure,
                 "sequence-failure" => SimulationScenario.SequenceFailure,
                 "duplicate-report" => SimulationScenario.DuplicateReport,
+                "invalid-object" => SimulationScenario.InvalidObject,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, malformed-report, handshake-failure, sequence-failure, or duplicate-report.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, malformed-report, handshake-failure, sequence-failure, duplicate-report, or invalid-object.")
             };
         }
 

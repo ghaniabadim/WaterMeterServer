@@ -64,6 +64,12 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.InvalidObject)
+                {
+                    await RunInvalidObjectAsync(timeout.Token);
+                    return;
+                }
+
                 if (_options.Scenario is SimulationScenario.InstallFailure)
                 {
                     await RunTransferAsync(timeout.Token);
@@ -415,6 +421,28 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             _log($"Duplicate report MID 0x{mid:X2} received the exact cached response.");
+        }
+
+        private async Task RunInvalidObjectAsync(CancellationToken cancellationToken)
+        {
+            using TcpClient client = await ConnectAndHandshakeAsync(cancellationToken);
+            NetworkStream stream = client.GetStream();
+            byte mid = NextMid();
+            await SendAsync(
+                stream,
+                BuildReport(mid, new ReportedObject(0x70F2, new byte[TelemetryParser.PayloadLength70F2 - 1])),
+                cancellationToken);
+
+            ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(mid, endFrame);
+            ValidateEndFrame(endFrame);
+            if (endFrame.Plaintext.Length < 4 ||
+                BinaryPrimitives.ReadUInt32BigEndian(endFrame.Plaintext) != _sessionId)
+            {
+                throw new InvalidDataException("End Frame session ID does not match the active session.");
+            }
+
+            _log("A framed 70F2 object with a 49-byte payload was ignored; the server ended the session normally.");
         }
 
         private void ValidateDuplicateScenarioCommand(ReceivedFrame response)

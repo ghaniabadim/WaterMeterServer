@@ -56,6 +56,7 @@ Supported scenarios:
 - `handshake-failure`
 - `sequence-failure`
 - `duplicate-report`
+- `invalid-object`
 
 `handshake-failure` completes the TCP exchange only through the handshake and
 expects the server's explicit `HandshakeFailure` response. It is intended for
@@ -72,6 +73,10 @@ frame number, then verifies that the server replays the exact cached response.
 Queue one read command for the meter first so the connection remains active
 after the initial report; otherwise the server may end the session instead of
 servicing a duplicate.
+
+`invalid-object` sends a correctly framed report containing a `70F2` object
+with a 49-byte payload, then verifies the server ends the reporting session
+normally. The server must ignore that object instead of persisting telemetry.
 
 `malformed-report` completes the handshake, then sends an invalid report frame
 and expects the server to stay silent or close the connection. Select the
