@@ -324,13 +324,28 @@ public sealed class RemoteProtocolPhase1Tests
     {
         var sessions = new SessionManager();
         await using var first = await sessions.AcquireHandshakeLockAsync("meter-1");
+        Assert.Equal(1, sessions.HandshakeLockEntryCount);
 
         var secondHandshake = sessions.AcquireHandshakeLockAsync("meter-1").AsTask();
         await using var otherMeter = await sessions.AcquireHandshakeLockAsync("meter-2");
+        Assert.Equal(2, sessions.HandshakeLockEntryCount);
 
         Assert.False(secondHandshake.IsCompleted);
         await first.DisposeAsync();
         await using var second = await secondHandshake;
+    }
+
+    [Fact]
+    public async Task SessionManager_ReleasesHandshakeLocksAfterLastWaiterLeaves()
+    {
+        var sessions = new SessionManager();
+
+        for (var index = 0; index < 1000; index++)
+        {
+            await using var handshake = await sessions.AcquireHandshakeLockAsync($"meter-{index}");
+        }
+
+        Assert.Equal(0, sessions.HandshakeLockEntryCount);
     }
 
     [Fact]

@@ -12,11 +12,21 @@ namespace WaterMeterServer.Infrastructure.Stores
         private readonly ConcurrentDictionary<uint, string> _sessionToMeterMap = new();
         private readonly ConcurrentDictionary<string, byte> _lastMids = new();
         private readonly ConcurrentDictionary<string, DateTimeOffset> _lastActivity = new();
-        private readonly ConcurrentDictionary<string, SemaphoreSlim> _handshakeLocks = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, HandshakeLockEntry> _handshakeLocks = new(StringComparer.Ordinal);
+        private readonly object _handshakeLockGate = new();
         private readonly ConcurrentDictionary<string, (uint SessionId, CancellationTokenSource Cancellation)> _activeConnections = new(StringComparer.Ordinal);
         private readonly object _sessionMutationLock = new();
         private readonly TimeSpan _sessionTtl;
         private readonly Func<DateTimeOffset> _now;
+
+        internal int HandshakeLockEntryCount
+        {
+            get
+            {
+                lock (_handshakeLockGate)
+                    return _handshakeLocks.Count;
+            }
+        }
 
         public SessionManager(TimeSpan? sessionTtl = null, Func<DateTimeOffset>? now = null)
         {
@@ -31,12 +41,28 @@ namespace WaterMeterServer.Infrastructure.Stores
             CancellationToken cancellationToken = default)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(meterSerialNumber);
-            var semaphore = _handshakeLocks.GetOrAdd(
-                meterSerialNumber,
-                static _ => new SemaphoreSlim(1, 1));
+            HandshakeLockEntry entry;
+            lock (_handshakeLockGate)
+            {
+                if (!_handshakeLocks.TryGetValue(meterSerialNumber, out entry!))
+                {
+                    entry = new HandshakeLockEntry();
+                    _handshakeLocks.Add(meterSerialNumber, entry);
+                }
 
-            await semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
-            return new SemaphoreLease(semaphore);
+                checked { entry.ReferenceCount++; }
+            }
+
+            try
+            {
+                await entry.Semaphore.WaitAsync(cancellationToken).ConfigureAwait(false);
+                return new SemaphoreLease(this, meterSerialNumber, entry);
+            }
+            catch
+            {
+                ReleaseHandshakeLockReference(meterSerialNumber, entry, releaseSemaphore: false);
+                throw;
+            }
         }
 
         public uint GenerateSessionId(string meterSerialNumber)
@@ -182,13 +208,44 @@ namespace WaterMeterServer.Infrastructure.Stores
             return activeConnection.Cancellation;
         }
 
-        private sealed class SemaphoreLease(SemaphoreSlim semaphore) : IAsyncDisposable
+        private void ReleaseHandshakeLockReference(
+            string meterSerialNumber,
+            HandshakeLockEntry entry,
+            bool releaseSemaphore)
         {
-            private SemaphoreSlim? _semaphore = semaphore;
+            if (releaseSemaphore)
+                entry.Semaphore.Release();
+
+            lock (_handshakeLockGate)
+            {
+                entry.ReferenceCount--;
+                if (entry.ReferenceCount == 0 &&
+                    _handshakeLocks.TryGetValue(meterSerialNumber, out var current) &&
+                    ReferenceEquals(current, entry))
+                {
+                    _handshakeLocks.Remove(meterSerialNumber);
+                    entry.Semaphore.Dispose();
+                }
+            }
+        }
+
+        private sealed class HandshakeLockEntry
+        {
+            public SemaphoreSlim Semaphore { get; } = new(1, 1);
+            public int ReferenceCount { get; set; }
+        }
+
+        private sealed class SemaphoreLease(
+            SessionManager owner,
+            string meterSerialNumber,
+            HandshakeLockEntry entry) : IAsyncDisposable
+        {
+            private SessionManager? _owner = owner;
 
             public ValueTask DisposeAsync()
             {
-                Interlocked.Exchange(ref _semaphore, null)?.Release();
+                Interlocked.Exchange(ref _owner, null)?
+                    .ReleaseHandshakeLockReference(meterSerialNumber, entry, releaseSemaphore: true);
                 return ValueTask.CompletedTask;
             }
         }
