@@ -135,6 +135,10 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.OK, metricsResponse.StatusCode);
                 var metricsBody = await metricsResponse.Content.ReadAsStringAsync();
                 Assert.Contains("telemetry_spool_records", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("db_client_connection_count", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("db_client_connection_max", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("AriaSanjeshMDM", metricsBody, StringComparison.Ordinal);
+                Assert.DoesNotContain("mdm_test_only_password", metricsBody, StringComparison.Ordinal);
             }
 
             var auditTestStartedAt = DateTime.UtcNow;

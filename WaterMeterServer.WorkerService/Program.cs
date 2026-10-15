@@ -2,6 +2,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Npgsql;
 using Prometheus;
 using System.Security.Cryptography;
 using WaterMeterServer.Application.BackgroundWorkers;
@@ -124,10 +125,15 @@ namespace WorkerService
             });
 
             // 1. تنظیمات دیتابیس (اتصال لوکال به پورت فوروارد شده SSH)
+            var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString)
+            {
+                Name = "AriaSanjeshMDM"
+            };
+            dataSourceBuilder.UseNodaTime();
+            var dataSource = dataSourceBuilder.Build();
+            builder.Services.AddSingleton(dataSource);
             builder.Services.AddDbContext<WaterMeterDbContext>(options =>
-                options.UseNpgsql(
-                connectionString,
-                o => o.UseNodaTime()));
+                options.UseNpgsql(dataSource, o => o.UseNodaTime()));
 
             builder.Services.AddScoped<IDeviceRegistry, DeviceRegistry>();
             builder.Services.AddScoped<IFirmwareStorageService, PhysicalFirmwareStorageService>();
