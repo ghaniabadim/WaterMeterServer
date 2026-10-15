@@ -46,6 +46,7 @@
 - `DailyFrozenPayloadParser.ParseB05C` دو مقدار unsigned پنج‌بایتی را با طول دقیق می‌خواند؛ `AlarmStatusPayloadParser.ParseB070` بیت‌های وضعیت را به‌صورت آزمون‌پذیر map می‌کند و هر دو در dispatcher استفاده می‌شوند.
 - قواعد صریح `70DAH` به پروتکل منتقل شد: فقط payload یک‌بایتی با مقدار ۰، ۱ یا ۲؛ API همین قاعده را روی مقدار معمولی و Base64 اعمال می‌کند.
 - `FrameDispatcher` برای `70F2H` فقط طول ۵۰ را parse می‌کند و طول دیگر را log و نادیده می‌گیرد.
+- آزمون `DispatcherIgnores70F2ObjectWithInvalidPayloadLength` طول‌های ۴۹ و ۵۱ بایتی را در قاب گزارش با framing معتبر به dispatcher می‌دهد و تأیید می‌کند هیچ فایل تله‌متری spool نمی‌شود؛ در ۱۵ اکتبر ۲۰۲۶ کل Protocol **۱۴۰/۱۴۰** سبز شد.
 - `RecordPayloadParser` و `RecordResponseParser` اضافه شدند: رکورد `B06BH` با طول ۲۵، signed 24-bit، timestamp معتبر BCD و پاسخ `07H/08H` با object ID در offset ۱۱، count در ۱۳ و داده از offset ۱۴ parse می‌شود. طول ناقص/اضافی رد می‌شود.
 - آزمون framing شامل partial، coalesced، noise prefix، CRC، Tail، PKCS#7 و CRC fixture؛ plus map تله‌متری، BCD و پاسخ رکورد است.
 - آزمون socket `TcpServer_HandlesFragmentedHandshakeAndCoalescedRetryOnSameConnection`، handshake را در دو قطعه می‌فرستد و باقی‌مانده به‌همراه تکرار handshake را در یک write ترکیب می‌کند؛ دو پاسخ با SID یکسان و socket باز بررسی می‌شوند. این تغییر روی Compose test-only با Protocol ۱۳۰/۱۳۰، Infrastructure ۱۳/۱۳ و E2E ۲/۲ موفق اعتبارسنجی شد؛ load تست عمداً skip ماند.

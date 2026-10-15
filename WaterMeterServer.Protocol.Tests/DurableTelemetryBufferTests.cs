@@ -354,6 +354,65 @@ public sealed class DurableTelemetryBufferTests
         }
     }
 
+    [Theory]
+    [InlineData(49)]
+    [InlineData(51)]
+    public async Task DispatcherIgnores70F2ObjectWithInvalidPayloadLength(int objectLength)
+    {
+        var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-invalid-70f2-" + Guid.NewGuid());
+        const string serial = "invalid-70f2-dispatch-test";
+        const string aesKey = "676F6C64636172643030323530323533";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+
+        try
+        {
+            using var telemetryBuffer = new DurableTelemetryBuffer(telemetryPath, 1024 * 1024);
+            using var services = new ServiceCollection()
+                .AddSingleton<IDeviceRegistry>(new DispatchDeviceRegistry())
+                .BuildServiceProvider();
+            var dispatcher = new FrameDispatcher(
+                NullLogger<FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService(aesKey)),
+                sessions,
+                telemetryBuffer,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue());
+
+            // A structurally valid report frame carrying a 70F2 object of the requested invalid length.
+            var payload = new byte[12 + 3 + objectLength];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload, sessionId);
+            payload[8] = 0x41; // reporting function with continuation requested
+            payload[11] = 1;
+            payload[12] = 0x70;
+            payload[13] = 0xF2;
+            payload[14] = (byte)objectLength;
+            var frame = new MeterFrame(
+                ProtocolConstants.TypeTransport, 0, 0, 1,
+                ProtocolConstants.ControlReporting, payload)
+            {
+                SessionId = sessionId,
+                FrameNo = 1
+            };
+            var context = new ConnectionContext
+            {
+                MeterId = serial
+            };
+            context.ResetForNewSession(sessionId);
+            context.Device = new Device { Id = 42, SerialNumber = serial };
+
+            var response = await dispatcher.DispatchAsync(frame, context);
+
+            Assert.NotNull(response);
+            Assert.Empty(Directory.GetFiles(telemetryPath, "*.json"));
+            Assert.Equal(ConnectionContext.TransportState.WaitForReporting, context.CurrentState);
+        }
+        finally
+        {
+            if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
+        }
+    }
+
     private sealed class DispatchDeviceRegistry : IDeviceRegistry
     {
         public Task<Device?> GetDeviceAsync(string meterId) => Task.FromResult<Device?>(null);
