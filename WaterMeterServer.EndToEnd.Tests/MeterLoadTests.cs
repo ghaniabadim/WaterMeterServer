@@ -49,7 +49,7 @@ public sealed class MeterLoadTests
             throw new InvalidOperationException("Meter load test only accepts the dedicated local Docker test environment.");
 
         const int meterCount = 5000;
-        int mixedRateDurationSeconds = ReadLoadSetting("TEST_METER_LOAD_DURATION_SECONDS", 20, 20, 120);
+        int mixedRateDurationSeconds = ReadLoadSetting("TEST_METER_LOAD_DURATION_SECONDS", 20, 20, 180);
         int loadTimeoutSeconds = ReadLoadSetting("TEST_METER_LOAD_TIMEOUT_SECONDS", 300, 60, 900);
         int fastCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_FAST_CADENCE_SECONDS", 5, 1, 60);
         int mediumCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_MEDIUM_CADENCE_SECONDS", 10, 1, 60);
@@ -73,8 +73,8 @@ public sealed class MeterLoadTests
             fastMeterCount * (mixedRateDurationSeconds / fastCadenceSeconds) +
             mediumMeterCount * (mixedRateDurationSeconds / mediumCadenceSeconds) +
             slowMeterCount * (mixedRateDurationSeconds / slowCadenceSeconds);
-        if (expectedReportCount > 50_000)
-            throw new InvalidOperationException("This isolated load profile is limited to 50,000 reports per run.");
+        if (expectedReportCount > 100_000)
+            throw new InvalidOperationException("This isolated load profile is limited to 100,000 reports per run.");
         // Bound database-heavy handshake bursts; connection count is still verified at 5000.
         int expectedReconnectCount = expectedReportCount - meterCount;
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
