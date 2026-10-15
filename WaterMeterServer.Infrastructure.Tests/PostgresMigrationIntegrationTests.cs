@@ -576,7 +576,7 @@ public sealed class PostgresMigrationIntegrationTests
             var data = new byte[12];
             data[8] = 0x85; // write response for a pending read request (0x04)
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(9, 2), sequenceNumber);
-            var frame = new MeterFrame(0x03, 0, 0, 1, 0x02, data) { SessionId = sessionId };
+            var frame = new MeterFrame(0x04, 0, 0, 1, 0x01, data) { SessionId = sessionId, FrameNo = 1 };
             var context = new ConnectionContext
             {
                 MeterId = serial,
@@ -593,6 +593,117 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(DeviceCommandStatus.Pending, stored.Status);
             Assert.Null(stored.ResponsePayload);
             Assert.Null(stored.RespondedAt);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(0, DeviceCommandStatus.Succeeded, "Success: Configuration applied to terminal. [Sync] Active Valve State updated to: Valve Closed (Pump Off).")]
+    [InlineData(1, DeviceCommandStatus.Failed, "Failed (Code 1): Value out of range limit.")]
+    [InlineData(2, DeviceCommandStatus.Failed, "Failed (Code 2): Permission mismatch. This object is restricted or read-only.")]
+    public async Task Write_response_maps_documented_terminal_result_to_command_status(
+        byte terminalResult,
+        DeviceCommandStatus expectedStatus,
+        string expectedResult)
+    {
+        const string aesKey = "676F6C64636172643030323530323533";
+        const ushort sequenceNumber = 31;
+        var serial = $"write-result-{terminalResult}-{Guid.NewGuid():N}";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+        var now = Instant.FromUtc(2026, 10, 15, 12, 0);
+        long deviceId;
+        long commandId;
+
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            var command = new DeviceCommandLog
+            {
+                Device = device,
+                FunctionCode = 0x05,
+                CommandId = 0x70DA,
+                Status = DeviceCommandStatus.Pending,
+                AttemptCount = 1,
+                SequenceNumber = sequenceNumber,
+                SentAt = now,
+                CreatedAt = now,
+                RequestPayload = [0x01]
+            };
+            seed.Devices.Add(device);
+            seed.DeviceCommandLogs.Add(command);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+            commandId = command.Id;
+            seed.DeviceCommandAttempts.Add(new DeviceCommandAttempt
+            {
+                DeviceCommandLogId = commandId,
+                AttemptNumber = 1,
+                SessionId = sessionId,
+                SequenceNumber = sequenceNumber,
+                PreparedAt = now,
+                SentAt = now,
+                Outcome = "Sent"
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var services = new ServiceCollection()
+                .AddLogging()
+                .AddDbContext<WaterMeterDbContext>(options =>
+                    options.UseNpgsql(ConnectionString, npgsql => npgsql.UseNodaTime()))
+                .BuildServiceProvider();
+            var dispatcher = new WaterMeterServer.Application.Dispatchers.FrameDispatcher(
+                NullLogger<WaterMeterServer.Application.Dispatchers.FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService(aesKey)),
+                sessions,
+                telemetryBuffer: null!,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue());
+
+            var data = new byte[15];
+            BinaryPrimitives.WriteUInt32BigEndian(data, sessionId);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(4), 1);
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(6), 4);
+            data[8] = 0x85;
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(9), sequenceNumber);
+            data[11] = 1;
+            BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(12), 0x70DA);
+            data[14] = terminalResult;
+            var frame = new MeterFrame(0x04, 0, 0, 1, 0x01, data)
+            {
+                SessionId = sessionId,
+                FrameNo = 1
+            };
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                SessionId = sessionId,
+                CurrentState = ConnectionContext.TransportState.SendingCommand,
+                Device = new Device { Id = deviceId, SerialNumber = serial },
+                SequenceNumber = sequenceNumber
+            };
+            context.ResetForNewSession(sessionId);
+            context.Device = new Device { Id = deviceId, SerialNumber = serial };
+            context.CurrentState = ConnectionContext.TransportState.SendingCommand;
+            context.SequenceNumber = sequenceNumber;
+
+            Assert.NotNull(await dispatcher.DispatchAsync(frame, context));
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var stored = await verify.DeviceCommandLogs.SingleAsync(x => x.Id == commandId);
+            Assert.Equal(expectedStatus, stored.Status);
+            Assert.Equal(expectedResult, stored.ExecutionResult);
+            Assert.NotNull(stored.ResponsePayload);
+            Assert.NotNull(stored.RespondedAt);
         }
         finally
         {
@@ -664,7 +775,7 @@ public sealed class PostgresMigrationIntegrationTests
             var data = new byte[12];
             data[8] = 0x84; // valid positive response for the timed-out read command
             BinaryPrimitives.WriteUInt16BigEndian(data.AsSpan(9, 2), sequenceNumber);
-            var frame = new MeterFrame(0x03, 0, 0, 1, 0x02, data) { SessionId = sessionId };
+            var frame = new MeterFrame(0x04, 0, 0, 1, 0x01, data) { SessionId = sessionId, FrameNo = 1 };
             var context = new ConnectionContext
             {
                 MeterId = serial,
