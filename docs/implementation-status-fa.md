@@ -22,6 +22,8 @@
 
 ## راستی‌آزمایی پس از نصب ابزارها
 
+- اجرای Compose در ۱۵ اکتبر ۲۰۲۶ پس از افزودن تست spool پُر: Protocol **۱۵۹/۱۵۹**، Infrastructure/PostgreSQL **۲۰/۲۰** و E2E **۵/۵** موفق؛ load اختیاری **۱ skip**. اجرای مستقیم VSTest روی میزبان به‌علت محدودیت socket sandbox اجرا نشد؛ Compose کانتینری موفق شد.
+
 - آخرین اجرای کامل Compose تست در ۱۵ اکتبر ۲۰۲۶، پس از افزودن job و migration retention، با Protocol **۱۵۸/۱۵۸**، Infrastructure/PostgreSQL **۱۸/۱۸** و E2E **۵/۵** موفق بود؛ load اختیاری **۱ skip** ماند. کانتینرهای Worker و PostgreSQL فقط در Compose تست اجرا شدند و در پایان متوقف شدند؛ volumeهای تست حفظ شدند.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
 - اصلاح زمان‌بندی فرمان: `SentAt` فقط بعد از flush موفق TCP تغییر می‌کند؛ worker تلاش `Prepared` زنده را timeout نمی‌کند و `Prepared` به‌جامانده از process قبلی را `WriteFailedUnknown` می‌کند. read ناموفق بعد از ۳۰ ثانیه از `PreparedAt` قابل retry است؛ پاسخ API، `NextActionAt` را با آخرین attempt محاسبه می‌کند. آزمون PostgreSQL بازیابی attempt قدیمی این رفتار را بررسی می‌کند. اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۵۸/۱۵۸**، Infrastructure/PostgreSQL **۲۰/۲۰**، E2E **۵/۵** و load اختیاری **۱ skip**؛ buildهای Worker و E2E بدون warning/error.
@@ -142,6 +144,7 @@
 - index مشترک spool در startup از فایل‌های موجود بازسازی می‌شود؛ ظرفیت/bytes و gaugeهای count/bytes/oldest از همان نمای حافظه‌ای می‌آیند و انتخاب batch قدیمی‌تر از ساختار مرتب استفاده می‌کند، نه پیمایش و sort کل پوشه در هر بار Pop. آزمون restart، ترتیب oldest-first و آزادشدن ظرفیت پس از acknowledgement را می‌پوشاند. هزینه و throughput واقعی این مسیر هنوز load-test نشده‌اند.
 - دو Compose استقرار volume اختصاصی telemetry-spool دارند. هیچ Compose استقراری اجرا نشد. صف یک مصرف‌کننده و یک مالک برای هر مسیر دارد؛ فایل قفل از مالک هم‌زمان دوم جلوگیری می‌کند.
 - ظرفیت پر، خطای دیسک یا payload غیرقابل‌سریال‌سازی باعث رد پذیرش می‌شود. خطاهای ProcessTelemetryObject دیگر بلعیده نمی‌شوند. فایل خراب هنگام بازخوانی خطای آشکار می‌دهد و حذف خودکار ندارد.
+- آزمون `DispatcherDoesNotAcknowledgeFrozenReportWhenDurableSpoolIsFull` رفتار Dispatcher در ظرفیت پُر را می‌سنجد: `IOException` بالا می‌آید، پاسخ ACK cache نمی‌شود و فایل گزارش پذیرفته‌شده ساخته نمی‌شود. این آزمون مسیر TCP/کنتور را پوشش نمی‌دهد.
 - طبق تصمیم کاربر، شناسهٔ SHA-256 هر گزارش شامل meter، SID نشست، MID فریم، Object ID، داده و در صورت وجود زمان گزارش است. دو MID جدا حتی با payload یکسان دو گزارش می‌سازند؛ duplicate همان فریم در همان نشست پیش از parse در dispatcher حذف می‌شود. reconnect SID تازه دارد، پس بازفرستی که پس از reconnect برسد دوباره ثبت می‌شود؛ این پیامد انتخاب «هر MID جدا» است. ستون‌های nullable و unique-filtered index برای داده‌های قدیمی بدون شناسه حفظ شده‌اند.
 - آزمون PostgreSQL `Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit` اکنون برای `B05C`, `B070` و `70EE` محتوای یکسان با MIDهای متفاوت می‌فرستد: هر MID یک ReportId و log مستقل دارد؛ اجرای دوبارهٔ همان batch هیچ log دیگری اضافه نمی‌کند. snapshotهای جاری همچنان یک ردیف به‌ازای دستگاه می‌مانند.
 - اعتبارسنجی مشخص این قاعده در ۱۵ اکتبر ۲۰۲۶ روی PostgreSQL تازهٔ Compose load موفق شد: تست `Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit` برابر **۱/۱** سبز؛ MIDهای متفاوت جدا ماندند و replay شناسهٔ قبلی ردیف جدید نساخت.

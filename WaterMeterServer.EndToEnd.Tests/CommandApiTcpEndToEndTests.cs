@@ -386,7 +386,8 @@ public sealed class CommandApiTcpEndToEndTests
                 await using var auditDb = new WaterMeterDbContext(options);
                 var audit = await auditDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
                     entry.Category == "ApiAudit" && entry.Message.Contains("command.submit") &&
-                    entry.Message.Contains(meterId) && entry.Message.Contains(smartRequestId.ToString()));
+                    entry.Message.Contains(meterId) &&
+                    entry.Message.Contains($"\"requestId\":{smartRequestId},"));
                 Assert.DoesNotContain("smart-", audit.Message);
             }
 

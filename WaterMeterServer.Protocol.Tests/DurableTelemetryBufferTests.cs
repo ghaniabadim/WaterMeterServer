@@ -354,6 +354,66 @@ public sealed class DurableTelemetryBufferTests
         }
     }
 
+    [Fact]
+    public async Task DispatcherDoesNotAcknowledgeFrozenReportWhenDurableSpoolIsFull()
+    {
+        var reportsPath = Path.Combine(Path.GetTempPath(), "mdm-report-full-dispatch-test-" + Guid.NewGuid());
+        var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-telemetry-full-dispatch-test-" + Guid.NewGuid());
+        const string serial = "durable-report-full-dispatch-test";
+        const string aesKey = "676F6C64636172643030323530323533";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+
+        try
+        {
+            using var reportBuffer = new DurableTelemetryReportBuffer(reportsPath, maximumBytes: 1);
+            using var telemetryBuffer = new DurableTelemetryBuffer(telemetryPath, 1024 * 1024);
+            using var services = new ServiceCollection()
+                .AddSingleton<IDeviceRegistry>(new DispatchDeviceRegistry())
+                .BuildServiceProvider();
+            var dispatcher = new FrameDispatcher(
+                NullLogger<FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService(aesKey)),
+                sessions,
+                telemetryBuffer,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue(),
+                reportBuffer);
+            var payload = new byte[25];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload, sessionId);
+            payload[8] = 0x41;
+            payload[11] = 1;
+            payload[12] = 0xB0;
+            payload[13] = 0x5C;
+            payload[14] = DailyFrozenPayloadParser.PayloadLength;
+            payload[19] = 42;
+            var frame = new MeterFrame(
+                ProtocolConstants.TypeTransport, 0, 0, 1,
+                ProtocolConstants.ControlReporting, payload)
+            {
+                SessionId = sessionId,
+                FrameNo = 1
+            };
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                SessionId = sessionId,
+                Device = new Device { Id = 42, SerialNumber = serial }
+            };
+            context.ResetForNewSession(sessionId);
+
+            await Assert.ThrowsAsync<IOException>(() => dispatcher.DispatchAsync(frame, context));
+
+            Assert.Null(context.LastResponse);
+            Assert.Empty(Directory.GetFiles(reportsPath, "*.json"));
+        }
+        finally
+        {
+            if (Directory.Exists(reportsPath)) Directory.Delete(reportsPath, recursive: true);
+            if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData(49)]
     [InlineData(51)]
