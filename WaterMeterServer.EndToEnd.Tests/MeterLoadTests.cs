@@ -233,10 +233,19 @@ public sealed class MeterLoadTests
             var drainTimer = Stopwatch.StartNew();
             while (persisted < expectedReportCount && drainTimer.Elapsed < TimeSpan.FromSeconds(timeoutSeconds))
             {
-                await using var db = new WaterMeterDbContext(options);
-                persisted = await db.TelemetryRecords.CountAsync(
-                    record => record.Device.TenantId == tenantId,
-                    timeout.Token);
+                try
+                {
+                    await using var db = new WaterMeterDbContext(options);
+                    persisted = await db.TelemetryRecords.CountAsync(
+                        record => record.Device.TenantId == tenantId,
+                        timeout.Token);
+                }
+                catch (Exception exception) when (
+                    !timeout.IsCancellationRequested && IsTransientDatabaseFailure(exception))
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(250), timeout.Token);
+                    continue;
+                }
                 if (persisted < meterCount)
                     await Task.Delay(TimeSpan.FromMilliseconds(250), timeout.Token);
             }
@@ -300,13 +309,21 @@ public sealed class MeterLoadTests
 
             if (seeded)
             {
-                await using var db = new WaterMeterDbContext(options);
-                var persistedCount = await db.TelemetryRecords.CountAsync(
-                    record => record.Device.TenantId == tenantId);
-                if (persistedCount == expectedReportCount)
+                try
                 {
-                    await db.Devices.Where(device => device.TenantId == tenantId).ExecuteDeleteAsync();
-                    await db.Tenants.Where(tenant => tenant.Id == tenantId).ExecuteDeleteAsync();
+                    await using var db = new WaterMeterDbContext(options);
+                    var persistedCount = await db.TelemetryRecords.CountAsync(
+                        record => record.Device.TenantId == tenantId);
+                    if (persistedCount == expectedReportCount)
+                    {
+                        await db.Devices.Where(device => device.TenantId == tenantId).ExecuteDeleteAsync();
+                        await db.Tenants.Where(tenant => tenant.Id == tenantId).ExecuteDeleteAsync();
+                    }
+                }
+                catch (Exception exception) when (IsTransientDatabaseFailure(exception))
+                {
+                    _output.WriteLine("Load-test cleanup left synthetic data for disposable database reset: " +
+                        exception.GetType().Name);
                 }
             }
         }
@@ -315,6 +332,17 @@ public sealed class MeterLoadTests
     private static string Required(string name) =>
         Environment.GetEnvironmentVariable(name)
         ?? throw new InvalidOperationException($"{name} is required for the isolated load test.");
+
+    private static bool IsTransientDatabaseFailure(Exception exception)
+    {
+        for (Exception? current = exception; current is not null; current = current.InnerException)
+        {
+            if (current is NpgsqlException or SocketException or TimeoutException)
+                return true;
+        }
+
+        return false;
+    }
 
     private static int ReadLoadSetting(string name, int defaultValue, int minimum, int maximum)
     {
@@ -334,29 +362,53 @@ public sealed class MeterLoadTests
         Action<long> observeSpoolQueue, Action<long> observeWorkerPoolUsed, Action<long> observeWorkerPoolMax)
     {
         using var http = new HttpClient { BaseAddress = new Uri(workerHttpBaseUrl), Timeout = TimeSpan.FromSeconds(3) };
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(cancellationToken);
-        while (!cancellationToken.IsCancellationRequested)
+        NpgsqlConnection? connection = null;
+        try
         {
-            await using (var command = new NpgsqlCommand(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'",
-                connection))
+            while (!cancellationToken.IsCancellationRequested)
             {
-                observeDatabaseConnections(Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)));
+                try
+                {
+                    if (connection?.State != System.Data.ConnectionState.Open)
+                    {
+                        if (connection is not null)
+                            await connection.DisposeAsync();
+                        connection = new NpgsqlConnection(connectionString);
+                        await connection.OpenAsync(cancellationToken);
+                    }
+
+                    await using var command = new NpgsqlCommand(
+                        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'",
+                        connection);
+                    observeDatabaseConnections(Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)));
+                }
+                catch (Exception exception) when (
+                    !cancellationToken.IsCancellationRequested && IsTransientDatabaseFailure(exception))
+                {
+                    if (connection is not null)
+                        await connection.DisposeAsync();
+                    connection = null;
+                }
+
+                observeSpoolQueue(Directory.EnumerateFiles(spoolRoot, "*.json").LongCount());
+
+                using var request = new HttpRequestMessage(HttpMethod.Get, "/metrics");
+                request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", workerMetricsToken);
+                using var response = await http.SendAsync(request, cancellationToken);
+                response.EnsureSuccessStatusCode();
+                var metrics = await response.Content.ReadAsStringAsync(cancellationToken);
+                if (TryReadMetric(metrics, "db_client_connection_count", "state=\"used\"", out var used))
+                    observeWorkerPoolUsed(used);
+                if (TryReadMetric(metrics, "db_client_connection_max", null, out var max))
+                    observeWorkerPoolMax(max);
+
+                await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
             }
-            observeSpoolQueue(Directory.EnumerateFiles(spoolRoot, "*.json").LongCount());
-
-            using var request = new HttpRequestMessage(HttpMethod.Get, "/metrics");
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", workerMetricsToken);
-            using var response = await http.SendAsync(request, cancellationToken);
-            response.EnsureSuccessStatusCode();
-            var metrics = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (TryReadMetric(metrics, "db_client_connection_count", "state=\"used\"", out var used))
-                observeWorkerPoolUsed(used);
-            if (TryReadMetric(metrics, "db_client_connection_max", null, out var max))
-                observeWorkerPoolMax(max);
-
-            await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
+        }
+        finally
+        {
+            if (connection is not null)
+                await connection.DisposeAsync();
         }
     }
 
