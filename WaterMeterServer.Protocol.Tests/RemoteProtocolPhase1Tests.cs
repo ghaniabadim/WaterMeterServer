@@ -32,10 +32,9 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.NotNull(frame);
         Assert.Equal((byte)0x05, frame!.Type);
         Assert.Equal((byte)0x01, frame.ControlCode);
-        Assert.Equal("09020C", Convert.ToHexString(frame.DecryptedData.AsSpan(0, 3)));
-        Assert.Equal(0x0C, frame.DecryptedData[2]);
-        Assert.Equal(0x00, frame.DecryptedData[^1]);
-        Assert.InRange(frame.DecryptedData.Length, 40, 64);
+        Assert.Equal(
+            "09020C0000000000010000000000000000000000010001010007290002605301000201050000000600",
+            Convert.ToHexString(frame.DecryptedData));
     }
 
     [Fact]
@@ -442,7 +441,9 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.True(parser.TryParse(ref buffer, out var frame, out _));
         Assert.NotNull(frame);
         Assert.Equal((byte)0x02, frame!.ControlCode);
-        Assert.Equal(26, frame.DecryptedData.Length);
+        Assert.Equal(
+            "09020C000000000001000000000000000000000000006001F438",
+            Convert.ToHexString(frame.DecryptedData));
     }
 
     [Fact]
@@ -465,8 +466,44 @@ public sealed class RemoteProtocolPhase1Tests
         Assert.Equal((byte)0x01, frame.ControlCode);
         Assert.Equal(0x6001F438u, frame.SessionId);
         Assert.Equal((ushort)0x0001, frame.FrameNo);
-        Assert.Equal((byte)0x01, frame.DecryptedData[8]);
-        Assert.Equal((byte)0x05, frame.DecryptedData[11]);
-        Assert.Equal(0xB064, BinaryPrimitives.ReadUInt16BigEndian(frame.DecryptedData.AsSpan(12, 2)));
+        Assert.Equal(
+            "6001F438000100AE01000005B0640600000000000170F231000101000733000000001300000000000000000000000000FFFFFFFF000000000000000000000000000000000000000000B05C0A00000000000000000000B0700380070570EE5A000101000200016000000101000001017000000101000001178500000101000000054A00000101000000054C00000101000000054C00000101000000054C00000101000000054C000001010000001F4E00031011200000054E01",
+            Convert.ToHexString(frame.DecryptedData));
+    }
+
+    [Fact]
+    public void FrameParser_ParsesOfficialTimeReadRequestVector()
+    {
+        var parser = new FrameParser(new AesCryptoService(AesKey));
+        byte[] raw = Convert.FromHexString(
+            "680400001A0202CA4E10177BFD8498F7A5A94EAA9653B74F7016");
+        var buffer = new ReadOnlySequence<byte>(raw);
+
+        Assert.True(parser.TryParse(ref buffer, out var frame, out _));
+        Assert.NotNull(frame);
+        Assert.Equal((byte)0x04, frame!.Type);
+        Assert.Equal((byte)0x02, frame.ControlCode);
+        Assert.Equal(0x6001F438u, frame.SessionId);
+        Assert.Equal((ushort)0x0001, frame.FrameNo);
+        Assert.Equal("6001F43800010003040000010002", Convert.ToHexString(frame.DecryptedData));
+    }
+
+    [Fact]
+    public void FrameParser_ParsesOfficialTimeReadResponseVector()
+    {
+        var parser = new FrameParser(new AesCryptoService(AesKey));
+        byte[] raw = Convert.FromHexString(
+            "680400002A0301734D68A9EC1F4148B6FF5009270F4A237ED4152DB3D523D2E6EB2BC66BBFBE9B1F5B16");
+        var buffer = new ReadOnlySequence<byte>(raw);
+
+        Assert.True(parser.TryParse(ref buffer, out var frame, out _));
+        Assert.NotNull(frame);
+        Assert.Equal((byte)0x04, frame!.Type);
+        Assert.Equal((byte)0x01, frame.ControlCode);
+        Assert.Equal(0x6001F438u, frame.SessionId);
+        Assert.Equal((ushort)0x0002, frame.FrameNo);
+        Assert.Equal(
+            "6001F43800020009840000010002000101000846",
+            Convert.ToHexString(frame.DecryptedData));
     }
 }

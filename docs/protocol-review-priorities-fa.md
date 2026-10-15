@@ -137,5 +137,5 @@
 - عملیات ساخت/حذف نشست برای هر کنتور اتمیک شود و پاک‌سازی نشست به پایان اتصال متصل شود.
 - طول outage، backlog بزرگ، کندی DB، چندکنتوری و throughput/latency با بار هدف fault/load-test شود؛ سقف spool و رفتار graceful shutdown نیز اندازه‌گیری و مستند شود.
 - metricهای مربوط به filesystem، Linux fsync و خرابی فایل spool در محیط‌های پشتیبانی‌شده آزموده شوند؛ فایل خراب همچنان نیازمند اقدام عملیاتی است.
-- برای خطای spool، راهنمای تشخیصی غیرمخرب اضافه شده است (`docs/telemetry-spool-operations-fa.md`)؛ پیاده‌سازی quarantine/repair قابل‌بازگشت و fault-test همچنان باز است.
+- برای خطای spool، راهنمای تشخیصی غیرمخرب در `docs/telemetry-spool-operations-fa.md` هست. فایل JSON نامعتبر اکنون با حفظ بایت اصلی به `quarantine/` منتقل می‌شود، خطا log و count/bytes متریک می‌شوند، و ظرفیت آن حفظ می‌شود؛ تست هر دو spool ادامهٔ فایل سالم و ماندگاری پس از restart را می‌سنجد. repair/replay محتوا از quarantine هنوز دستی است و fault-test فرمت‌های ناسازگار بیشتری لازم است.
 - duplicate پس از reconnect مطابق تصمیم کاربر جدا ثبت می‌شود؛ این پیامد در ظرفیت aggregation و گزارش‌های عملیاتی لحاظ شود.

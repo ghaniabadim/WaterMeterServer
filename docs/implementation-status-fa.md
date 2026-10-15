@@ -26,6 +26,7 @@
 - پس از افزودن تست چنداتصالی TCP، کل Protocol روی میزبان با مجوز loopback **۱۶۰/۱۶۰** سبز شد. اجرای هدفمند pause/resume چهار اتصال را در **۰٫۹۵s** گذراند.
 
 - آخرین اجرای کامل Compose تست در ۱۵ اکتبر ۲۰۲۶ پس از افزودن quarantine و metric assertions: Protocol **۱۶۲/۱۶۲**، Infrastructure/PostgreSQL **۲۲/۲۲** و E2E **۶ موفق، ۱ اختیاری skip**؛ load جداگانه اجرا شد. کانتینرهای Worker و PostgreSQL فقط در Compose تست اجرا شدند و در پایان متوقف شدند؛ volumeهای تست حفظ شدند.
+- پس از افزایش پوشش بردارهای رسمی، اجرای کامل Protocol روی میزبان در ۱۵ اکتبر ۲۰۲۶ **۱۶۴/۱۶۴** موفق شد. این اجرای Protocol-only است؛ نتیجهٔ آخرین اجرای Compose کامل در bullet قبل ثبت شده است.
 - `dotnet build WaterMeterServer.WorkerService/WorkerService.csproj --no-restore -m:1 -nodeReuse:false`: آخرین اجرای محلی موفق، ۰ هشدار و ۰ خطا.
 - اصلاح زمان‌بندی فرمان: `SentAt` فقط بعد از flush موفق TCP تغییر می‌کند؛ worker تلاش `Prepared` زنده را timeout نمی‌کند و `Prepared` به‌جامانده از process قبلی را `WriteFailedUnknown` می‌کند. read ناموفق بعد از ۳۰ ثانیه از `PreparedAt` قابل retry است؛ پاسخ API، `NextActionAt` را با آخرین attempt محاسبه می‌کند. آزمون PostgreSQL بازیابی attempt قدیمی این رفتار را بررسی می‌کند. اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶: Protocol **۱۶۰/۱۶۰**، Infrastructure/PostgreSQL **۲۲/۲۲**، E2E **۶/۶** و load اختیاری **۱ skip**؛ buildهای Worker و E2E بدون warning/error.
 - `dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --no-restore -m:1 -nodeReuse:false`: در ۱۵ اکتبر ۲۰۲۶ اجرای تازه داخل کانتینر **۱۵۸/۱۵۸** موفق شد. اجرای مستقیم روی میزبان به‌دلیل محدودیت sandbox در بازکردن socketهای VSTest متوقف شد؛ اجرای کانتینری تست‌های TCP را پوشش داد.
@@ -38,6 +39,7 @@
 
 - ماتریس اولیه در `docs/protocol-contract-matrix-fa.md` ثبت شد: قالب فریم و handshake، AES/CRC، offsetهای `70F2H`، اشیای گزارش/رکورد و موارد FOTA، با پیوند به صفحه/جدول مرجع و تست‌های موجود.
 - تعارض‌های مهم مستند شد: payload `70F2H` برابر ۵۰ در Word در برابر ۴۹ در Excel/vector؛ فیلد remaining برابر ۵ در Word در برابر زیرشناسهٔ ۴‌بایتی Excel؛ طول چاپ‌شدهٔ `B06BH` در برابر جمع اجزای ۲۵‌بایتی؛ مجوزهای `0067H`, `70F4H`, `70F5H`؛ و پاسخ ID ناشناخته در read/write/record.
+- fixtureهای رسمی B.1 درخواست/پاسخ handshake، B.2.1 گزارش و B.2.2.1/.2 درخواست/پاسخ read اکنون کل plaintext رمزگشایی‌شده را دقیق assert می‌کنند؛ اجرای هدفمند این بردارها **۵/۵** سبز شد. در استخراج ساختاری Word، رشتهٔ plaintext چاپی بردارهای handshake و گزارش با plaintext حاصل از ciphertext در چند بایت صفر اختلاف دارد؛ تست ciphertext+CRC+AES را مبنا می‌گیرد و این اختلاف در ماتریس ثبت شده است. ناسازگاری طول 49 بایتی 70F2 و شکاف fixtureهای write/record/FOTA همچنان بازند.
 - رندر دیداری DOCX به‌علت مسیر runtime Snap LibreOffice ممکن نشد؛ استخراج ساختاری متن و جدول‌های DOCX و مقادیر Excel انجام شد. این محدودیت در ماتریس اعلام شده است.
 - مرحلهٔ قرارداد هنوز برای خروج کامل نیست: تعیین سیاست موارد مبهم و fixtureهای رسمی/مستقل باقی است.
 
