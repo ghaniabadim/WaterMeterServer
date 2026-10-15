@@ -158,6 +158,45 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Fact]
+    public async Task TelemetrySpoolQuarantinesMalformedRecordAndContinuesWithoutLosingBytes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-spool-quarantine-" + Guid.NewGuid());
+        var recordedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+        var corrupt = new TelemetryRecord { DeviceId = 42, ReportId = "corrupt-record", RecordedAt = recordedAt, TerminalTime = recordedAt };
+        var valid = new TelemetryRecord { DeviceId = 43, ReportId = "valid-record", RecordedAt = recordedAt, TerminalTime = recordedAt };
+        var rawCorruptBytes = System.Text.Encoding.UTF8.GetBytes("{ not valid json");
+        try
+        {
+            string corruptPath;
+            using (var initial = new DurableTelemetryBuffer(path))
+            {
+                await initial.PushRecordAsync(corrupt);
+                await initial.PushRecordAsync(valid);
+                corruptPath = Directory.GetFiles(path, "*.json").Single(file =>
+                    JsonDocument.Parse(File.ReadAllBytes(file)).RootElement.GetProperty("ReportId").GetString() == corrupt.ReportId);
+                var validPath = Directory.GetFiles(path, "*.json").Single(file => file != corruptPath);
+                await File.WriteAllBytesAsync(corruptPath, rawCorruptBytes);
+                File.SetCreationTimeUtc(corruptPath, DateTime.UnixEpoch.AddHours(1));
+                File.SetCreationTimeUtc(validPath, DateTime.UnixEpoch.AddHours(2));
+            }
+
+            using (var recovered = new DurableTelemetryBuffer(path))
+            {
+                var restored = Assert.Single(await recovered.PopRecordsAsync(10, CancellationToken.None));
+                Assert.Equal(valid.ReportId, restored.ReportId);
+                await recovered.AcknowledgeAsync([restored], CancellationToken.None);
+            }
+
+            var quarantined = Assert.Single(Directory.GetFiles(Path.Combine(path, "quarantine"), "*.json"));
+            Assert.Equal(rawCorruptBytes, await File.ReadAllBytesAsync(quarantined));
+            Assert.Empty(Directory.GetFiles(path, "*.json"));
+            using var restarted = new DurableTelemetryBuffer(path);
+            Assert.Single(Directory.GetFiles(Path.Combine(path, "quarantine"), "*.json"));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
     public async Task DurableReportIsRestoredAfterRestartAndRemovedOnlyAfterAcknowledgement()
     {
         var path = Path.Combine(Path.GetTempPath(), "mdm-report-spool-test-" + Guid.NewGuid());
@@ -185,6 +224,45 @@ public sealed class DurableTelemetryBufferTests
             using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(250));
             await Assert.ThrowsAnyAsync<OperationCanceledException>(
                 () => empty.PopReportsAsync(1, cancellation.Token));
+        }
+        finally { Directory.Delete(path, true); }
+    }
+
+    [Fact]
+    public async Task DurableReportSpoolQuarantinesMalformedReportAndContinuesWithoutLosingBytes()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-report-spool-quarantine-" + Guid.NewGuid());
+        var receivedAt = Instant.FromUtc(2026, 10, 14, 12, 0);
+        var corrupt = new DurableTelemetryReport(42, 0xB05C, "corrupt-report", [1, 2, 3], receivedAt, null);
+        var valid = new DurableTelemetryReport(43, 0xB05C, "valid-report", [4, 5, 6], receivedAt, null);
+        var rawCorruptBytes = System.Text.Encoding.UTF8.GetBytes("{ not valid json");
+        try
+        {
+            string corruptPath;
+            using (var initial = new DurableTelemetryReportBuffer(path, 1024 * 1024))
+            {
+                await initial.PushReportAsync(corrupt);
+                await initial.PushReportAsync(valid);
+                corruptPath = Directory.GetFiles(path, "*.json").Single(file =>
+                    JsonDocument.Parse(File.ReadAllBytes(file)).RootElement.GetProperty("ReportId").GetString() == corrupt.ReportId);
+                var validPath = Directory.GetFiles(path, "*.json").Single(file => file != corruptPath);
+                await File.WriteAllBytesAsync(corruptPath, rawCorruptBytes);
+                File.SetCreationTimeUtc(corruptPath, DateTime.UnixEpoch.AddHours(1));
+                File.SetCreationTimeUtc(validPath, DateTime.UnixEpoch.AddHours(2));
+            }
+
+            using (var recovered = new DurableTelemetryReportBuffer(path, 1024 * 1024))
+            {
+                var restored = Assert.Single(await recovered.PopReportsAsync(10, CancellationToken.None));
+                Assert.Equal(valid.ReportId, restored.ReportId);
+                await recovered.AcknowledgeAsync([restored], CancellationToken.None);
+            }
+
+            var quarantined = Assert.Single(Directory.GetFiles(Path.Combine(path, "quarantine"), "*.json"));
+            Assert.Equal(rawCorruptBytes, await File.ReadAllBytesAsync(quarantined));
+            Assert.Empty(Directory.GetFiles(path, "*.json"));
+            using var restarted = new DurableTelemetryReportBuffer(path, 1024 * 1024);
+            Assert.Single(Directory.GetFiles(Path.Combine(path, "quarantine"), "*.json"));
         }
         finally { Directory.Delete(path, true); }
     }

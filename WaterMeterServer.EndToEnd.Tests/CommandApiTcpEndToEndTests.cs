@@ -234,6 +234,10 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.OK, metricsResponse.StatusCode);
                 var metricsBody = await metricsResponse.Content.ReadAsStringAsync();
                 Assert.Contains("telemetry_spool_records", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("telemetry_spool_quarantined_records", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("telemetry_reports_spool_quarantined_records", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("telemetry_spool_quarantined_bytes", metricsBody, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains("telemetry_reports_spool_quarantined_bytes", metricsBody, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("db_client_connection_count", metricsBody, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("db_client_connection_max", metricsBody, StringComparison.OrdinalIgnoreCase);
                 Assert.Contains("AriaSanjeshMDM", metricsBody, StringComparison.Ordinal);
