@@ -37,7 +37,7 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 
 در تست tenant boundary، درخواست وضعیت firmware و آپلود multipart برای meter متعلق به tenant دیگر هر دو 404 می‌گیرند؛ تست آپلود با فایل/نسخهٔ معتبر انجام می‌شود تا ردشدن از scope پیش از ذخیره‌سازی firmware بررسی شود.
 
-آخرین اجرای Compose در ۱۵ اکتبر ۲۰۲۶ پس از افزودن آزمون tenant boundary فریمور موفق بود: Protocol **۱۷۱/۱۷۱**، Infrastructure/PostgreSQL **۲۲/۲۲** و E2E **۶/۶**؛ load اختیاری **۱ skip**. آزمون، هر دو spool تله‌متری و گزارش را پس از پرشدن واقعی tmpfs بررسی می‌کند؛ هر دو write با IOException رد شدند و نه فایل نهایی JSON و نه فایل موقت باقی ماند. E2E قاب ناقص تله‌متری و درخواست firmware برای tenant بیگانه را نیز بدون ACK یا دسترسی موفق رد کرد.
+آخرین اجرای کامل Compose در ۱۵ اکتبر ۲۰۲۶ پس از اصلاح عمر قفل‌های handshake موفق بود: Protocol **۱۷۲/۱۷۲**، Infrastructure/PostgreSQL **۲۳/۲۳** و E2E **۶/۶**؛ آزمون بار اختیاری **۱ skip**. سناریوی هر دو spool پس از پرشدن tmpfs، E2E قاب ناقص و firmware tenant بیگانه نیز در این suite پوشش دارند. آخرین بار آزمایشی جداگانه روی ۵۰۰۰ کنتور و ۳۳٬۵۰۰ گزارش موفق شد، اما cadence هدف ۶۰s در عمل ۲۰۸٫۷s بود؛ جزئیات و دو profile timeout‌شده در `operations-readiness-fa.md` آمده‌اند.
 
 ## آزمون بار ۵۰۰۰ کنتور
 
