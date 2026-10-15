@@ -84,6 +84,7 @@ services:
       TEST_WORKER_USERNAME: test-admin
       TEST_WORKER_PASSWORD: test-only-password
       TEST_WORKER_API_KEY: test-only-api-key
+      TEST_WORKER_METRICS_TOKEN: test-only-metrics-scrape-token-32-bytes
       TEST_WORKER_ADMIN_API_KEY: test-only-admin-api-key
       TEST_WORKER_FIRMWARE_ROOT: /var/lib/water-meter/firmware
     volumes:

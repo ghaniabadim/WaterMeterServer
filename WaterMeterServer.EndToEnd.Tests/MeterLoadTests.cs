@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Globalization;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
@@ -35,11 +37,15 @@ public sealed class MeterLoadTests
         var tcpPort = int.Parse(Required("TEST_WORKER_TCP_PORT"));
         var aesKey = Required("TEST_WORKER_AES_KEY");
         var spoolRoot = Required("TEST_WORKER_SPOOL_ROOT");
+        var workerHttpBaseUrl = Required("TEST_WORKER_HTTP_BASE_URL");
+        var workerMetricsToken = Required("TEST_WORKER_METRICS_TOKEN");
         if (!connectionString.Contains("Host=postgres-test", StringComparison.OrdinalIgnoreCase) ||
             !connectionString.Contains("Database=mdm_test", StringComparison.OrdinalIgnoreCase) ||
             !connectionString.Contains("Username=mdm_test", StringComparison.OrdinalIgnoreCase) ||
             !connectionString.Contains("Password=mdm_test_only_password", StringComparison.Ordinal) ||
-            tcpHost != "worker-test" || tcpPort != 502 || aesKey != "676F6C64636172643030323530323533")
+            tcpHost != "worker-test" || tcpPort != 502 || aesKey != "676F6C64636172643030323530323533" ||
+            workerHttpBaseUrl != "http://worker-test:5080" ||
+            workerMetricsToken != "test-only-metrics-scrape-token-32-bytes")
             throw new InvalidOperationException("Meter load test only accepts the dedicated local Docker test environment.");
 
         const int meterCount = 5000;
@@ -85,6 +91,8 @@ public sealed class MeterLoadTests
         var lastRepeatHandshakeSlot = -1;
         var peakActiveDatabaseConnections = 0L;
         var peakSpoolQueueDepth = 0L;
+        var peakWorkerPoolUsedConnections = 0L;
+        var workerPoolMaxConnections = 0L;
         var sampleCancellation = new CancellationTokenSource();
         Task? sampleTask = null;
         long tenantId = 0;
@@ -129,9 +137,12 @@ public sealed class MeterLoadTests
             }
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
-            sampleTask = ObserveLoadMetricsAsync(connectionString, spoolRoot, sampleCancellation.Token,
+            sampleTask = ObserveLoadMetricsAsync(connectionString, spoolRoot, workerHttpBaseUrl,
+                workerMetricsToken, sampleCancellation.Token,
                 count => UpdateMaximum(ref peakActiveDatabaseConnections, count),
-                count => UpdateMaximum(ref peakSpoolQueueDepth, count));
+                count => UpdateMaximum(ref peakSpoolQueueDepth, count),
+                count => UpdateMaximum(ref peakWorkerPoolUsedConnections, count),
+                count => UpdateMaximum(ref workerPoolMaxConnections, count));
             var handshakeTimer = Stopwatch.StartNew();
             using (var gate = new SemaphoreSlim(parallelHandshakes))
             {
@@ -271,6 +282,8 @@ public sealed class MeterLoadTests
                 $"ingest_p50_ms={Percentile(ingestLatencies, 0.50):F1} ingest_p95_ms={Percentile(ingestLatencies, 0.95):F1} " +
                 $"persistence_seconds={drainTimer.Elapsed.TotalSeconds:F2} " +
                 $"peak_db_connections={Interlocked.Read(ref peakActiveDatabaseConnections)} " +
+                $"peak_worker_pool_used={Interlocked.Read(ref peakWorkerPoolUsedConnections)} " +
+                $"worker_pool_max={Interlocked.Read(ref workerPoolMaxConnections)} " +
                 $"peak_spool_queue={Interlocked.Read(ref peakSpoolQueueDepth)} errors=0 error_rate=0.0000");
         }
         finally
@@ -316,9 +329,11 @@ public sealed class MeterLoadTests
     }
 
     private static async Task ObserveLoadMetricsAsync(
-        string connectionString, string spoolRoot, CancellationToken cancellationToken,
-        Action<long> observeDatabaseConnections, Action<long> observeSpoolQueue)
+        string connectionString, string spoolRoot, string workerHttpBaseUrl, string workerMetricsToken,
+        CancellationToken cancellationToken, Action<long> observeDatabaseConnections,
+        Action<long> observeSpoolQueue, Action<long> observeWorkerPoolUsed, Action<long> observeWorkerPoolMax)
     {
+        using var http = new HttpClient { BaseAddress = new Uri(workerHttpBaseUrl), Timeout = TimeSpan.FromSeconds(3) };
         await using var connection = new NpgsqlConnection(connectionString);
         await connection.OpenAsync(cancellationToken);
         while (!cancellationToken.IsCancellationRequested)
@@ -330,8 +345,44 @@ public sealed class MeterLoadTests
                 observeDatabaseConnections(Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)));
             }
             observeSpoolQueue(Directory.EnumerateFiles(spoolRoot, "*.json").LongCount());
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/metrics");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", workerMetricsToken);
+            using var response = await http.SendAsync(request, cancellationToken);
+            response.EnsureSuccessStatusCode();
+            var metrics = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (TryReadMetric(metrics, "db_client_connection_count", "state=\"used\"", out var used))
+                observeWorkerPoolUsed(used);
+            if (TryReadMetric(metrics, "db_client_connection_max", null, out var max))
+                observeWorkerPoolMax(max);
+
             await Task.Delay(TimeSpan.FromMilliseconds(250), cancellationToken);
         }
+    }
+
+    private static bool TryReadMetric(string exposition, string metricSuffix, string? labelFilter, out long value)
+    {
+        foreach (var line in exposition.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var valueSeparator = line.LastIndexOf(' ');
+            if (valueSeparator < 0)
+                continue;
+            var nameAndLabels = line[..valueSeparator];
+            var labelsStart = nameAndLabels.IndexOf('{');
+            var name = labelsStart < 0 ? nameAndLabels : nameAndLabels[..labelsStart];
+            if (!name.EndsWith(metricSuffix, StringComparison.OrdinalIgnoreCase) ||
+                (labelFilter is not null && !nameAndLabels.Contains(labelFilter, StringComparison.Ordinal)))
+                continue;
+            if (double.TryParse(line[(valueSeparator + 1)..], NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out var parsed) && parsed >= 0 && parsed <= long.MaxValue)
+            {
+                value = (long)Math.Round(parsed);
+                return true;
+            }
+        }
+
+        value = 0;
+        return false;
     }
 
     private static void UpdateMaximum(ref long maximum, long value)
