@@ -53,6 +53,7 @@ Supported scenarios:
 - `install-failure`
 - `read-command`
 - `read-command-retry` (keeps the TCP session silent until the server retransmits the same read request after 30 seconds, then responds)
+- `read-command-retry-late-response` (use `--timeout 180`; receives four total sends, rejects a fifth send or early TCP close during the following 36 seconds, then sends a late response; the E2E runner separately verifies server processing and unchanged Timeout status)
 - `malformed-report`
 - `handshake-failure`
 - `sequence-failure`

@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using WaterMeterServer.Domain.Constants;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Security;
 using WaterMeterServer.Protocol;
 
@@ -34,7 +35,7 @@ namespace WaterMeterServer.FotaSimulator
 
             try
             {
-                if (_options.Scenario is SimulationScenario.ReadCommand or SimulationScenario.ReadCommandRetry)
+                if (_options.Scenario is SimulationScenario.ReadCommand or SimulationScenario.ReadCommandRetry or SimulationScenario.ReadCommandRetryLateResponse)
                 {
                     await RunReadCommandAsync(timeout.Token);
                     return;
@@ -280,25 +281,51 @@ namespace WaterMeterServer.FotaSimulator
             }
 
             _log($"Read command received. Object=0x{requestedObjectId:X4}, REQID={requestSequence}.");
-            if (_options.Scenario is SimulationScenario.ReadCommandRetry)
+            if (_options.Scenario is SimulationScenario.ReadCommandRetry or SimulationScenario.ReadCommandRetryLateResponse)
             {
-                ushort initialFrameNumber = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(4, 2));
-                var retry = await ReadFrameAsync(stream, cancellationToken);
-                ValidateResponseMid(reportMid, retry);
-                ushort retryFrameNumber = retry.Plaintext.Length >= 6
-                    ? BinaryPrimitives.ReadUInt16BigEndian(retry.Plaintext.AsSpan(4, 2))
-                    : (ushort)0;
-                if (retry.Type != ProtocolConstants.TypeTransport ||
-                    retry.Control != ProtocolConstants.ControlDistribution ||
-                    retry.Plaintext.Length != command.Plaintext.Length ||
-                    !retry.Plaintext.AsSpan(6).SequenceEqual(command.Plaintext.AsSpan(6)) ||
-                    retryFrameNumber <= initialFrameNumber)
+                var retryCount = _options.Scenario == SimulationScenario.ReadCommandRetryLateResponse
+                    ? CommandRetryPolicy.MaximumAttempts - 1
+                    : 1;
+                var previousFrameNumber = BinaryPrimitives.ReadUInt16BigEndian(command.Plaintext.AsSpan(4, 2));
+                for (var retryNumber = 1; retryNumber <= retryCount; retryNumber++)
                 {
-                    throw new InvalidDataException("Timed read retry did not preserve command content and REQID while advancing the server frame number.");
+                    var retry = await ReadFrameAsync(stream, cancellationToken);
+                    ValidateResponseMid(reportMid, retry);
+                    var retryFrameNumber = retry.Plaintext.Length >= 6
+                        ? BinaryPrimitives.ReadUInt16BigEndian(retry.Plaintext.AsSpan(4, 2))
+                        : (ushort)0;
+                    if (retry.Type != ProtocolConstants.TypeTransport ||
+                        retry.Control != ProtocolConstants.ControlDistribution ||
+                        retry.Plaintext.Length != command.Plaintext.Length ||
+                        !retry.Plaintext.AsSpan(0, 4).SequenceEqual(command.Plaintext.AsSpan(0, 4)) ||
+                        !retry.Plaintext.AsSpan(6).SequenceEqual(command.Plaintext.AsSpan(6)) ||
+                        retryFrameNumber <= previousFrameNumber)
+                    {
+                        throw new InvalidDataException("Timed read retry did not preserve command content and REQID while advancing the server frame number.");
+                    }
+
+                    command = retry;
+                    previousFrameNumber = retryFrameNumber;
+                    _log($"Timed read retry {retryNumber}/{retryCount} received on the same TCP session.");
                 }
 
-                command = retry;
-                _log("Timed read retry received on the same TCP session.");
+                if (_options.Scenario == SimulationScenario.ReadCommandRetryLateResponse)
+                {
+                    _log("Four read attempts sent; keeping TCP open for 36 seconds before the late response.");
+                    using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    silence.CancelAfter(TimeSpan.FromSeconds(36));
+                    try
+                    {
+                        var received = await stream.ReadAsync(new byte[1], silence.Token);
+                        throw new InvalidDataException(received == 0
+                            ? "Server closed TCP before the late response."
+                            : "Server sent an unexpected fifth command or frame.");
+                    }
+                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        // No fifth send and no EOF during the final response window.
+                    }
+                }
             }
 
             byte responseMid = NextMid();
@@ -317,6 +344,12 @@ namespace WaterMeterServer.FotaSimulator
                         false,
                         new ReportedObject(requestedObjectId, _options.CommandResponsePayload)),
                     cancellationToken);
+            }
+
+            if (_options.Scenario == SimulationScenario.ReadCommandRetryLateResponse)
+            {
+                _log("Late read response sent after all four attempts.");
+                return;
             }
 
             ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);

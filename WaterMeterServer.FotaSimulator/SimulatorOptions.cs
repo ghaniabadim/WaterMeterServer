@@ -9,6 +9,7 @@ namespace WaterMeterServer.FotaSimulator
         InstallFailure,
         ReadCommand,
         ReadCommandRetry,
+        ReadCommandRetryLateResponse,
         MalformedReport,
         HandshakeFailure,
         SequenceFailure,
@@ -170,7 +171,7 @@ namespace WaterMeterServer.FotaSimulator
 
             if (options.CommandObjectId == 0)
                 throw new ArgumentOutOfRangeException(nameof(options.CommandObjectId));
-            if (options.CommandResponseRejected && options.Scenario is not SimulationScenario.ReadCommand and not SimulationScenario.ReadCommandRetry)
+            if (options.CommandResponseRejected && options.Scenario is not SimulationScenario.ReadCommand and not SimulationScenario.ReadCommandRetry and not SimulationScenario.ReadCommandRetryLateResponse)
                 throw new ArgumentException("--read-response-rejected is only valid for the read-command scenario.");
             if (options.CommandResponsePayload.Length is < 1 or > byte.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(options.CommandResponsePayload));
@@ -221,13 +222,14 @@ namespace WaterMeterServer.FotaSimulator
                 "install-failure" => SimulationScenario.InstallFailure,
                 "read-command" => SimulationScenario.ReadCommand,
                 "read-command-retry" => SimulationScenario.ReadCommandRetry,
+                "read-command-retry-late-response" => SimulationScenario.ReadCommandRetryLateResponse,
                 "malformed-report" => SimulationScenario.MalformedReport,
                 "handshake-failure" => SimulationScenario.HandshakeFailure,
                 "sequence-failure" => SimulationScenario.SequenceFailure,
                 "duplicate-report" => SimulationScenario.DuplicateReport,
                 "invalid-object" => SimulationScenario.InvalidObject,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, read-command-retry, malformed-report, handshake-failure, sequence-failure, duplicate-report, or invalid-object.")
+                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, read-command-retry, read-command-retry-late-response, malformed-report, handshake-failure, sequence-failure, duplicate-report, or invalid-object.")
             };
         }
 

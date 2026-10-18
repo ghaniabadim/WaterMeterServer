@@ -171,7 +171,7 @@
 - هر دو worker دوام‌دار gaugeهای `telemetry.pipeline.degraded` و `telemetry.reports.pipeline.degraded` را عرضه می‌کنند: هنگام خطای پردازش batch برابر ۱ می‌شوند و پس از پردازش و acknowledgement موفق به صفر برمی‌گردند. این gauge مکمل counter retry است و به‌تنهایی سلامت کل API/TCP را نمی‌سنجد.
 - اجرای کامل Compose تست در ۱۵ اکتبر ۲۰۲۶ پس از اضافه‌شدن مسیر durable B064: Protocol **۱۷۱/۱۷۱**، Infrastructure/PostgreSQL **۲۲/۲۲** و E2E **۶ موفق، ۱ تست بار اختیاری skip**؛ سرویس‌های Worker/PostgreSQL پس از پایان آزمون متوقف شدند و volume تست حفظ شد.
 
-## مرحلهٔ شش — مسیر فرمان API تا پاسخ کنتور (در حال تکمیل)
+## مرحلهٔ شش — مسیر فرمان API تا پاسخ کنتور (پیاده‌سازی و آزمون‌های محلی تکمیل؛ معیارهای عملیاتی باز)
 
 - هر دو endpoint ساخت فرمان (`/requests` و `/commands`) اکنون به `CommandSubmissionService` مشترک متصل‌اند؛ تبدیل‌های مختص UI/API در endpoint می‌مانند، اما ایجاد ردیف‌های Pending و flag کنتور در یک مسیر و تراکنش انجام می‌شود.
 - سرویس مشترک تعداد فرمان‌ها، شناسهٔ ۱۶بیتی، Function Code پشتیبانی‌شده، تک‌فرمانی بودن 07H/08H و طول payloadهای آن‌ها را کنترل می‌کند.
@@ -240,3 +240,10 @@
 - اجرای profile پیش‌فرض روی ۵۰۰۰ meter، duration=60s و handshake/report=100/250 همهٔ **۳۳٬۵۰۰** گزارش را بدون خطا persist کرد؛ reconnect **۱۳۶٫۶/s**، ارسال **۱۳۵٫۴/s**، persist **۱۳۲٫۲/s**، report p95 **۱۸۲۵٫۶ms** و schedule واقعی **۲۰۸٫۷s** بود. DB **۱۰۳** اتصال و pool Worker **۱۰۰/۱۰۰** را دید؛ spool peak **۴۶۹۴**. از ۵۹۵ نمونه، CPU اوج runner/Worker/PostgreSQL **۹۹٫۱۱٪/۹۸٫۲۶٪/۹۹٫۰۷٪** و RAM **۶۵٫۴/۹۶٫۰/۴۱٫۲MiB** بود. این یک run کوتاه روی این میزبان است و ظرفیت پایدار یا SLO production را ثابت نمی‌کند.
 - load harness تستی برای profileهای تا ۱۸۰ ثانیه و ۱۰۰٬۰۰۰ گزارش گسترش یافت. اجرای ۱۵ اکتبر ۲۰۲۶ با ۵۰۰۰ meter، cadence هدف ۵/۱۰/۲۰s و duration=۱۸۰s، تعداد **۹۰٬۵۰۰/۹۰٬۵۰۰** گزارش را بدون خطا ثبت کرد؛ mixed-rate schedule واقعی **۶۵۴٫۰s**، initial handshake **۲۳۴٫۰/s** (p50 **۱۵۲٫۶ms**، p95 **۲۷۷٫۹ms**)، reconnect **۸۵٬۵۰۰** با نرخ **۱۳۰٫۷/s**، گزارش **۱۳۱٫۳/s**، cycle p95 **۱۹۶۸٫۹ms**، persist **۱۳۰٫۰/s**، ingest p95 **۹۴۵٫۵ms**، drain **۶٫۵۲s**، peak DB **۴۴**، pool Worker **۴۲/۱۰۰** و spool **۵۱۰۰** بود. از ۱۴۸۳ نمونه، CPU/RAM اوج runner **۹۱٫۳۷٪/۵۹٫۸MiB**، Worker **۹۹٫۷۲٪/۹۸٫۸MiB** و PostgreSQL **۹۹٫۴۶٪/۸۹٫۵MiB** ثبت شد. cadence هدف محقق نشد؛ این profile ظرفیت production یا SLO نیست.
 - مرحلهٔ نه باز است: تکرار profileهای طولانی‌تر و بارهای متنوع، مرحله‌بندی دقیق برای رعایت cadence، نقطهٔ اشباع PostgreSQL، سری زمانی بلندمدت CPU/RAM و تحلیل pool در profileهای بیشتر باقی است. fault زیر بار شامل pause ده‌ثانیه‌ای PostgreSQL در پایان ingest پوشش داده شد؛ این سناریو جای outage طولانی، fault وسط reconnect یا پیدا کردن سقف اشباع را نمی‌گیرد. guard آزمایشی report concurrency تا ۱۰۰۰ را می‌پذیرد؛ این عدد حد سرور یا ظرفیت تأییدشده نیست.
+
+## به‌روزرسانی ۱۸ اکتبر ۲۰۲۶ — آزمون نهایی retry فرمان
+
+- مرحلهٔ شش از نظر پیاده‌سازی و آزمون محلی تکمیل است: E2E از API احراز‌شده فرمان read می‌فرستد، TCP را باز و ساکت نگه می‌دارد، چهار ارسال با فاصلهٔ ۳۰ تا ۴۰ ثانیه و session/sequence ثابت را بررسی می‌کند، سپس پاسخ دیررس معتبر را پس از Timeout می‌فرستد.
+- پاسخ دیررس در log سرور با `Ignoring late command response ... FinalStatus=Timeout` ثبت شد؛ API پس از دریافت آن همچنان Timeout، چهار attempt و responsePayload تهی گزارش کرد. اتصال پس از چهارمین تلاش توسط سیاست idle عادی مدیریت شد.
+- اجرای کامل `docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner`: Protocol **۱۷۳/۱۷۳**، Infrastructure/PostgreSQL **۳۴/۳۴**، E2E **۶ موفق، ۱ آزمون بار اختیاری skip**؛ exit code صفر. سرویس‌ها متوقف شدند و volume آزمایشی حفظ شد.
+- معیارهای عملیاتی مرحلهٔ شش و مراحل بعدی، از جمله سنجش با کنتور واقعی/برد مرجع، vectorهای مستقل پروتکل و ظرفیت/SLO، همچنان نیازمند evidence جدا هستند؛ این اجرای محلی، آزمون عملیاتی روی VPS یا کنتور واقعی نیست.

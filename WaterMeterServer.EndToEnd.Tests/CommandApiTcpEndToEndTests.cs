@@ -13,6 +13,7 @@ using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
 using WaterMeterServer.Infrastructure.Buffering;
 using WaterMeterServer.Infrastructure.Logging;
@@ -479,6 +480,71 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
 
             http.DefaultRequestHeaders.Remove("Idempotency-Key");
+            http.DefaultRequestHeaders.Add("Idempotency-Key", $"late-response-{Guid.NewGuid():N}");
+            using var lateResponseSubmission = await http.PostAsJsonAsync($"/api/meters/{meterId}/requests", new
+            {
+                functionCode = 0x04,
+                commands = new[] { new { commandId = 0x70DA, payloadBase64 = (string?)null } }
+            });
+            Assert.Equal(HttpStatusCode.Accepted, lateResponseSubmission.StatusCode);
+            using var lateResponseSubmissionJson = JsonDocument.Parse(
+                await lateResponseSubmission.Content.ReadAsStringAsync());
+            var lateResponseRequestId = lateResponseSubmissionJson.RootElement.GetProperty("requestId").GetInt64();
+            var allAttemptsSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lateResponseSimulatorOptions = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 180,
+                SimulationScenario.ReadCommandRetryLateResponse, 0x70DA, [0x01]);
+            var lateResponseSimulatorTask = new FotaTerminalSimulator(lateResponseSimulatorOptions, message =>
+            {
+                if (message.StartsWith("Four read attempts sent", StringComparison.Ordinal))
+                    allAttemptsSent.TrySetResult();
+            }).RunAsync();
+
+            await allAttemptsSent.Task.WaitAsync(TimeSpan.FromSeconds(110));
+            using var timedOutTracking = JsonDocument.Parse(await WaitForCommandStatusAsync(
+                http, lateResponseRequestId, "Timeout", TimeSpan.FromSeconds(40)));
+            Assert.Equal(CommandRetryPolicy.MaximumAttempts,
+                timedOutTracking.RootElement.GetProperty("attemptCount").GetInt32());
+            Assert.False(lateResponseSimulatorTask.IsCompleted,
+                "The simulator should keep its TCP connection open until it sends the delayed response.");
+
+            await lateResponseSimulatorTask.WaitAsync(TimeSpan.FromSeconds(15));
+            var finalAttempts = timedOutTracking.RootElement.GetProperty("attempts");
+            Assert.Equal(4, finalAttempts.GetArrayLength());
+            var lateSession = finalAttempts[0].GetProperty("sessionId").GetUInt32();
+            var lateSequence = finalAttempts[0].GetProperty("sequenceNumber").GetUInt16();
+            await using var lateAttemptDb = new WaterMeterDbContext(options);
+            var lateAttemptTimes = await lateAttemptDb.DeviceCommandAttempts.AsNoTracking()
+                .Where(attempt => attempt.DeviceCommandLogId == lateResponseRequestId)
+                .OrderBy(attempt => attempt.AttemptNumber)
+                .Select(attempt => attempt.SentAt)
+                .ToListAsync();
+            Assert.Equal(4, lateAttemptTimes.Count);
+            for (var attemptIndex = 0; attemptIndex < 4; attemptIndex++)
+            {
+                Assert.Equal(lateSession, finalAttempts[attemptIndex].GetProperty("sessionId").GetUInt32());
+                Assert.Equal(lateSequence, finalAttempts[attemptIndex].GetProperty("sequenceNumber").GetUInt16());
+                Assert.Equal("Sent", finalAttempts[attemptIndex].GetProperty("outcome").GetString());
+                if (attemptIndex > 0)
+                {
+                    Assert.True(lateAttemptTimes[attemptIndex - 1].HasValue);
+                    Assert.True(lateAttemptTimes[attemptIndex].HasValue);
+                    var spacing = lateAttemptTimes[attemptIndex]!.Value - lateAttemptTimes[attemptIndex - 1]!.Value;
+                    Assert.InRange(spacing.TotalSeconds, 30, 40);
+                }
+            }
+            // Let the worker dispatch the simulator's late frame before checking that
+            // a terminal command cannot be reopened by a response arriving afterward.
+            await Task.Delay(500);
+            using var lateResponseTracking = JsonDocument.Parse(
+                await http.GetStringAsync($"/api/requests/{lateResponseRequestId}"));
+            Assert.Equal("Timeout", lateResponseTracking.RootElement.GetProperty("status").GetString());
+            Assert.Equal(CommandRetryPolicy.MaximumAttempts,
+                lateResponseTracking.RootElement.GetProperty("attemptCount").GetInt32());
+            Assert.Equal(JsonValueKind.Null,
+                lateResponseTracking.RootElement.GetProperty("responsePayload").ValueKind);
+
+            http.DefaultRequestHeaders.Remove("Idempotency-Key");
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"negative-read-{Guid.NewGuid():N}");
             using var rejectedReadSubmission = await http.PostAsJsonAsync($"/api/meters/{meterId}/requests", new
             {
@@ -846,9 +912,10 @@ public sealed class CommandApiTcpEndToEndTests
     private static async Task<string> WaitForCommandStatusAsync(
         HttpClient http,
         long requestId,
-        string expectedStatus)
+        string expectedStatus,
+        TimeSpan? timeout = null)
     {
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(5);
+        var deadline = DateTimeOffset.UtcNow + (timeout ?? TimeSpan.FromSeconds(5));
         string? lastBody = null;
         while (DateTimeOffset.UtcNow < deadline)
         {
@@ -863,7 +930,7 @@ public sealed class CommandApiTcpEndToEndTests
         }
 
         throw new Xunit.Sdk.XunitException(
-            $"The command did not reach {expectedStatus} within 5 seconds. Last tracking response: {lastBody}");
+            $"The command did not reach {expectedStatus} within {timeout ?? TimeSpan.FromSeconds(5)}. Last tracking response: {lastBody}");
     }
 
     private static async Task<DeviceCommandAttempt> WaitForAttemptOutcomeAsync(
