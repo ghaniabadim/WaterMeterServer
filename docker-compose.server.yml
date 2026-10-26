@@ -17,7 +17,7 @@ services:
       Api__TenantCode: ${API_TENANT_CODE:-}
       Auth__InitialUsername: ${AUTH_INITIAL_USERNAME:?Set AUTH_INITIAL_USERNAME in .env.server}
       Auth__InitialPassword: ${AUTH_INITIAL_PASSWORD:?Set AUTH_INITIAL_PASSWORD in .env.server}
-      Auth__InitialRole: ${AUTH_INITIAL_ROLE:-TenantOperator}
+      Auth__InitialRole: ${AUTH_INITIAL_ROLE:-SystemAdministrator}
       Auth__InitialTenantCode: ${AUTH_INITIAL_TENANT_CODE:-}
       Api__AllowedOrigins__0: ${API_ALLOWED_ORIGINS:?Set API_ALLOWED_ORIGINS in .env.server}
       Api__Listen: http://0.0.0.0

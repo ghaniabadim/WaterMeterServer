@@ -911,6 +911,48 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.ToTable("Tenants");
                 });
 
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUser", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<bool>("IsActive").HasColumnType("boolean");
+                    b.Property<DateTime?>("LastLoginAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("NormalizedUsername").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("PasswordHash").IsRequired().HasMaxLength(512).HasColumnType("character varying(512)");
+                    b.Property<int>("Role").HasColumnType("integer");
+                    b.Property<long?>("TenantId").HasColumnType("bigint");
+                    b.Property<DateTime>("UpdatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("Username").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.HasKey("Id");
+                    b.HasIndex("NormalizedUsername").IsUnique();
+                    b.HasIndex("TenantId");
+                    b.ToTable("api_users", (string)null);
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserSession", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<DateTime>("CreatedAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime>("ExpiresAt").HasColumnType("timestamp with time zone");
+                    b.Property<DateTime?>("RevokedAt").HasColumnType("timestamp with time zone");
+                    b.Property<string>("TokenHash").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<long>("UserId").HasColumnType("bigint");
+                    b.HasKey("Id");
+                    b.HasIndex("TokenHash").IsUnique();
+                    b.HasIndex("UserId", "RevokedAt", "ExpiresAt");
+                    b.ToTable("api_user_sessions", (string)null);
+                });
+
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.WaterUsageRecord", b =>
                 {
                     b.Property<long>("Id")
@@ -1017,6 +1059,25 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .WithMany("Attempts").HasForeignKey("DeviceCommandLogId")
                         .OnDelete(DeleteBehavior.Cascade).IsRequired();
                     b.Navigation("DeviceCommandLog");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUser", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.Tenant", "Tenant")
+                        .WithMany("ApiUsers")
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                    b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserSession", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.ApiUser", "User")
+                        .WithMany("Sessions")
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                    b.Navigation("User");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceDailyFrozenSnapshot", b =>
@@ -1127,6 +1188,12 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.Tenant", b =>
                 {
                     b.Navigation("Devices");
+                    b.Navigation("ApiUsers");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUser", b =>
+                {
+                    b.Navigation("Sessions");
                 });
 #pragma warning restore 612, 618
         }

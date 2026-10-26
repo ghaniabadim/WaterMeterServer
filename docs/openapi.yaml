@@ -4,14 +4,17 @@ info:
   version: 1.0.0
   description: |
     قرارداد API سرور مدیریت کنتور آب.
-    ابتدا از `/api/v1/auth/login` توکن بگیرید؛ مسیرهای محافظت‌شده با `Authorization: Bearer <token>` قابل استفاده هستند. برای سازگاری، `X-Api-Key` و مسیرهای `/api` نیز پذیرفته می‌شوند.
+    ابتدا از `/api/v1/auth/login` توکن بگیرید؛ گذرواژه در جدول کاربران به‌صورت hash ذخیره و token فقط به‌صورت hash در دیتابیس نگهداری می‌شود. مدیر اولیه با credentialهای `Auth__InitialUsername/Password` در نخستین ورود ساخته می‌شود. مدیر سیستم می‌تواند کاربران و دسترسی tenant را مدیریت کند. برای سازگاری، `X-Api-Key` و مسیرهای `/api` نیز پذیرفته می‌شوند.
     این عملیات با پیشوند `/api/v1` نیز در دسترس است؛ مسیرهای درج‌شده در این فایل alias سازگاری `/api` هستند.
 servers:
   - url: http://localhost:5080
     description: محیط محلی
 security:
   - BearerAuth: []
+  - ApiKeyAuth: []
 tags:
+  - name: Authentication
+  - name: Users
   - name: Meters
   - name: Commands
   - name: Firmware
@@ -33,9 +36,133 @@ paths:
                 password: { type: string, format: password }
       responses:
         '200':
-          description: Access token
+          description: Access token and assigned user scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
         '401':
           description: Invalid credentials
+        '429':
+          description: بیش از ۱۰ تلاش ورود در پنجرهٔ ۵ دقیقه‌ای
+  /api/auth/logout:
+    post:
+      tags: [Authentication]
+      summary: لغو token نشست جاری
+      responses:
+        '204': { description: نشست لغو شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/me:
+    get:
+      tags: [Authentication]
+      summary: دریافت هویت و محدودهٔ Tenant کاربر جاری
+      description: فقط نشست Bearer کاربر را می‌پذیرد؛ API key مدیریتی هویت کاربر ندارد.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: کاربر و Tenant متصل به نشست جاری
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/password:
+    post:
+      tags: [Authentication]
+      summary: تغییر گذرواژهٔ کاربر جاری و لغو نشست‌های قبلی
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeOwnPassword' }
+      responses:
+        '204': { description: گذرواژه تغییر کرد؛ برای ورود دوباره token تازه بگیرید }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/users:
+    get:
+      tags: [Users]
+      summary: فهرست صفحه‌بندی‌شدهٔ کاربران (فقط مدیر سیستم)
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: کاربران بدون اطلاعات گذرواژه
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/ApiUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+    post:
+      tags: [Users]
+      summary: ساخت کاربر (فقط مدیر سیستم)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateApiUser' }
+      responses:
+        '201':
+          description: کاربر ساخته شد؛ گذرواژه و hash در پاسخ نیست
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '409': { description: نام کاربری از قبل وجود دارد }
+  /api/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    put:
+      tags: [Users]
+      summary: تغییر نقش، tenant یا وضعیت فعال‌بودن (فقط مدیر سیستم)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateApiUser' }
+      responses:
+        '200':
+          description: دسترسی تغییر کرد و نشست‌های قبلی لغو شدند
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد }
+  /api/users/{id}/password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    post:
+      tags: [Users]
+      summary: بازنشانی گذرواژهٔ کاربر (فقط مدیر سیستم)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeUserPassword' }
+      responses:
+        '204': { description: گذرواژه عوض شد و نشست‌های پیشین لغو شدند }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/meters:
     get:
       tags: [Meters]
@@ -259,11 +386,76 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
   schemas:
+    LoginResponse:
+      type: object
+      required: [accessToken, expiresAt, role]
+      properties:
+        accessToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        tenantCode: { type: string, nullable: true }
+    CurrentUser:
+      type: object
+      required: [id, username, role, expiresAt]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        expiresAt: { type: string, format: date-time }
+        tenant:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/TenantSummary'
+    TenantSummary:
+      type: object
+      required: [id, code, name]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
     Error:
       type: object
       required: [message]
       properties:
         message: { type: string }
+    ApiUser:
+      type: object
+      required: [id, username, role, isActive, createdAt, updatedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        tenantCode: { type: string, nullable: true }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+    CreateApiUser:
+      type: object
+      required: [username, password, role]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 64, pattern: '^[A-Za-z0-9._@+-]+$' }
+        password: { type: string, format: password, minLength: 12, maxLength: 256 }
+        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        tenantCode: { type: string, nullable: true }
+    UpdateApiUser:
+      type: object
+      required: [role, isActive]
+      properties:
+        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        tenantCode: { type: string, nullable: true }
+        isActive: { type: boolean }
+    ChangeUserPassword:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, format: password, minLength: 12, maxLength: 256 }
+    ChangeOwnPassword:
+      type: object
+      required: [currentPassword, newPassword]
+      properties:
+        currentPassword: { type: string, format: password }
+        newPassword: { type: string, format: password, minLength: 12, maxLength: 256 }
     MeterSummary:
       type: object
       properties:

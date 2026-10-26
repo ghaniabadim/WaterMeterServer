@@ -2,14 +2,18 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Prometheus;
 using System.Security.Cryptography;
+using System.Threading.RateLimiting;
 using WaterMeterServer.Application.BackgroundWorkers;
 using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Application.Services;
 using WaterMeterServer.Domain.Interfaces;
+using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Buffering;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Persistence;
@@ -86,8 +90,10 @@ namespace WorkerService
             var authPassword = builder.Configuration["Auth:InitialPassword"];
             if (string.IsNullOrWhiteSpace(authUsername) || string.IsNullOrWhiteSpace(authPassword))
                 throw new InvalidOperationException("Auth__InitialUsername and Auth__InitialPassword must be configured.");
+            if (authPassword.Length is < 12 or > 256)
+                throw new InvalidOperationException("Auth__InitialPassword must contain between 12 and 256 characters.");
             var loginScope = ReadApiCredentialScope(
-                builder.Configuration, "Auth:InitialRole", "Auth:InitialTenantCode");
+                builder.Configuration, "Auth:InitialRole", "Auth:InitialTenantCode", "SystemAdministrator");
             var apiKeyScope = string.IsNullOrWhiteSpace(apiKey)
                 ? null
                 : ReadApiCredentialScope(builder.Configuration, "Api:Role", "Api:TenantCode");
@@ -97,6 +103,10 @@ namespace WorkerService
             if (!string.IsNullOrWhiteSpace(adminApiKey))
                 apiKeyOptions.Add(new ApiKeyOptions(adminApiKey,
                     ApiCredentialScope.Create(WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator, null)));
+            if (loginScope.Role != WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator &&
+                string.IsNullOrWhiteSpace(adminApiKey))
+                throw new InvalidOperationException(
+                    "Configure Auth__InitialRole=SystemAdministrator or provide Api__AdminApiKey so a system administrator can manage users.");
             var apiPort = builder.Configuration.GetValue<int?>("Api:Port") ?? 5080;
             if (apiPort is < 1 or > 65535)
                 throw new InvalidOperationException("Api:Port must be between 1 and 65535.");
@@ -123,6 +133,20 @@ namespace WorkerService
                     policy.WithOrigins(allowedOrigins)
                         .AllowAnyHeader()
                         .AllowAnyMethod());
+            });
+            builder.Services.AddRateLimiter(options =>
+            {
+                options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                options.AddPolicy("api-login", context =>
+                    RateLimitPartition.GetFixedWindowLimiter(
+                        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                        _ => new FixedWindowRateLimiterOptions
+                        {
+                            PermitLimit = 10,
+                            Window = TimeSpan.FromMinutes(5),
+                            QueueLimit = 0,
+                            AutoReplenishment = true
+                        }));
             });
 
             // 1. تنظیمات دیتابیس (اتصال لوکال به پورت فوروارد شده SSH)
@@ -193,6 +217,7 @@ namespace WorkerService
             host.UseDefaultFiles();
             host.UseStaticFiles();
             host.UseCors("WebClient");
+            host.UseRateLimiter();
             host.Use(async (context, next) =>
             {
                 if (!context.Request.Path.StartsWithSegments("/metrics", StringComparison.OrdinalIgnoreCase))
@@ -244,10 +269,27 @@ namespace WorkerService
 
                 var auth = context.RequestServices.GetRequiredService<ApiAuthentication>();
                 ApiCredentialScope? credentialScope = null;
+                using var authorizationScope = context.RequestServices.CreateScope();
+                var db = authorizationScope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
                 if (context.Request.Headers.TryGetValue("Authorization", out var authorization) &&
                     authorization.ToString().StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
                 {
-                    auth.TryGetTokenScope(authorization.ToString()["Bearer ".Length..].Trim(), out credentialScope);
+                    var token = authorization.ToString()["Bearer ".Length..].Trim();
+                    if (token.Length <= 128)
+                    {
+                        string tokenHash = ApiAuthentication.HashAccessToken(token);
+                        var session = await db.ApiUserSessions.AsNoTracking()
+                            .Include(item => item.User)
+                            .ThenInclude(user => user.Tenant)
+                            .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
+                                item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow,
+                                context.RequestAborted);
+                        if (session is not null && session.User.IsActive && Enum.IsDefined(session.User.Role) &&
+                            (session.User.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ||
+                             session.User.Tenant is not null))
+                            credentialScope = ApiCredentialScope.Create(
+                                session.User.Role, session.User.Tenant?.Code);
+                    }
                 }
                 if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied))
                 {
@@ -276,8 +318,12 @@ namespace WorkerService
                     return;
                 }
 
+                var isOwnAuthenticationAction =
+                    context.Request.Path.Value?.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) == true ||
+                    context.Request.Path.Value?.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) == true;
                 if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
-                    !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method))
+                    !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+                    !isOwnAuthenticationAction)
                 {
                     if (IsSensitiveApiMutation(context))
                         await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
@@ -289,8 +335,6 @@ namespace WorkerService
                     return;
                 }
 
-                using var authorizationScope = context.RequestServices.CreateScope();
-                var db = authorizationScope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
                 var resolvedScope = await ApiAccessContext.ResolveAsync(
                     db, credentialScope, context.RequestAborted);
                 if (resolvedScope is null)
@@ -308,14 +352,15 @@ namespace WorkerService
                 ApiAccessContext.Set(context, resolvedScope);
                 await next();
                 if (IsSensitiveApiMutation(context) &&
-                    context.Response.StatusCode is StatusCodes.Status400BadRequest or StatusCodes.Status409Conflict)
+                    context.Response.StatusCode is StatusCodes.Status400BadRequest or
+                        StatusCodes.Status403Forbidden or StatusCodes.Status409Conflict)
                 {
                     await ApiAccessContext.AuditSensitiveRequestRejectionAsync(
                         context, context.RequestServices.GetRequiredService<SystemEventLogger>());
                 }
             });
-            host.MapPost("/api/auth/login", HandleLoginAsync);
-            host.MapPost("/api/v1/auth/login", HandleLoginAsync);
+            host.MapPost("/api/auth/login", HandleLoginAsync).RequireRateLimiting("api-login");
+            host.MapPost("/api/v1/auth/login", HandleLoginAsync).RequireRateLimiting("api-login");
             host.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
             host.MapGet("/readyz", async (WaterMeterDbContext db, HttpContext request) =>
             {
@@ -340,6 +385,7 @@ namespace WorkerService
             host.MapCommandRequestEndpoints();
             host.MapSmartCommandEndpoints();
             host.MapAuditEventEndpoints();
+            host.MapUserEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {
@@ -374,14 +420,18 @@ namespace WorkerService
 
         private static bool IsSensitiveApiMutation(HttpContext context)
         {
-            if (!HttpMethods.IsPost(context.Request.Method))
+            if (HttpMethods.IsOptions(context.Request.Method))
                 return false;
 
             var path = context.Request.Path.Value;
-            return path is not null &&
-                (path.EndsWith("/commands", StringComparison.OrdinalIgnoreCase) ||
-                 path.EndsWith("/requests", StringComparison.OrdinalIgnoreCase) ||
-                 path.EndsWith("/firmware", StringComparison.OrdinalIgnoreCase));
+            if (path is null) return false;
+            return path.Contains("/users", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) ||
+                (HttpMethods.IsPost(context.Request.Method) &&
+                 (path.EndsWith("/commands", StringComparison.OrdinalIgnoreCase) ||
+                  path.EndsWith("/requests", StringComparison.OrdinalIgnoreCase) ||
+                  path.EndsWith("/firmware", StringComparison.OrdinalIgnoreCase)));
         }
 
         private static async Task<int> CheckHealthAsync()
@@ -408,9 +458,10 @@ namespace WorkerService
         private static ApiCredentialScope ReadApiCredentialScope(
             IConfiguration configuration,
             string roleKey,
-            string tenantCodeKey)
+            string tenantCodeKey,
+            string defaultRole = "TenantOperator")
         {
-            var roleName = configuration[roleKey] ?? "TenantOperator";
+            var roleName = configuration[roleKey] ?? defaultRole;
             if (!Enum.TryParse<WaterMeterServer.Domain.Models.ApiRole>(roleName, true, out var role) ||
                 !Enum.IsDefined(role))
                 throw new InvalidOperationException($"{roleKey} must be TenantReader, TenantOperator, or SystemAdministrator.");
@@ -430,21 +481,115 @@ namespace WorkerService
             LoginRequest request,
             ApiAuthentication authentication,
             HttpContext context,
+            WaterMeterDbContext db,
             SystemEventLogger eventLogger)
         {
-            if (!authentication.ValidateCredentials(request.Username, request.Password))
+            var normalizedUsername = ApiAuthentication.NormalizeUsername(request.Username);
+            var user = await db.ApiUsers.Include(item => item.Tenant)
+                .SingleOrDefaultAsync(item => item.NormalizedUsername == normalizedUsername,
+                    context.RequestAborted);
+
+            if (user is null && authentication.ValidateBootstrapCredentials(request.Username, request.Password))
+            {
+                ApiAccessScope? bootstrapScope = null;
+                if (authentication.BootstrapScope.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator)
+                    bootstrapScope = new ApiAccessScope(authentication.BootstrapScope.Role, null);
+                else
+                    bootstrapScope = await ApiAccessContext.ResolveAsync(
+                        db, authentication.BootstrapScope, context.RequestAborted);
+
+                if (bootstrapScope is not null)
+                {
+                    user = new WaterMeterServer.Domain.Entities.ApiUser
+                    {
+                        Username = request.Username.Trim(),
+                        NormalizedUsername = normalizedUsername,
+                        PasswordHash = string.Empty,
+                        Role = bootstrapScope.Role,
+                        TenantId = bootstrapScope.TenantId,
+                        Tenant = bootstrapScope.TenantId is long tenantId
+                            ? await db.Tenants.SingleOrDefaultAsync(
+                                tenant => tenant.Id == tenantId, context.RequestAborted)
+                            : null,
+                        IsActive = true,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    };
+                    user.PasswordHash = authentication.HashPassword(user, request.Password);
+                    db.ApiUsers.Add(user);
+                    try
+                    {
+                        await db.SaveChangesAsync(context.RequestAborted);
+                    }
+                    catch (DbUpdateException exception) when (
+                        exception.InnerException is PostgresException
+                        {
+                            SqlState: PostgresErrorCodes.UniqueViolation
+                        })
+                    {
+                        db.Entry(user).State = EntityState.Detached;
+                        user = await db.ApiUsers.Include(item => item.Tenant)
+                            .SingleOrDefaultAsync(item => item.NormalizedUsername == normalizedUsername,
+                                context.RequestAborted);
+                    }
+                }
+            }
+
+            if (user is null || !user.IsActive || string.IsNullOrEmpty(request.Password))
             {
                 await ApiAccessContext.AuditAuthenticationEventAsync(
                     context, eventLogger, "denied", scope: null);
                 return Results.Unauthorized();
             }
 
-            LoginResponse response = authentication.IssueToken();
+            var verification = authentication.VerifyPassword(user, request.Password);
+            if (verification == PasswordVerificationResult.Failed)
+            {
+                await ApiAccessContext.AuditAuthenticationEventAsync(
+                    context, eventLogger, "denied", scope: null);
+                return Results.Unauthorized();
+            }
+
+            ApiCredentialScope userCredential;
+            try
+            {
+                userCredential = ApiCredentialScope.Create(user.Role, user.Tenant?.Code);
+            }
+            catch (ArgumentException)
+            {
+                await ApiAccessContext.AuditAuthenticationEventAsync(
+                    context, eventLogger, "denied", scope: null);
+                return Results.Unauthorized();
+            }
+            var resolvedUserScope = await ApiAccessContext.ResolveAsync(db, userCredential, context.RequestAborted);
+            if (resolvedUserScope is null)
+            {
+                await ApiAccessContext.AuditAuthenticationEventAsync(
+                    context, eventLogger, "denied", scope: null);
+                return Results.Unauthorized();
+            }
+
+            if (verification == PasswordVerificationResult.SuccessRehashNeeded)
+                user.PasswordHash = authentication.HashPassword(user, request.Password);
+            user.LastLoginAt = DateTime.UtcNow;
+            user.UpdatedAt = DateTime.UtcNow;
+            var issued = authentication.CreateAccessToken();
+            db.ApiUserSessions.Add(new WaterMeterServer.Domain.Entities.ApiUserSession
+            {
+                UserId = user.Id,
+                TokenHash = ApiAuthentication.HashAccessToken(issued.Token),
+                CreatedAt = DateTime.UtcNow,
+                ExpiresAt = issued.ExpiresAt.UtcDateTime
+            });
+            await db.SaveChangesAsync(context.RequestAborted);
+            var response = new LoginResponse(
+                issued.Token, issued.ExpiresAt, user.Role.ToString(),
+                user.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ? null : user.Tenant?.Code);
             await ApiAccessContext.AuditAuthenticationEventAsync(
                 context,
                 eventLogger,
                 "succeeded",
-                new ApiCredentialScope(response.Role, response.TenantCode));
+                new ApiCredentialScope(user.Role, response.TenantCode));
             return Results.Ok(response);
         }
 

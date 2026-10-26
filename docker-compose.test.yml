@@ -34,6 +34,7 @@ services:
       Protocol__MaxFrameLengthBytes: 4096
       Auth__InitialUsername: test-admin
       Auth__InitialPassword: test-only-password
+      Auth__InitialRole: TenantOperator
       Auth__InitialTenantCode: e2e-tenant
       Api__ApiKey: test-only-api-key
       Api__AdminApiKey: test-only-admin-api-key

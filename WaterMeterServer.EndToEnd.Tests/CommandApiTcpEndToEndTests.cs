@@ -154,6 +154,7 @@ public sealed class CommandApiTcpEndToEndTests
             .Options;
         long otherRequestId;
         long otherFirmwareRequestId;
+        long managedUserId = 0;
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -347,6 +348,85 @@ public sealed class CommandApiTcpEndToEndTests
                     Assert.False(entry.TryGetProperty("exceptionDetails", out _)));
                 using var invalidLimit = await adminAuditClient.GetAsync("/api/audit/events?limit=101");
                 Assert.Equal(HttpStatusCode.BadRequest, invalidLimit.StatusCode);
+
+                var managedUsername = $"e2e-user-{Guid.NewGuid():N}";
+                const string managedPassword = "test-managed-user-password-1";
+                using var createManagedUser = await adminAuditClient.PostAsJsonAsync("/api/v1/users", new
+                {
+                    username = managedUsername,
+                    password = managedPassword,
+                    role = "TenantReader",
+                    tenantCode = "e2e-tenant"
+                });
+                Assert.Equal(HttpStatusCode.Created, createManagedUser.StatusCode);
+                using var createdUserJson = JsonDocument.Parse(await createManagedUser.Content.ReadAsStringAsync());
+                managedUserId = createdUserJson.RootElement.GetProperty("id").GetInt64();
+                Assert.False(createdUserJson.RootElement.TryGetProperty("password", out _));
+                Assert.False(createdUserJson.RootElement.TryGetProperty("passwordHash", out _));
+
+                using var duplicateUser = await adminAuditClient.PostAsJsonAsync("/api/v1/users", new
+                {
+                    username = managedUsername.ToUpperInvariant(),
+                    password = managedPassword,
+                    role = "TenantReader",
+                    tenantCode = "e2e-tenant"
+                });
+                Assert.Equal(HttpStatusCode.Conflict, duplicateUser.StatusCode);
+
+                using var managedLogin = await adminAuditClient.PostAsJsonAsync("/api/v1/auth/login", new
+                {
+                    username = managedUsername,
+                    password = managedPassword
+                });
+                Assert.Equal(HttpStatusCode.OK, managedLogin.StatusCode);
+                using var managedLoginJson = JsonDocument.Parse(await managedLogin.Content.ReadAsStringAsync());
+                var managedToken = managedLoginJson.RootElement.GetProperty("accessToken").GetString();
+                Assert.Equal("TenantReader", managedLoginJson.RootElement.GetProperty("role").GetString());
+
+                using var managedClient = new HttpClient { BaseAddress = new Uri(httpBase) };
+                managedClient.DefaultRequestHeaders.Authorization = new("Bearer", managedToken);
+                using (var currentUser = await managedClient.GetAsync("/api/v1/auth/me"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, currentUser.StatusCode);
+                    using var currentUserJson = JsonDocument.Parse(await currentUser.Content.ReadAsStringAsync());
+                    Assert.Equal(managedUserId, currentUserJson.RootElement.GetProperty("id").GetInt64());
+                    Assert.Equal(managedUsername, currentUserJson.RootElement.GetProperty("username").GetString());
+                    Assert.Equal("TenantReader", currentUserJson.RootElement.GetProperty("role").GetString());
+                    Assert.Equal("e2e-tenant", currentUserJson.RootElement.GetProperty("tenant").GetProperty("code").GetString());
+                    Assert.True(currentUserJson.RootElement.GetProperty("expiresAt").GetDateTime() > DateTime.UtcNow);
+                }
+                using (var managedMeters = await managedClient.GetAsync("/api/v1/meters"))
+                    Assert.Equal(HttpStatusCode.OK, managedMeters.StatusCode);
+                using (var readerCannotListUsers = await managedClient.GetAsync("/api/v1/users"))
+                    Assert.Equal(HttpStatusCode.Forbidden, readerCannotListUsers.StatusCode);
+
+                const string resetPassword = "test-managed-user-password-2";
+                using var resetManagedPassword = await adminAuditClient.PostAsJsonAsync(
+                    $"/api/v1/users/{managedUserId}/password", new { password = resetPassword });
+                Assert.Equal(HttpStatusCode.NoContent, resetManagedPassword.StatusCode);
+                using (var revokedTokenResponse = await managedClient.GetAsync("/api/v1/meters"))
+                    Assert.Equal(HttpStatusCode.Unauthorized, revokedTokenResponse.StatusCode);
+
+                using var relogin = await adminAuditClient.PostAsJsonAsync("/api/v1/auth/login", new
+                {
+                    username = managedUsername,
+                    password = resetPassword
+                });
+                Assert.Equal(HttpStatusCode.OK, relogin.StatusCode);
+                using var reloginJson = JsonDocument.Parse(await relogin.Content.ReadAsStringAsync());
+                managedClient.DefaultRequestHeaders.Authorization = new(
+                    "Bearer", reloginJson.RootElement.GetProperty("accessToken").GetString());
+
+                using var deactivateManagedUser = await adminAuditClient.PutAsJsonAsync(
+                    $"/api/v1/users/{managedUserId}", new
+                    {
+                        role = "TenantReader",
+                        tenantCode = "e2e-tenant",
+                        isActive = false
+                    });
+                Assert.Equal(HttpStatusCode.OK, deactivateManagedUser.StatusCode);
+                using (var disabledAccountResponse = await managedClient.GetAsync("/api/v1/meters"))
+                    Assert.Equal(HttpStatusCode.Unauthorized, disabledAccountResponse.StatusCode);
             }
 
             using (var missingIdempotencyKeyClient = new HttpClient { BaseAddress = new Uri(httpBase) })
@@ -627,6 +707,8 @@ public sealed class CommandApiTcpEndToEndTests
             await db.FirmwareUpgradeRequests
                 .Where(request => request.MeterId == meterId || request.MeterId == otherMeterId)
                 .ExecuteDeleteAsync();
+            if (managedUserId != 0)
+                await db.ApiUsers.Where(user => user.Id == managedUserId).ExecuteDeleteAsync();
             await db.Devices.Where(device => device.SerialNumber == meterId || device.SerialNumber == otherMeterId)
                 .ExecuteDeleteAsync();
         }

@@ -1,6 +1,7 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.AspNetCore.Identity;
+using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 
 namespace WorkerService.Api;
@@ -9,7 +10,7 @@ public sealed record LoginRequest(string Username, string Password);
 public sealed record LoginResponse(
     string AccessToken,
     DateTimeOffset ExpiresAt,
-    ApiRole Role,
+    string Role,
     string? TenantCode);
 
 public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode)
@@ -34,11 +35,12 @@ public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode)
 
 public sealed class ApiAuthentication
 {
-    private readonly string _username;
+    private readonly string _normalizedUsername;
     private readonly byte[] _password;
     private readonly TimeSpan _tokenLifetime;
-    private readonly ApiCredentialScope _scope;
-    private readonly ConcurrentDictionary<string, TokenEntry> _tokens = new();
+    private readonly PasswordHasher<ApiUser> _passwordHasher = new();
+
+    public ApiCredentialScope BootstrapScope { get; }
 
     public ApiAuthentication(
         string username,
@@ -50,49 +52,39 @@ public sealed class ApiAuthentication
             throw new ArgumentException("API authentication credentials must be configured.");
         scope.Validate();
 
-        _username = username;
+        _normalizedUsername = NormalizeUsername(username);
         _password = Encoding.UTF8.GetBytes(password);
-        _scope = scope;
+        BootstrapScope = scope;
         _tokenLifetime = tokenLifetime ?? TimeSpan.FromHours(8);
     }
 
-    public bool ValidateCredentials(string username, string password)
+    public bool ValidateBootstrapCredentials(string username, string password)
     {
-        var suppliedUser = Encoding.UTF8.GetBytes(username ?? string.Empty);
+        var suppliedUser = Encoding.UTF8.GetBytes(NormalizeUsername(username));
         var suppliedPassword = Encoding.UTF8.GetBytes(password ?? string.Empty);
         return CryptographicOperations.FixedTimeEquals(
-                   suppliedUser,
-                   Encoding.UTF8.GetBytes(_username)) &&
+                   suppliedUser, Encoding.UTF8.GetBytes(_normalizedUsername)) &&
                CryptographicOperations.FixedTimeEquals(suppliedPassword, _password);
     }
 
-    public LoginResponse IssueToken()
+    public string HashPassword(ApiUser user, string password) =>
+        _passwordHasher.HashPassword(user, password);
+
+    public PasswordVerificationResult VerifyPassword(ApiUser user, string password) =>
+        _passwordHasher.VerifyHashedPassword(user, user.PasswordHash, password);
+
+    public (string Token, DateTimeOffset ExpiresAt) CreateAccessToken()
     {
         var token = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))
             .TrimEnd('=')
             .Replace('+', '-')
             .Replace('/', '_');
-        var expiresAt = DateTimeOffset.UtcNow.Add(_tokenLifetime);
-        _tokens[token] = new TokenEntry(expiresAt, _scope);
-        return new LoginResponse(token, expiresAt, _scope.Role, _scope.TenantCode);
+        return (token, DateTimeOffset.UtcNow.Add(_tokenLifetime));
     }
 
-    public bool ValidateToken(string token)
-        => TryGetTokenScope(token, out _);
+    public static string NormalizeUsername(string username) =>
+        (username ?? string.Empty).Trim().ToUpperInvariant();
 
-    public bool TryGetTokenScope(string token, out ApiCredentialScope? scope)
-    {
-        scope = null;
-        if (!_tokens.TryGetValue(token, out var entry))
-            return false;
-        if (entry.ExpiresAt <= DateTimeOffset.UtcNow)
-        {
-            _tokens.TryRemove(token, out _);
-            return false;
-        }
-        scope = entry.Scope;
-        return true;
-    }
-
-    private sealed record TokenEntry(DateTimeOffset ExpiresAt, ApiCredentialScope Scope);
+    public static string HashAccessToken(string token) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token)));
 }

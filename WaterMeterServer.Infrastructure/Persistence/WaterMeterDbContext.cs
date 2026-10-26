@@ -18,6 +18,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<DeviceDailyFrozenSnapshot> DeviceDailyFrozenSnapshots { get; set; }
         public DbSet<DailyFrozenLog> DailyFrozenLogs { get; set; }
         public DbSet<Tenant> Tenants { get; set; }
+        public DbSet<ApiUser> ApiUsers { get; set; }
+        public DbSet<ApiUserSession> ApiUserSessions { get; set; }
         public DbSet<FirmwareUpgradeRequest> FirmwareUpgradeRequests { get; set; }
         public DbSet<FirmwareVersion> FirmwareVersions { get; set; }
         public DbSet<FirmwareUpgradeLog> FirmwareUpgradeLogs { get; set; }
@@ -39,6 +41,35 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.ToTable("devices");
                 entity.HasIndex(x => x.SerialNumber).IsUnique();
                 entity.Property(x => x.HasPendingCommands).HasDefaultValue(false);
+            });
+
+            modelBuilder.Entity<ApiUser>(entity =>
+            {
+                entity.ToTable("api_users");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.Username).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.NormalizedUsername).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
+                entity.Property(x => x.Role).HasConversion<int>();
+                entity.HasIndex(x => x.NormalizedUsername).IsUnique();
+                entity.HasIndex(x => x.TenantId);
+                entity.HasOne(x => x.Tenant)
+                    .WithMany(x => x.ApiUsers)
+                    .HasForeignKey(x => x.TenantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<ApiUserSession>(entity =>
+            {
+                entity.ToTable("api_user_sessions");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+                entity.HasIndex(x => x.TokenHash).IsUnique();
+                entity.HasIndex(x => new { x.UserId, x.RevokedAt, x.ExpiresAt });
+                entity.HasOne(x => x.User)
+                    .WithMany(x => x.Sessions)
+                    .HasForeignKey(x => x.UserId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             // ۲. پیکربندی تلمتری به صورت تاریخی (Time-series)

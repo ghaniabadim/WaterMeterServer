@@ -1,0 +1,299 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using System.Data;
+using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Infrastructure.Logging;
+using WaterMeterServer.Infrastructure.Persistence;
+
+namespace WorkerService.Api;
+
+public static class UserEndpoints
+{
+    public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        {
+            api.MapGet("/auth/me", async (
+                HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
+
+                var tokenHash = ApiAuthentication.HashAccessToken(token);
+                var session = await db.ApiUserSessions.AsNoTracking()
+                    .Include(item => item.User)
+                    .ThenInclude(user => user.Tenant)
+                    .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
+                        item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow, ct);
+                if (session is null || !session.User.IsActive)
+                    return Results.Unauthorized();
+
+                return Results.Ok(new CurrentUserResponse(
+                    session.User.Id,
+                    session.User.Username,
+                    session.User.Role.ToString(),
+                    session.User.Tenant is null
+                        ? null
+                        : new CurrentTenantResponse(
+                            session.User.Tenant.Id,
+                            session.User.Tenant.Code,
+                            session.User.Tenant.Name),
+                    session.ExpiresAt));
+            });
+
+            api.MapPost("/auth/logout", async (
+                HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                if (!TryGetBearer(http, out var token)) return Results.NoContent();
+                var tokenHash = ApiAuthentication.HashAccessToken(token);
+                var session = await db.ApiUserSessions
+                    .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null, ct);
+                if (session is null) return Results.NoContent();
+                session.RevokedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(
+                    db, http, "auth.logout", $"user:{session.UserId}", new { session.UserId }, ct);
+                return Results.NoContent();
+            });
+
+            api.MapPost("/auth/password", async (
+                HttpContext http, ChangeOwnPasswordRequest request, WaterMeterDbContext db,
+                ApiAuthentication auth, CancellationToken ct) =>
+            {
+                if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
+                if (string.IsNullOrEmpty(request.CurrentPassword) ||
+                    string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length is < 12 or > 256)
+                    return Results.BadRequest(new { message = "گذرواژهٔ فعلی الزامی است و گذرواژهٔ جدید باید ۱۲ تا ۲۵۶ نویسه باشد." });
+
+                var tokenHash = ApiAuthentication.HashAccessToken(token);
+                var session = await db.ApiUserSessions.Include(item => item.User)
+                    .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null &&
+                        item.ExpiresAt > DateTime.UtcNow, ct);
+                if (session is null || !session.User.IsActive ||
+                    auth.VerifyPassword(session.User, request.CurrentPassword) == Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed)
+                    return Results.Unauthorized();
+
+                session.User.PasswordHash = auth.HashPassword(session.User, request.NewPassword);
+                session.User.UpdatedAt = DateTime.UtcNow;
+                await db.ApiUserSessions.Where(item => item.UserId == session.UserId && item.RevokedAt == null)
+                    .ExecuteUpdateAsync(update => update.SetProperty(item => item.RevokedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(
+                    db, http, "auth.password_change", session.User.Username,
+                    new { userId = session.UserId, sessionsRevoked = true }, ct);
+                return Results.NoContent();
+            });
+
+            api.MapGet("/users", async (
+                HttpContext http, WaterMeterDbContext db, int? limit, int? offset, CancellationToken ct) =>
+            {
+                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                int pageSize = limit ?? 100;
+                int pageOffset = offset ?? 0;
+                if (pageSize is < 1 or > 200 || pageOffset < 0)
+                    return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+                var users = await db.ApiUsers.AsNoTracking()
+                    .OrderBy(user => user.NormalizedUsername)
+                    .Skip(pageOffset)
+                    .Take(pageSize)
+                    .Select(user => new UserResponse(
+                        user.Id, user.Username, user.Role.ToString(), user.Tenant == null ? null : user.Tenant.Code,
+                        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt))
+                    .ToListAsync(ct);
+                return Results.Ok(users);
+            });
+
+            api.MapPost("/users", async (
+                HttpContext http, CreateUserRequest request, WaterMeterDbContext db,
+                CancellationToken ct) =>
+            {
+                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidateIdentity(request.Username, request.Password, request.Role, out var role, out var error))
+                    return Results.BadRequest(new { message = error });
+
+                string username = request.Username!.Trim();
+                string normalizedUsername = ApiAuthentication.NormalizeUsername(username);
+                if (await db.ApiUsers.AnyAsync(user => user.NormalizedUsername == normalizedUsername, ct))
+                    return Results.Conflict(new { message = "نام کاربری قبلاً ثبت شده است." });
+
+                long? tenantId = await ResolveTenantIdAsync(db, role, request.TenantCode, ct);
+                if (role != ApiRole.SystemAdministrator && tenantId is null)
+                    return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
+                if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
+                    return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+
+                var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
+                var user = new ApiUser
+                {
+                    Username = username,
+                    NormalizedUsername = normalizedUsername,
+                    Role = role,
+                    TenantId = tenantId,
+                    PasswordHash = string.Empty,
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                user.PasswordHash = auth.HashPassword(user, request.Password!);
+                db.ApiUsers.Add(user);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+                {
+                    return Results.Conflict(new { message = "نام کاربری قبلاً ثبت شده است." });
+                }
+
+                await ApiAccessContext.AuditSensitiveOperationAsync(
+                    db, http, "user.create", username,
+                    new { userId = user.Id, role = role.ToString(), tenantId }, ct);
+                return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user));
+            });
+
+            api.MapPut("/users/{id:long}", async (
+                HttpContext http, long id, UpdateUserRequest request, WaterMeterDbContext db,
+                CancellationToken ct) =>
+            {
+                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!Enum.TryParse<ApiRole>(request.Role, true, out var role) || !Enum.IsDefined(role))
+                    return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+
+                await using var transaction = await db.Database.BeginTransactionAsync(
+                    IsolationLevel.Serializable, ct);
+                var user = await db.ApiUsers.Include(item => item.Tenant)
+                    .SingleOrDefaultAsync(item => item.Id == id, ct);
+                if (user is null) return Results.NotFound();
+
+                long? tenantId = await ResolveTenantIdAsync(db, role, request.TenantCode, ct);
+                if (role != ApiRole.SystemAdministrator && tenantId is null)
+                    return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
+                if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
+                    return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+
+                bool removesSystemAdmin = user.IsActive && user.Role == ApiRole.SystemAdministrator &&
+                    (!request.IsActive || role != ApiRole.SystemAdministrator);
+                if (removesSystemAdmin && await db.ApiUsers.CountAsync(
+                        item => item.IsActive && item.Role == ApiRole.SystemAdministrator, ct) <= 1)
+                    return Results.Conflict(new { message = "آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد." });
+
+                user.Role = role;
+                user.TenantId = tenantId;
+                user.IsActive = request.IsActive;
+                user.UpdatedAt = DateTime.UtcNow;
+                await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
+                    .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+
+                await ApiAccessContext.AuditSensitiveOperationAsync(
+                    db, http, "user.update", user.Username,
+                    new { userId = user.Id, role = role.ToString(), tenantId, user.IsActive, sessionsRevoked = true }, ct);
+                return Results.Ok(ToResponse(user));
+            });
+
+            api.MapPost("/users/{id:long}/password", async (
+                HttpContext http, long id, ChangeUserPasswordRequest request, WaterMeterDbContext db,
+                CancellationToken ct) =>
+            {
+                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!IsValidPassword(request.Password))
+                    return Results.BadRequest(new { message = "گذرواژه باید بین ۱۲ تا ۲۵۶ نویسه باشد." });
+
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                var user = await db.ApiUsers.SingleOrDefaultAsync(item => item.Id == id, ct);
+                if (user is null) return Results.NotFound();
+                var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
+                user.PasswordHash = auth.HashPassword(user, request.Password!);
+                user.UpdatedAt = DateTime.UtcNow;
+                await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
+                    .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
+
+                await ApiAccessContext.AuditSensitiveOperationAsync(
+                    db, http, "user.password_change", user.Username,
+                    new { userId = user.Id, sessionsRevoked = true }, ct);
+                return Results.NoContent();
+            });
+        }
+
+        return endpoints;
+    }
+
+    private static bool IsSystemAdministrator(HttpContext http) =>
+        ApiAccessContext.Get(http).Role == ApiRole.SystemAdministrator;
+
+    private static bool TryGetBearer(HttpContext http, out string token)
+    {
+        token = string.Empty;
+        var authorization = http.Request.Headers.Authorization.ToString();
+        if (!authorization.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) return false;
+        token = authorization["Bearer ".Length..].Trim();
+        return token.Length > 0 && token.Length <= 128;
+    }
+
+    private static bool TryValidateIdentity(
+        string? username, string? password, string? roleText,
+        out ApiRole role, out string? error)
+    {
+        var candidate = username?.Trim();
+        role = default;
+        error = null;
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length is < 3 or > 64 ||
+            candidate.Any(character => !char.IsAsciiLetterOrDigit(character) &&
+                character is not ('.' or '_' or '-' or '@' or '+')))
+        {
+            error = "نام کاربری باید ۳ تا ۶۴ نویسه و فقط شامل حروف/ارقام لاتین و . _ - @ + باشد.";
+            return false;
+        }
+        if (!IsValidPassword(password))
+        {
+            error = "گذرواژه باید بین ۱۲ تا ۲۵۶ نویسه باشد.";
+            return false;
+        }
+        if (!Enum.TryParse(roleText, true, out role) || !Enum.IsDefined(role))
+        {
+            error = "نقش کاربر معتبر نیست.";
+            return false;
+        }
+        return true;
+    }
+
+    private static bool IsValidPassword(string? password) =>
+        !string.IsNullOrEmpty(password) && password.Length is >= 12 and <= 256;
+
+    private static async Task<long?> ResolveTenantIdAsync(
+        WaterMeterDbContext db, ApiRole role, string? tenantCode, CancellationToken ct)
+    {
+        if (role == ApiRole.SystemAdministrator || string.IsNullOrWhiteSpace(tenantCode))
+            return null;
+        var ids = await db.Tenants.AsNoTracking()
+            .Where(tenant => tenant.Code == tenantCode.Trim() && tenant.Status == TenantStatus.Active)
+            .OrderBy(tenant => tenant.Id)
+            .Select(tenant => tenant.Id)
+            .Take(2)
+            .ToListAsync(ct);
+        return ids.Count == 1 ? ids[0] : null;
+    }
+
+    private static bool IsUniqueViolation(DbUpdateException exception) =>
+        exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
+
+    private static UserResponse ToResponse(ApiUser user) => new(
+        user.Id, user.Username, user.Role.ToString(), user.Tenant?.Code,
+        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt);
+
+    public sealed record CreateUserRequest(string? Username, string? Password, string? Role, string? TenantCode);
+    public sealed record UpdateUserRequest(string? Role, string? TenantCode, bool IsActive);
+    public sealed record ChangeUserPasswordRequest(string? Password);
+    public sealed record ChangeOwnPasswordRequest(string? CurrentPassword, string? NewPassword);
+    private sealed record CurrentUserResponse(
+        long Id, string Username, string Role, CurrentTenantResponse? Tenant, DateTime ExpiresAt);
+    private sealed record CurrentTenantResponse(long Id, string Code, string Name);
+    private sealed record UserResponse(
+        long Id, string Username, string Role, string? TenantCode, bool IsActive,
+        DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt);
+}
