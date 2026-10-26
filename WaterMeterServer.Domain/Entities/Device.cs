@@ -26,6 +26,13 @@ namespace WaterMeterServer.Domain.Entities
         public bool HasPendingCommands { get; set; }
         public long? TenantId { get; set; }
         public Tenant? Tenant { get; set; }
+        public long? SubscriptionId { get; set; }
+        public Subscription? Subscription { get; set; }
+        public long? OperatingUnitId { get; set; }
+        public OperatingUnit? OperatingUnit { get; set; }
+        public double? InstallationLatitude { get; set; }
+        public double? InstallationLongitude { get; set; }
+        public string? InstallationAddress { get; set; }
 
         // --- فیلدهای آخرین وضعیت تلمتری زنده (Real-time Snapshot) ---
         public double? LastMainVoltage { get; set; }

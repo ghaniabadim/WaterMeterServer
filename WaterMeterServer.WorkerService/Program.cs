@@ -288,7 +288,7 @@ namespace WorkerService
                             (session.User.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ||
                              session.User.Tenant is not null))
                             credentialScope = ApiCredentialScope.Create(
-                                session.User.Role, session.User.Tenant?.Code);
+                                session.User.Role, session.User.Tenant?.Code, session.UserId);
                     }
                 }
                 if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied))
@@ -335,8 +335,19 @@ namespace WorkerService
                     return;
                 }
 
+                long? activeOperatingUnitId = null;
+                if (context.Request.Headers.TryGetValue("X-Operating-Unit-Id", out var activeUnitHeader))
+                {
+                    if (!long.TryParse(activeUnitHeader.ToString(), out var parsedUnitId) || parsedUnitId <= 0)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+                    activeOperatingUnitId = parsedUnitId;
+                }
+
                 var resolvedScope = await ApiAccessContext.ResolveAsync(
-                    db, credentialScope, context.RequestAborted);
+                    db, credentialScope, context.RequestAborted, activeOperatingUnitId);
                 if (resolvedScope is null)
                 {
                     if (IsSensitiveApiMutation(context))
@@ -386,6 +397,8 @@ namespace WorkerService
             host.MapSmartCommandEndpoints();
             host.MapAuditEventEndpoints();
             host.MapUserEndpoints();
+            host.MapOperatingUnitEndpoints();
+            host.MapSubscriberEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {
@@ -553,7 +566,7 @@ namespace WorkerService
             ApiCredentialScope userCredential;
             try
             {
-                userCredential = ApiCredentialScope.Create(user.Role, user.Tenant?.Code);
+                userCredential = ApiCredentialScope.Create(user.Role, user.Tenant?.Code, user.Id);
             }
             catch (ArgumentException)
             {

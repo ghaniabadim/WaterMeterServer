@@ -16,4 +16,5 @@ public sealed class ApiUser
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }
     public ICollection<ApiUserSession> Sessions { get; set; } = new List<ApiUserSession>();
+    public ICollection<ApiUserOperatingUnit> OperatingUnitAssignments { get; set; } = new List<ApiUserOperatingUnit>();
 }

@@ -159,10 +159,23 @@ public static class ApiAccessContext
     public static async Task<ApiAccessScope?> ResolveAsync(
         WaterMeterDbContext db,
         ApiCredentialScope credentialScope,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        long? activeOperatingUnitId = null)
     {
         if (credentialScope.Role == ApiRole.SystemAdministrator)
-            return new ApiAccessScope(ApiRole.SystemAdministrator, null);
+        {
+            if (activeOperatingUnitId is not long adminUnitId)
+                return new ApiAccessScope(ApiRole.SystemAdministrator, null, credentialScope.UserId);
+            var adminUnit = await db.OperatingUnits.AsNoTracking()
+                .Where(unit => unit.Id == adminUnitId && !unit.IsArchived &&
+                    unit.Tenant.Status == TenantStatus.Active)
+                .Select(unit => new { unit.Id, unit.TenantId })
+                .SingleOrDefaultAsync(cancellationToken);
+            return adminUnit is null
+                ? null
+                : new ApiAccessScope(ApiRole.SystemAdministrator, adminUnit.TenantId,
+                    credentialScope.UserId, null, adminUnit.Id);
+        }
 
         var tenantIds = await db.Tenants.AsNoTracking()
             .Where(tenant => tenant.Code == credentialScope.TenantCode && tenant.Status == TenantStatus.Active)
@@ -172,32 +185,150 @@ public static class ApiAccessContext
             .ToListAsync(cancellationToken);
 
         // A duplicate code is an invalid identity mapping; fail closed instead of combining tenant data.
-        return tenantIds.Count == 1
-            ? new ApiAccessScope(credentialScope.Role, tenantIds[0])
-            : null;
+        if (tenantIds.Count != 1)
+            return null;
+
+        var tenantId = tenantIds[0];
+        long[]? allowedOperatingUnitIds = null;
+        if (credentialScope.UserId is long userId)
+        {
+            var units = await db.OperatingUnits.AsNoTracking()
+                .Where(unit => unit.TenantId == tenantId && !unit.IsArchived)
+                .Select(unit => new { unit.Id, unit.ParentId })
+                .ToListAsync(cancellationToken);
+            var allIds = units.Select(unit => unit.Id).ToHashSet();
+            var accessible = await db.ApiUserOperatingUnits.AsNoTracking()
+                .Where(assignment => assignment.ApiUserId == userId &&
+                    assignment.OperatingUnit.TenantId == tenantId && !assignment.OperatingUnit.IsArchived)
+                .Select(assignment => assignment.OperatingUnitId)
+                .ToListAsync(cancellationToken);
+            var allowed = accessible.Where(allIds.Contains).ToHashSet();
+            var expanded = true;
+            while (expanded)
+            {
+                expanded = false;
+                foreach (var unit in units)
+                {
+                    if (unit.ParentId is long parentId && allowed.Contains(parentId) && allowed.Add(unit.Id))
+                        expanded = true;
+                }
+            }
+            allowedOperatingUnitIds = allowed.ToArray();
+        }
+
+        if (activeOperatingUnitId is long selectedUnitId)
+        {
+            bool belongsToTenant = await db.OperatingUnits.AsNoTracking().AnyAsync(
+                unit => unit.Id == selectedUnitId && unit.TenantId == tenantId && !unit.IsArchived,
+                cancellationToken);
+            if (!belongsToTenant || (allowedOperatingUnitIds is not null &&
+                !allowedOperatingUnitIds.Contains(selectedUnitId)))
+                return null;
+        }
+
+        return new ApiAccessScope(credentialScope.Role, tenantId, credentialScope.UserId,
+            allowedOperatingUnitIds, activeOperatingUnitId);
     }
 
     public static IQueryable<Device> WithinScope(IQueryable<Device> devices, ApiAccessScope scope)
     {
-        if (scope.IsSystemAdministrator)
-            return devices;
-        if (scope.TenantId is not long tenantId)
-            return devices.Where(_ => false);
+        IQueryable<Device> query = devices;
+        if (!scope.IsSystemAdministrator)
+        {
+            if (scope.TenantId is not long tenantId)
+                return query.Where(_ => false);
+            query = query.Where(device => device.TenantId == tenantId &&
+                device.Tenant != null && device.Tenant.Status == TenantStatus.Active);
+        }
 
-        return devices.Where(device => device.TenantId == tenantId &&
-            device.Tenant != null && device.Tenant.Status == TenantStatus.Active);
+        if (scope.ActiveOperatingUnitId is long activeUnitId)
+            return query.Where(device => device.OperatingUnitId == activeUnitId);
+        if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
+            return allowedUnitIds.Length == 0
+                ? query.Where(_ => false)
+                : query.Where(device => device.OperatingUnitId.HasValue &&
+                    allowedUnitIds.Contains(device.OperatingUnitId.Value));
+        return query;
     }
+
+    public static IQueryable<OperatingUnit> WithinScope(
+        IQueryable<OperatingUnit> units, ApiAccessScope scope)
+    {
+        IQueryable<OperatingUnit> query = units.Where(unit => !unit.IsArchived &&
+            unit.Tenant.Status == TenantStatus.Active);
+        if (scope.TenantId is long tenantId)
+            query = query.Where(unit => unit.TenantId == tenantId);
+        if (scope.ActiveOperatingUnitId is long activeUnitId)
+            query = query.Where(unit => unit.Id == activeUnitId);
+        else if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
+            query = allowedUnitIds.Length == 0
+                ? query.Where(_ => false)
+                : query.Where(unit => allowedUnitIds.Contains(unit.Id));
+        return query;
+    }
+
+    public static IQueryable<Subscriber> WithinScope(
+        IQueryable<Subscriber> subscribers, ApiAccessScope scope)
+    {
+        IQueryable<Subscriber> query = subscribers;
+        if (!scope.IsSystemAdministrator)
+        {
+            if (scope.TenantId is not long tenantId) return query.Where(_ => false);
+            query = query.Where(item => item.TenantId == tenantId &&
+                item.Tenant.Status == TenantStatus.Active);
+        }
+        if (scope.ActiveOperatingUnitId is long activeUnitId)
+            return query.Where(item => item.OperatingUnitId == activeUnitId);
+        if (scope.AllowedOperatingUnitIds is { } allowedIds)
+            return allowedIds.Length == 0 ? query.Where(_ => false) :
+                query.Where(item => item.OperatingUnitId.HasValue &&
+                    allowedIds.Contains(item.OperatingUnitId.Value));
+        return query;
+    }
+
+    public static IQueryable<Subscription> WithinScope(
+        IQueryable<Subscription> subscriptions, ApiAccessScope scope)
+    {
+        IQueryable<Subscription> query = subscriptions;
+        if (!scope.IsSystemAdministrator)
+        {
+            if (scope.TenantId is not long tenantId) return query.Where(_ => false);
+            query = query.Where(item => item.TenantId == tenantId &&
+                item.Tenant.Status == TenantStatus.Active);
+        }
+        if (scope.ActiveOperatingUnitId is long activeUnitId)
+            return query.Where(item => item.OperatingUnitId == activeUnitId);
+        if (scope.AllowedOperatingUnitIds is { } allowedIds)
+            return allowedIds.Length == 0 ? query.Where(_ => false) :
+                query.Where(item => item.OperatingUnitId.HasValue &&
+                    allowedIds.Contains(item.OperatingUnitId.Value));
+        return query;
+    }
+
+    public static bool CanAccessOperatingUnit(ApiAccessScope scope, long operatingUnitId) =>
+        (scope.ActiveOperatingUnitId is null || scope.ActiveOperatingUnitId == operatingUnitId) &&
+        (scope.AllowedOperatingUnitIds is null || scope.AllowedOperatingUnitIds.Contains(operatingUnitId));
 
     public static IQueryable<DeviceCommandLog> WithinScope(
         IQueryable<DeviceCommandLog> commands,
         ApiAccessScope scope)
     {
-        if (scope.IsSystemAdministrator)
-            return commands;
-        if (scope.TenantId is not long tenantId)
-            return commands.Where(_ => false);
+        IQueryable<DeviceCommandLog> query = commands;
+        if (!scope.IsSystemAdministrator)
+        {
+            if (scope.TenantId is not long tenantId)
+                return query.Where(_ => false);
+            query = query.Where(command => command.Device.TenantId == tenantId &&
+                command.Device.Tenant != null && command.Device.Tenant.Status == TenantStatus.Active);
+        }
 
-        return commands.Where(command => command.Device.TenantId == tenantId &&
-            command.Device.Tenant != null && command.Device.Tenant.Status == TenantStatus.Active);
+        if (scope.ActiveOperatingUnitId is long activeUnitId)
+            return query.Where(command => command.Device.OperatingUnitId == activeUnitId);
+        if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
+            return allowedUnitIds.Length == 0
+                ? query.Where(_ => false)
+                : query.Where(command => command.Device.OperatingUnitId.HasValue &&
+                    allowedUnitIds.Contains(command.Device.OperatingUnitId.Value));
+        return query;
     }
 }

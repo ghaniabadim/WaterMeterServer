@@ -1,0 +1,344 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Infrastructure.Persistence;
+
+namespace WorkerService.Api;
+
+public static class SubscriberEndpoints
+{
+    public static IEndpointRouteBuilder MapSubscriberEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        {
+            api.MapGet("/subscribers", async (HttpContext http, WaterMeterDbContext db,
+                string? search, int? limit, int? offset, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                int pageSize = limit ?? 100;
+                int pageOffset = offset ?? 0;
+                if (pageSize is < 1 or > 200 || pageOffset < 0)
+                    return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+
+                var query = ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(), scope)
+                    .Where(subscriber => !subscriber.IsArchived);
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    string term = search.Trim();
+                    if (term.Length > 100)
+                        return Results.BadRequest(new { message = "search حداکثر ۱۰۰ نویسه باشد." });
+                    query = query.Where(subscriber => EF.Functions.ILike(subscriber.Name, $"%{term}%") ||
+                        subscriber.NationalId != null && EF.Functions.ILike(subscriber.NationalId, $"%{term}%") ||
+                        subscriber.Phone != null && EF.Functions.ILike(subscriber.Phone, $"%{term}%") ||
+                        subscriber.Subscriptions.Any(subscription => !subscription.IsArchived &&
+                            EF.Functions.ILike(subscription.AccountNumber, $"%{term}%")));
+                }
+                var result = await query.OrderBy(subscriber => subscriber.Name)
+                    .Skip(pageOffset).Take(pageSize)
+                    .Select(subscriber => new SubscriberResponse(subscriber.Id, subscriber.Name,
+                        subscriber.NationalId, subscriber.Phone, subscriber.MessagingEnabled,
+                        subscriber.Province, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
+                        subscriber.Subscriptions.Where(item => !item.IsArchived)
+                            .OrderBy(item => item.AccountNumber)
+                            .Select(item => new SubscriptionResponse(item.Id, item.AccountNumber,
+                                item.IsActive, item.OperatingUnitId)).ToArray()))
+                    .ToListAsync(ct);
+                return Results.Ok(result);
+            });
+
+            api.MapGet("/subscribers/{id:long}", async (HttpContext http, long id,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(),
+                        ApiAccessContext.Get(http))
+                    .Where(item => item.Id == id && !item.IsArchived)
+                    .Select(item => new SubscriberResponse(item.Id, item.Name, item.NationalId,
+                        item.Phone, item.MessagingEnabled, item.Province, item.City, item.Address,
+                        item.OperatingUnitId, item.Subscriptions.Where(sub => !sub.IsArchived)
+                            .OrderBy(sub => sub.AccountNumber)
+                            .Select(sub => new SubscriptionResponse(sub.Id, sub.AccountNumber,
+                                sub.IsActive, sub.OperatingUnitId)).ToArray()))
+                    .SingleOrDefaultAsync(ct);
+                return subscriber is null ? Results.NotFound() : Results.Ok(subscriber);
+            });
+
+            api.MapPost("/subscribers", async (HttpContext http, CreateSubscriberRequest request,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.Province,
+                        request.City, request.Address, out var error))
+                    return Results.BadRequest(new { message = error });
+                long? tenantId = await ResolveTenantIdAsync(db, scope, request.TenantCode, ct);
+                if (tenantId is null) return Results.BadRequest(new { message = "Tenant فعال و یکتا الزامی است." });
+                long? unitId = request.OperatingUnitId ?? scope.ActiveOperatingUnitId;
+                if (!await IsValidUnitAsync(db, scope, tenantId.Value, unitId, ct))
+                    return Results.BadRequest(new { message = "واحد بهره‌برداری باید فعال و در محدودهٔ دسترسی باشد." });
+                string? nationalId = Normalize(request.NationalId);
+                if (nationalId is not null && await db.Subscribers.AnyAsync(item =>
+                        item.TenantId == tenantId && item.NationalId == nationalId, ct))
+                    return Results.Conflict(new { message = "کد ملی در این Tenant قبلاً ثبت شده است." });
+
+                var subscriber = new Subscriber
+                {
+                    TenantId = tenantId.Value,
+                    OperatingUnitId = unitId,
+                    Name = request.Name!.Trim(),
+                    NationalId = nationalId,
+                    Phone = Normalize(request.Phone),
+                    MessagingEnabled = request.MessagingEnabled,
+                    Province = Normalize(request.Province),
+                    City = Normalize(request.City),
+                    Address = Normalize(request.Address),
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                };
+                if (request.Subscriptions is { Count: > 0 })
+                {
+                    if (!TryValidateSubscriptions(request.Subscriptions, out error))
+                        return Results.BadRequest(new { message = error });
+                    subscriber.Subscriptions = request.Subscriptions.Select(item => new Subscription
+                    {
+                        TenantId = tenantId.Value,
+                        OperatingUnitId = item.OperatingUnitId ?? unitId,
+                        AccountNumber = item.AccountNumber.Trim(),
+                        IsActive = item.IsActive,
+                        CreatedAt = DateTime.UtcNow,
+                        UpdatedAt = DateTime.UtcNow
+                    }).ToList();
+                    if (subscriber.Subscriptions.Any(item => item.OperatingUnitId != unitId) ||
+                        await HasDuplicateAccountsAsync(db, tenantId.Value,
+                            subscriber.Subscriptions.Select(item => item.AccountNumber), ct))
+                        return Results.BadRequest(new { message = "اشتراک باید در همان واحد باشد و شمارهٔ اشتراک تکراری نباشد." });
+                }
+                db.Subscribers.Add(subscriber);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.create",
+                    $"subscriber:{subscriber.Id}", new { subscriber.Id, subscriber.TenantId, subscriber.OperatingUnitId }, ct);
+                return Results.Created($"/api/v1/subscribers/{subscriber.Id}", ToResponse(subscriber));
+            });
+
+            api.MapPut("/subscribers/{id:long}", async (HttpContext http, long id,
+                UpdateSubscriberRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.Province,
+                        request.City, request.Address, out var error))
+                    return Results.BadRequest(new { message = error });
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
+                    .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
+                if (subscriber is null) return Results.NotFound();
+                long? unitId = request.OperatingUnitId ?? scope.ActiveOperatingUnitId ?? subscriber.OperatingUnitId;
+                if (!await IsValidUnitAsync(db, scope, subscriber.TenantId, unitId, ct))
+                    return Results.BadRequest(new { message = "واحد بهره‌برداری باید فعال و در محدودهٔ دسترسی باشد." });
+                string? nationalId = Normalize(request.NationalId);
+                if (nationalId is not null && await db.Subscribers.AnyAsync(item => item.Id != id &&
+                        item.TenantId == subscriber.TenantId && item.NationalId == nationalId, ct))
+                    return Results.Conflict(new { message = "کد ملی در این Tenant قبلاً ثبت شده است." });
+                if (await db.Devices.AnyAsync(device => device.Subscription != null &&
+                        device.Subscription.SubscriberId == id && device.OperatingUnitId != unitId, ct))
+                    return Results.Conflict(new { message = "ابتدا واحد کنتورهای مرتبط را هماهنگ کنید." });
+
+                subscriber.Name = request.Name!.Trim();
+                subscriber.NationalId = nationalId;
+                subscriber.Phone = Normalize(request.Phone);
+                subscriber.MessagingEnabled = request.MessagingEnabled;
+                subscriber.Province = Normalize(request.Province);
+                subscriber.City = Normalize(request.City);
+                subscriber.Address = Normalize(request.Address);
+                subscriber.OperatingUnitId = unitId;
+                subscriber.UpdatedAt = DateTime.UtcNow;
+                await db.Subscriptions.Where(item => item.SubscriberId == id && !item.IsArchived)
+                    .ExecuteUpdateAsync(update => update.SetProperty(item => item.OperatingUnitId, unitId)
+                        .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.update",
+                    $"subscriber:{id}", new { subscriber.Id, subscriber.TenantId, subscriber.OperatingUnitId }, ct);
+                return Results.Ok(new { subscriber.Id, subscriber.Name, subscriber.NationalId,
+                    subscriber.Phone, subscriber.MessagingEnabled, subscriber.Province, subscriber.City,
+                    subscriber.Address, subscriber.OperatingUnitId });
+            });
+
+            api.MapDelete("/subscribers/{id:long}", async (HttpContext http, long id,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
+                    .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
+                if (subscriber is null) return Results.NotFound();
+                if (await db.Devices.AnyAsync(device => device.Subscription != null &&
+                        device.Subscription.SubscriberId == id, ct))
+                    return Results.Conflict(new { message = "مشترک دارای کنتور مرتبط است؛ ابتدا انتساب کنتور را تغییر دهید." });
+                subscriber.IsArchived = true;
+                subscriber.UpdatedAt = DateTime.UtcNow;
+                await db.Subscriptions.Where(item => item.SubscriberId == id && !item.IsArchived)
+                    .ExecuteUpdateAsync(update => update.SetProperty(item => item.IsArchived, true)
+                        .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.archive",
+                    $"subscriber:{id}", new { subscriber.Id }, ct);
+                return Results.NoContent();
+            });
+
+            api.MapPost("/subscribers/{id:long}/subscriptions", async (HttpContext http, long id,
+                CreateSubscriptionRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidateAccount(request.AccountNumber, out var error))
+                    return Results.BadRequest(new { message = error });
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
+                    .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
+                if (subscriber is null) return Results.NotFound();
+                long? unitId = request.OperatingUnitId ?? scope.ActiveOperatingUnitId ?? subscriber.OperatingUnitId;
+                if (unitId != subscriber.OperatingUnitId ||
+                    !await IsValidUnitAsync(db, scope, subscriber.TenantId, unitId, ct))
+                    return Results.BadRequest(new { message = "واحد اشتراک باید با واحد مشترک برابر و در محدودهٔ دسترسی باشد." });
+                string account = request.AccountNumber!.Trim();
+                if (await db.Subscriptions.AnyAsync(item => item.TenantId == subscriber.TenantId &&
+                        item.AccountNumber == account, ct))
+                    return Results.Conflict(new { message = "شمارهٔ اشتراک در این Tenant قبلاً ثبت شده است." });
+                var subscription = new Subscription
+                {
+                    TenantId = subscriber.TenantId, SubscriberId = subscriber.Id,
+                    OperatingUnitId = unitId, AccountNumber = account, IsActive = request.IsActive,
+                    CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+                };
+                db.Subscriptions.Add(subscription);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscription.create",
+                    $"subscription:{subscription.Id}", new { subscription.Id, subscription.SubscriberId }, ct);
+                return Results.Created($"/api/v1/subscribers/{id}/subscriptions/{subscription.Id}",
+                    new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
+                        subscription.IsActive, subscription.OperatingUnitId));
+            });
+
+            api.MapPut("/subscribers/{id:long}/subscriptions/{subscriptionId:long}", async (
+                HttpContext http, long id, long subscriptionId, UpdateSubscriptionRequest request,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidateAccount(request.AccountNumber, out var error))
+                    return Results.BadRequest(new { message = error });
+                var subscription = await ApiAccessContext.WithinScope(db.Subscriptions, scope)
+                    .SingleOrDefaultAsync(item => item.Id == subscriptionId && item.SubscriberId == id &&
+                        !item.IsArchived, ct);
+                if (subscription is null) return Results.NotFound();
+                string account = request.AccountNumber!.Trim();
+                if (await db.Subscriptions.AnyAsync(item => item.Id != subscriptionId &&
+                        item.TenantId == subscription.TenantId && item.AccountNumber == account, ct))
+                    return Results.Conflict(new { message = "شمارهٔ اشتراک در این Tenant قبلاً ثبت شده است." });
+                subscription.AccountNumber = account;
+                subscription.IsActive = request.IsActive;
+                subscription.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscription.update",
+                    $"subscription:{subscriptionId}", new { subscription.Id, subscription.SubscriberId }, ct);
+                return Results.Ok(new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
+                    subscription.IsActive, subscription.OperatingUnitId));
+            });
+
+            api.MapDelete("/subscribers/{id:long}/subscriptions/{subscriptionId:long}", async (
+                HttpContext http, long id, long subscriptionId, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var subscription = await ApiAccessContext.WithinScope(db.Subscriptions, scope)
+                    .SingleOrDefaultAsync(item => item.Id == subscriptionId && item.SubscriberId == id &&
+                        !item.IsArchived, ct);
+                if (subscription is null) return Results.NotFound();
+                if (await db.Devices.AnyAsync(device => device.SubscriptionId == subscriptionId, ct))
+                    return Results.Conflict(new { message = "اشتراک دارای کنتور مرتبط است؛ ابتدا انتساب کنتور را تغییر دهید." });
+                subscription.IsArchived = true;
+                subscription.IsActive = false;
+                subscription.UpdatedAt = DateTime.UtcNow;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscription.archive",
+                    $"subscription:{subscriptionId}", new { subscription.Id, subscription.SubscriberId }, ct);
+                return Results.NoContent();
+            });
+        }
+        return endpoints;
+    }
+
+    private static async Task<long?> ResolveTenantIdAsync(WaterMeterDbContext db, ApiAccessScope scope,
+        string? tenantCode, CancellationToken ct)
+    {
+        if (scope.TenantId is long tenantId) return tenantId;
+        if (!scope.IsSystemAdministrator || string.IsNullOrWhiteSpace(tenantCode)) return null;
+        var ids = await db.Tenants.AsNoTracking().Where(item => item.Code == tenantCode.Trim() &&
+            item.Status == TenantStatus.Active).Select(item => item.Id).Take(2).ToListAsync(ct);
+        return ids.Count == 1 ? ids[0] : null;
+    }
+
+    private static Task<bool> IsValidUnitAsync(WaterMeterDbContext db, ApiAccessScope scope,
+        long tenantId, long? unitId, CancellationToken ct) => unitId is null
+        ? Task.FromResult(scope.AllowedOperatingUnitIds is null)
+        : db.OperatingUnits.AsNoTracking().AnyAsync(unit => unit.Id == unitId &&
+            unit.TenantId == tenantId && !unit.IsArchived &&
+            (scope.AllowedOperatingUnitIds == null || scope.AllowedOperatingUnitIds.Contains(unit.Id)) &&
+            (scope.ActiveOperatingUnitId == null || scope.ActiveOperatingUnitId == unit.Id), ct);
+
+    private static async Task<bool> HasDuplicateAccountsAsync(WaterMeterDbContext db, long tenantId,
+        IEnumerable<string> accountNumbers, CancellationToken ct)
+    {
+        var numbers = accountNumbers.ToArray();
+        if (numbers.Distinct(StringComparer.Ordinal).Count() != numbers.Length) return true;
+        return await db.Subscriptions.AnyAsync(item => item.TenantId == tenantId &&
+            numbers.Contains(item.AccountNumber), ct);
+    }
+
+    private static bool TryValidate(string? name, string? nationalId, string? phone,
+        string? province, string? city, string? address, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200 || nationalId?.Length > 32 ||
+            phone?.Length > 32 || province?.Length > 100 || city?.Length > 100 || address?.Length > 1024)
+        { error = "نام مشترک الزامی است و طول فیلدها نباید از محدودیت قرارداد بیشتر باشد."; return false; }
+        return true;
+    }
+
+    private static bool TryValidateSubscriptions(IReadOnlyList<SubscriptionInput> subscriptions, out string? error)
+    {
+        error = null;
+        if (subscriptions.Count > 20 || subscriptions.Any(item => !TryValidateAccount(item.AccountNumber, out _)))
+        { error = "حداکثر ۲۰ اشتراک با شمارهٔ معتبر مجاز است."; return false; }
+        return true;
+    }
+
+    private static bool TryValidateAccount(string? accountNumber, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(accountNumber) || accountNumber.Trim().Length > 64)
+        { error = "شمارهٔ اشتراک الزامی و حداکثر ۶۴ نویسه است."; return false; }
+        return true;
+    }
+
+    private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static SubscriberResponse ToResponse(Subscriber item) => new(item.Id, item.Name,
+        item.NationalId, item.Phone, item.MessagingEnabled, item.Province, item.City,
+        item.Address, item.OperatingUnitId, item.Subscriptions.Select(subscription =>
+            new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
+                subscription.IsActive, subscription.OperatingUnitId)).ToArray());
+
+    public sealed record SubscriptionInput(string AccountNumber, bool IsActive, long? OperatingUnitId = null);
+    public sealed record CreateSubscriberRequest(string? Name, string? NationalId, string? Phone,
+        bool MessagingEnabled, string? Province, string? City, string? Address, string? TenantCode,
+        long? OperatingUnitId, List<SubscriptionInput>? Subscriptions);
+    public sealed record UpdateSubscriberRequest(string? Name, string? NationalId, string? Phone,
+        bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId);
+    public sealed record CreateSubscriptionRequest(string? AccountNumber, bool IsActive, long? OperatingUnitId = null);
+    public sealed record UpdateSubscriptionRequest(string? AccountNumber, bool IsActive);
+    public sealed record SubscriberResponse(long Id, string Name, string? NationalId, string? Phone,
+        bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId,
+        SubscriptionResponse[] Subscriptions);
+    public sealed record SubscriptionResponse(long Id, string AccountNumber, bool IsActive, long? OperatingUnitId);
+}

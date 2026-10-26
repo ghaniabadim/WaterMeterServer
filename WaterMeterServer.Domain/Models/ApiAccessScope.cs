@@ -8,7 +8,12 @@ public enum ApiRole
 }
 
 /// <summary>The resolved authorization scope for one API request.</summary>
-public sealed record ApiAccessScope(ApiRole Role, long? TenantId)
+public sealed record ApiAccessScope(
+    ApiRole Role,
+    long? TenantId,
+    long? UserId = null,
+    long[]? AllowedOperatingUnitIds = null,
+    long? ActiveOperatingUnitId = null)
 {
     public bool IsSystemAdministrator => Role == ApiRole.SystemAdministrator;
     public bool CanWrite => Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator;

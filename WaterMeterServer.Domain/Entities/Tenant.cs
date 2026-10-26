@@ -19,5 +19,8 @@
         // روابط
         public ICollection<Device> Devices { get; set; } = new List<Device>();
         public ICollection<ApiUser> ApiUsers { get; set; } = new List<ApiUser>();
+        public ICollection<OperatingUnit> OperatingUnits { get; set; } = new List<OperatingUnit>();
+        public ICollection<Subscriber> Subscribers { get; set; } = new List<Subscriber>();
+        public ICollection<Subscription> Subscriptions { get; set; } = new List<Subscription>();
     }
 }

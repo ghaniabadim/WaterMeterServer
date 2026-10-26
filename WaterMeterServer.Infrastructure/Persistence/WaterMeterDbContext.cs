@@ -20,6 +20,10 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<Tenant> Tenants { get; set; }
         public DbSet<ApiUser> ApiUsers { get; set; }
         public DbSet<ApiUserSession> ApiUserSessions { get; set; }
+        public DbSet<ApiUserOperatingUnit> ApiUserOperatingUnits { get; set; }
+        public DbSet<OperatingUnit> OperatingUnits { get; set; }
+        public DbSet<Subscriber> Subscribers { get; set; }
+        public DbSet<Subscription> Subscriptions { get; set; }
         public DbSet<FirmwareUpgradeRequest> FirmwareUpgradeRequests { get; set; }
         public DbSet<FirmwareVersion> FirmwareVersions { get; set; }
         public DbSet<FirmwareUpgradeLog> FirmwareUpgradeLogs { get; set; }
@@ -70,6 +74,103 @@ namespace WaterMeterServer.Infrastructure.Persistence
                     .WithMany(x => x.Sessions)
                     .HasForeignKey(x => x.UserId)
                     .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<ApiUserOperatingUnit>(entity =>
+            {
+                entity.ToTable("api_user_operating_units");
+                entity.HasKey(x => new { x.ApiUserId, x.OperatingUnitId });
+                entity.HasIndex(x => x.OperatingUnitId);
+                entity.HasOne(x => x.ApiUser)
+                    .WithMany(x => x.OperatingUnitAssignments)
+                    .HasForeignKey(x => x.ApiUserId)
+                    .OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(x => x.OperatingUnit)
+                    .WithMany(x => x.UserAssignments)
+                    .HasForeignKey(x => x.OperatingUnitId)
+                    .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<OperatingUnit>(entity =>
+            {
+                entity.ToTable("operating_units");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
+                entity.Property(x => x.OfficeAddress).HasMaxLength(512);
+                entity.Property(x => x.Phone).HasMaxLength(32);
+                entity.Property(x => x.BoundaryGeoJson).HasColumnType("jsonb");
+                entity.HasIndex(x => new { x.TenantId, x.ParentId, x.IsArchived });
+                entity.HasOne(x => x.Tenant)
+                    .WithMany(x => x.OperatingUnits)
+                    .HasForeignKey(x => x.TenantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.Parent)
+                    .WithMany(x => x.Children)
+                    .HasForeignKey(x => x.ParentId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.ContactUser)
+                    .WithMany()
+                    .HasForeignKey(x => x.ContactUserId)
+                    .OnDelete(DeleteBehavior.SetNull);
+            });
+
+            modelBuilder.Entity<Subscriber>(entity =>
+            {
+                entity.ToTable("subscribers");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.Name).HasMaxLength(200).IsRequired();
+                entity.Property(x => x.NationalId).HasMaxLength(32);
+                entity.Property(x => x.Phone).HasMaxLength(32);
+                entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.City).HasMaxLength(100);
+                entity.Property(x => x.Address).HasMaxLength(1024);
+                entity.HasIndex(x => new { x.TenantId, x.NationalId })
+                    .IsUnique()
+                    .HasFilter("\"NationalId\" IS NOT NULL");
+                entity.HasIndex(x => new { x.TenantId, x.OperatingUnitId, x.IsArchived });
+                entity.HasOne(x => x.Tenant)
+                    .WithMany(x => x.Subscribers)
+                    .HasForeignKey(x => x.TenantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.OperatingUnit)
+                    .WithMany(x => x.Subscribers)
+                    .HasForeignKey(x => x.OperatingUnitId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<Subscription>(entity =>
+            {
+                entity.ToTable("subscriptions");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.AccountNumber).HasMaxLength(64).IsRequired();
+                entity.HasIndex(x => new { x.TenantId, x.AccountNumber }).IsUnique();
+                entity.HasIndex(x => new { x.SubscriberId, x.IsArchived });
+                entity.HasOne(x => x.Tenant)
+                    .WithMany(x => x.Subscriptions)
+                    .HasForeignKey(x => x.TenantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.Subscriber)
+                    .WithMany(x => x.Subscriptions)
+                    .HasForeignKey(x => x.SubscriberId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.OperatingUnit)
+                    .WithMany()
+                    .HasForeignKey(x => x.OperatingUnitId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<Device>(entity =>
+            {
+                entity.HasIndex(x => x.SubscriptionId);
+                entity.HasIndex(x => new { x.TenantId, x.OperatingUnitId });
+                entity.HasOne(x => x.Subscription)
+                    .WithMany(x => x.Devices)
+                    .HasForeignKey(x => x.SubscriptionId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.OperatingUnit)
+                    .WithMany(x => x.Devices)
+                    .HasForeignKey(x => x.OperatingUnitId)
+                    .OnDelete(DeleteBehavior.Restrict);
             });
 
             // ۲. پیکربندی تلمتری به صورت تاریخی (Time-series)

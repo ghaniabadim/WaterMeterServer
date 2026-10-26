@@ -31,6 +31,18 @@ public static class UserEndpoints
                 if (session is null || !session.User.IsActive)
                     return Results.Unauthorized();
 
+                var scope = ApiAccessContext.Get(http);
+                var operatingUnitsQuery = db.OperatingUnits.AsNoTracking()
+                    .Where(unit => !unit.IsArchived &&
+                        (scope.TenantId == null || unit.TenantId == scope.TenantId));
+                if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
+                    operatingUnitsQuery = operatingUnitsQuery.Where(unit => allowedUnitIds.Contains(unit.Id));
+                var operatingUnits = await operatingUnitsQuery
+                    .OrderBy(unit => unit.Name)
+                    .Select(unit => new CurrentOperatingUnitResponse(
+                        unit.Id, unit.Name, unit.ParentId, unit.Tenant.Code))
+                    .ToListAsync(ct);
+
                 return Results.Ok(new CurrentUserResponse(
                     session.User.Id,
                     session.User.Username,
@@ -41,7 +53,9 @@ public static class UserEndpoints
                             session.User.Tenant.Id,
                             session.User.Tenant.Code,
                             session.User.Tenant.Name),
-                    session.ExpiresAt));
+                    session.ExpiresAt,
+                    operatingUnits,
+                    scope.ActiveOperatingUnitId));
             });
 
             api.MapPost("/auth/logout", async (
@@ -96,12 +110,14 @@ public static class UserEndpoints
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
                 var users = await db.ApiUsers.AsNoTracking()
+                    .Include(user => user.OperatingUnitAssignments)
                     .OrderBy(user => user.NormalizedUsername)
                     .Skip(pageOffset)
                     .Take(pageSize)
                     .Select(user => new UserResponse(
                         user.Id, user.Username, user.Role.ToString(), user.Tenant == null ? null : user.Tenant.Code,
-                        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt))
+                        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+                        user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
                 return Results.Ok(users);
             });
@@ -124,6 +140,10 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
                 if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
                     return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+                var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
+                    db, role, tenantId, request.OperatingUnitIds, ct);
+                if (operatingUnitIds is null)
+                    return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
 
                 var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
                 var user = new ApiUser
@@ -132,6 +152,10 @@ public static class UserEndpoints
                     NormalizedUsername = normalizedUsername,
                     Role = role,
                     TenantId = tenantId,
+                    OperatingUnitAssignments = operatingUnitIds.Select(id => new ApiUserOperatingUnit
+                    {
+                        OperatingUnitId = id
+                    }).ToList(),
                     PasswordHash = string.Empty,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
@@ -172,6 +196,10 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
                 if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
                     return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+                var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
+                    db, role, tenantId, request.OperatingUnitIds, ct);
+                if (operatingUnitIds is null)
+                    return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
 
                 bool removesSystemAdmin = user.IsActive && user.Role == ApiRole.SystemAdministrator &&
                     (!request.IsActive || role != ApiRole.SystemAdministrator);
@@ -183,6 +211,14 @@ public static class UserEndpoints
                 user.TenantId = tenantId;
                 user.IsActive = request.IsActive;
                 user.UpdatedAt = DateTime.UtcNow;
+                await db.ApiUserOperatingUnits.Where(assignment => assignment.ApiUserId == id)
+                    .ExecuteDeleteAsync(ct);
+                user.OperatingUnitAssignments = operatingUnitIds.Select(unitId => new ApiUserOperatingUnit
+                {
+                    ApiUserId = id,
+                    OperatingUnitId = unitId
+                }).ToList();
+                db.ApiUserOperatingUnits.AddRange(user.OperatingUnitAssignments);
                 await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
                     .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
                 await db.SaveChangesAsync(ct);
@@ -279,21 +315,45 @@ public static class UserEndpoints
         return ids.Count == 1 ? ids[0] : null;
     }
 
+    private static async Task<long[]?> ResolveOperatingUnitIdsAsync(
+        WaterMeterDbContext db, ApiRole role, long? tenantId, long[]? requestedIds, CancellationToken ct)
+    {
+        var ids = (requestedIds ?? Array.Empty<long>()).Distinct().ToArray();
+        if (requestedIds is not null && ids.Length != requestedIds.Length)
+            return null;
+        if (role == ApiRole.SystemAdministrator)
+            return ids.Length == 0 ? ids : null;
+        if (tenantId is not long scopedTenantId || ids.Any(id => id <= 0))
+            return null;
+        if (ids.Length == 0)
+            return ids;
+        var activeIds = await db.OperatingUnits.AsNoTracking()
+            .Where(unit => ids.Contains(unit.Id) && unit.TenantId == scopedTenantId && !unit.IsArchived)
+            .Select(unit => unit.Id)
+            .ToListAsync(ct);
+        return activeIds.Count == ids.Length ? ids.Order().ToArray() : null;
+    }
+
     private static bool IsUniqueViolation(DbUpdateException exception) =>
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
     private static UserResponse ToResponse(ApiUser user) => new(
         user.Id, user.Username, user.Role.ToString(), user.Tenant?.Code,
-        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt);
+        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+        user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
 
-    public sealed record CreateUserRequest(string? Username, string? Password, string? Role, string? TenantCode);
-    public sealed record UpdateUserRequest(string? Role, string? TenantCode, bool IsActive);
+    public sealed record CreateUserRequest(
+        string? Username, string? Password, string? Role, string? TenantCode, long[]? OperatingUnitIds);
+    public sealed record UpdateUserRequest(
+        string? Role, string? TenantCode, bool IsActive, long[]? OperatingUnitIds);
     public sealed record ChangeUserPasswordRequest(string? Password);
     public sealed record ChangeOwnPasswordRequest(string? CurrentPassword, string? NewPassword);
     private sealed record CurrentUserResponse(
-        long Id, string Username, string Role, CurrentTenantResponse? Tenant, DateTime ExpiresAt);
+        long Id, string Username, string Role, CurrentTenantResponse? Tenant, DateTime ExpiresAt,
+        IReadOnlyList<CurrentOperatingUnitResponse> OperatingUnits, long? ActiveOperatingUnitId);
     private sealed record CurrentTenantResponse(long Id, string Code, string Name);
+    private sealed record CurrentOperatingUnitResponse(long Id, string Name, long? ParentId, string TenantCode);
     private sealed record UserResponse(
         long Id, string Username, string Role, string? TenantCode, bool IsActive,
-        DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt);
+        DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, long[] OperatingUnitIds);
 }
