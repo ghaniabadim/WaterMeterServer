@@ -15,6 +15,8 @@ security:
 tags:
   - name: Authentication
   - name: Users
+  - name: Subscribers
+  - name: OperatingUnits
   - name: Meters
   - name: Commands
   - name: Firmware
@@ -163,6 +165,234 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: فقط مدیر سیستم مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/subscribers:
+    get:
+      tags: [Subscribers]
+      summary: فهرست مشترکین در محدودهٔ دسترسی
+      parameters:
+        - name: search
+          in: query
+          description: جست‌وجو در نام، کد ملی، تلفن و شمارهٔ اشتراک
+          schema: { type: string, maxLength: 100 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: مشترکین فعال به‌همراه اشتراک‌های فعال
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/Subscriber' } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Subscribers]
+      summary: ایجاد مشترک و اشتراک‌های اولیه
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateSubscriber' }
+      responses:
+        '201':
+          description: مشترک ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscriber' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش یا واحد بهره‌برداری اجازهٔ نوشتن ندارد }
+        '409': { description: کد ملی یا شمارهٔ اشتراک تکراری است }
+  /api/subscribers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      tags: [Subscribers]
+      summary: جزئیات مشترک و اشتراک‌ها
+      responses:
+        '200':
+          description: مشترک در محدودهٔ دسترسی
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscriber' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Subscribers]
+      summary: ویرایش مشخصات مشترک و واحد بهره‌برداری
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSubscriber' }
+      responses:
+        '200':
+          description: مشخصات مشترک به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdatedSubscriber' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش یا واحد بهره‌برداری اجازهٔ ویرایش ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: کد ملی تکراری است یا انتقال با انتساب کنتور ناسازگار است }
+    delete:
+      tags: [Subscribers]
+      summary: بایگانی مشترک
+      responses:
+        '204': { description: مشترک بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ بایگانی ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: مشترک هنوز کنتور مرتبط دارد }
+  /api/subscribers/{id}/subscriptions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    post:
+      tags: [Subscribers]
+      summary: افزودن اشتراک به مشترک
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateSubscription' }
+      responses:
+        '201':
+          description: اشتراک ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ ایجاد اشتراک ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: شمارهٔ اشتراک تکراری است }
+  /api/subscribers/{id}/subscriptions/{subscriptionId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - name: subscriptionId
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    put:
+      tags: [Subscribers]
+      summary: ویرایش شماره و وضعیت اشتراک
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSubscription' }
+      responses:
+        '200':
+          description: اشتراک به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ ویرایش اشتراک ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: شمارهٔ اشتراک تکراری است }
+    delete:
+      tags: [Subscribers]
+      summary: بایگانی اشتراک
+      responses:
+        '204': { description: اشتراک بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ بایگانی ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: اشتراک هنوز به کنتور متصل است }
+  /api/operating-units:
+    get:
+      tags: [OperatingUnits]
+      summary: فهرست ریشه‌ها یا فرزندان یک واحد بهره‌برداری
+      parameters:
+        - name: parentId
+          in: query
+          description: در صورت حذف، ریشه‌های محدودهٔ کاربر برگردانده می‌شوند
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: واحدهای فعال در محدودهٔ کاربر
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/OperatingUnit' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [OperatingUnits]
+      summary: ایجاد واحد بهره‌برداری
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOperatingUnit' }
+      responses:
+        '201':
+          description: واحد ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ ایجاد واحد در این سطح را ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/operating-units/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      tags: [OperatingUnits]
+      summary: جزئیات واحد بهره‌برداری
+      responses:
+        '200':
+          description: واحد در محدودهٔ دسترسی
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [OperatingUnits]
+      summary: ویرایش واحد، والد، رابط و محدودهٔ جغرافیایی
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOperatingUnit' }
+      responses:
+        '200':
+          description: واحد به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ ویرایش یا تغییر والد ریشه را ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [OperatingUnits]
+      summary: بایگانی واحد خالی
+      responses:
+        '204': { description: واحد بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: نقش اجازهٔ بایگانی ندارد }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: واحد فرزند یا مشترک، اشتراک یا کنتور وابسته دارد }
   /api/dashboard:
     get:
       tags: [Meters]
@@ -684,6 +914,127 @@ components:
         id: { type: integer, format: int64 }
         code: { type: string }
         name: { type: string }
+    OperatingUnit:
+      type: object
+      required: [id, tenantId, name, createdAt, updatedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        tenantId: { type: integer, format: int64 }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072, description: GeoJSON Polygon معتبر }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateOperatingUnit:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
+    UpdateOperatingUnit:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
+    Subscriber:
+      type: object
+      required: [id, name, messagingEnabled, subscriptions]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        nationalId: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true }
+        city: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptions:
+          type: array
+          items: { $ref: '#/components/schemas/Subscription' }
+    UpdatedSubscriber:
+      type: object
+      required: [id, name, messagingEnabled]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        nationalId: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true }
+        city: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    CreateSubscriber:
+      type: object
+      required: [name, messagingEnabled]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptions:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/SubscriptionInput' }
+    UpdateSubscriber:
+      type: object
+      required: [name, messagingEnabled]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    SubscriptionInput:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    Subscription:
+      type: object
+      required: [id, accountNumber, isActive]
+      properties:
+        id: { type: integer, format: int64 }
+        accountNumber: { type: string }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    CreateSubscription:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    UpdateSubscription:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
     Error:
       type: object
       required: [message]

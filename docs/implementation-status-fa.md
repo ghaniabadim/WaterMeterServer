@@ -333,3 +333,10 @@
 - پاسخ دیررس در log سرور با `Ignoring late command response ... FinalStatus=Timeout` ثبت شد؛ API پس از دریافت آن همچنان Timeout، چهار attempt و responsePayload تهی گزارش کرد. اتصال پس از چهارمین تلاش توسط سیاست idle عادی مدیریت شد.
 - اجرای کامل `docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner`: Protocol **۱۷۳/۱۷۳**، Infrastructure/PostgreSQL **۳۴/۳۴**، E2E **۶ موفق، ۱ آزمون بار اختیاری skip**؛ exit code صفر. سرویس‌ها متوقف شدند و volume آزمایشی حفظ شد.
 - معیارهای عملیاتی مرحلهٔ شش و مراحل بعدی، از جمله سنجش با کنتور واقعی/برد مرجع، vectorهای مستقل پروتکل و ظرفیت/SLO، همچنان نیازمند evidence جدا هستند؛ این اجرای محلی، آزمون عملیاتی روی VPS یا کنتور واقعی نیست.
+
+## به‌روزرسانی ۲۷ اکتبر ۲۰۲۶ — تکمیل قرارداد OpenAPI مشترکین و مناطق
+
+- مسیرهای عملیاتی `subscribers`, `subscriptions` و `operating-units` که پیش‌تر در endpointهای WorkerService پیاده بودند اما در OpenAPI ثبت نشده بودند، اکنون مستند شده‌اند؛ شامل پارامترهای جست‌وجو/صفحه‌بندی، مدل‌های درخواست و پاسخ، و وضعیت‌های مجوز، اعتبارسنجی، نبود منبع و تعارض.
+- پاسخ واقعی و فیلدهای DTO با کد تطبیق داده شد؛ فهرست مشترکین آرایهٔ محدودشده با `limit/offset` است، نه envelope دارای total. پاسخ PUT مشترک نیز schema جدا دارد چون endpoint اشتراک‌های تو در تو را در پاسخ ویرایش برنمی‌گرداند.
+- اعتبارسنجی محلی: YAML با PyYAML parse شد؛ تمام `$ref`های محلی resolve شدند؛ ۶ path گروه مشترکین/اشتراک/واحد بهره‌برداری در سند پیدا شدند. آزمون برنامه اجرا نشد چون تغییر این مرحله مستندسازی قرارداد بود.
+- شاخهٔ مرحله: `api/v1-openapi-operational-units-subscribers`. هنوز commit نشده است.
