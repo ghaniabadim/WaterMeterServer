@@ -15,6 +15,19 @@ public static class MeterEndpoints
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
+            api.MapGet("/meter-models", async (WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var models = await db.DeviceModels.AsNoTracking()
+                    .Where(model => model.IsActive && model.IsProtocolSupported)
+                    .Include(model => model.Capabilities)
+                    .OrderBy(model => model.Name)
+                    .Select(model => new DeviceModelResponse(model.Code, model.Name,
+                        model.TechnologyCode, model.ProtocolProfileCode, model.IsProtocolSupported,
+                        model.Capabilities.Select(capability => capability.Code).OrderBy(code => code).ToArray()))
+                    .ToListAsync(ct);
+                return Results.Ok(models);
+            });
+
             api.MapPost("/meters", async (HttpContext http, CreateMeterRequest request,
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
@@ -43,6 +56,16 @@ public static class MeterEndpoints
                 if (tenant is null)
                     return Results.BadRequest(new { message = "Tenant فعال و یکتا الزامی است." });
 
+                string modelCode = string.IsNullOrWhiteSpace(request.ModelCode)
+                    ? DefaultDeviceModelCode
+                    : request.ModelCode.Trim();
+                var deviceModel = await db.DeviceModels.AsNoTracking()
+                    .Include(model => model.Capabilities)
+                    .SingleOrDefaultAsync(model => model.Code == modelCode && model.IsActive &&
+                        model.IsProtocolSupported, ct);
+                if (deviceModel is null)
+                    return Results.BadRequest(new { message = "مدل فعال کنتور پیدا نشد." });
+
                 OperatingUnit? unit = null;
                 if (request.OperatingUnitId is long unitId)
                 {
@@ -56,12 +79,15 @@ public static class MeterEndpoints
                     (unit is null || !allowedIds.Contains(unit.Id)))
                     return Results.Forbid();
 
+                db.Attach(deviceModel);
                 var device = new Device
                 {
                     SerialNumber = serial,
                     Status = (short)DeviceStatus.Active,
                     TenantId = tenant.Id,
-                    OperatingUnitId = unit?.Id
+                    OperatingUnitId = unit?.Id,
+                    DeviceModelId = deviceModel.Id,
+                    DeviceModel = deviceModel
                 };
                 db.Devices.Add(device);
                 try
@@ -118,7 +144,9 @@ public static class MeterEndpoints
                     (_, "desc") => query.OrderByDescending(device => device.SerialNumber),
                     _ => query.OrderBy(device => device.SerialNumber)
                 };
-                var devices = await ordered.Skip(skip).Take(take)
+                var devices = await ordered.Include(device => device.DeviceModel)
+                    .ThenInclude(model => model.Capabilities)
+                    .Skip(skip).Take(take)
                     .ToListAsync(ct);
                 return Results.Ok(new MeterPage(devices.Select(ToResponse).ToArray(), total, take, skip));
             });
@@ -127,6 +155,7 @@ public static class MeterEndpoints
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var device = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), ApiAccessContext.Get(http))
+                    .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
                     .Where(device => device.SerialNumber == serialNumber)
                     .SingleOrDefaultAsync(ct);
                 return device is null ? Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." }) : Results.Ok(ToResponse(device));
@@ -138,6 +167,7 @@ public static class MeterEndpoints
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
+                    .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
                     .SingleOrDefaultAsync(device => device.SerialNumber == serialNumber, ct);
                 if (meter is null) return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
                 OperatingUnit? targetUnit = null;
@@ -201,11 +231,17 @@ public static class MeterEndpoints
         return endpoints;
     }
 
+    private const string DefaultDeviceModelCode = "electromagnetic-generic-v03";
+
     private static MeterResponse ToResponse(Device device) => new(device.Id, device.SerialNumber,
         device.Status, device.LastSeenAt is NodaTime.Instant seenAt ? InstantPattern.ExtendedIso.Format(seenAt) : null,
         device.HasPendingCommands, device.TenantId,
         device.OperatingUnitId, device.SubscriptionId, device.InstallationLatitude,
-        device.InstallationLongitude, device.InstallationAddress);
+        device.InstallationLongitude, device.InstallationAddress,
+        new DeviceModelResponse(device.DeviceModel.Code, device.DeviceModel.Name,
+            device.DeviceModel.TechnologyCode, device.DeviceModel.ProtocolProfileCode,
+            device.DeviceModel.IsProtocolSupported,
+            device.DeviceModel.Capabilities.Select(capability => capability.Code).OrderBy(code => code).ToArray()));
 
     private static bool TryValidateSerial(string? value, out string serial)
     {
@@ -213,12 +249,15 @@ public static class MeterEndpoints
         return serial.Length is >= 1 and <= 34 && serial.All(char.IsAsciiDigit);
     }
 
-    public sealed record CreateMeterRequest(string? SerialNumber, string? TenantCode, long? OperatingUnitId);
+    public sealed record CreateMeterRequest(string? SerialNumber, string? TenantCode,
+        long? OperatingUnitId, string? ModelCode = null);
     public sealed record MeterAssignmentRequest(long? SubscriptionId, long? OperatingUnitId,
         double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
     public sealed record MeterPage(IReadOnlyList<MeterResponse> Items, int Total, int Limit, int Offset);
     public sealed record MeterResponse(long Id, string SerialNumber, short Status,
         string? LastSeenAt, bool HasPendingCommands, long? TenantId,
         long? OperatingUnitId, long? SubscriptionId, double? InstallationLatitude,
-        double? InstallationLongitude, string? InstallationAddress);
+        double? InstallationLongitude, string? InstallationAddress, DeviceModelResponse Model);
+    public sealed record DeviceModelResponse(string Code, string Name, string TechnologyCode,
+        string ProtocolProfileCode, bool IsProtocolSupported, string[] Capabilities);
 }

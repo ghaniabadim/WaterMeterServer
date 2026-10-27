@@ -354,6 +354,11 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<string>("DeviceUid")
                         .HasColumnType("text");
 
+                    b.Property<long>("DeviceModelId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L);
+
                     b.Property<string>("FirmwareVersion")
                         .HasColumnType("text");
 
@@ -430,6 +435,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("OperatingUnitId");
 
+                    b.HasIndex("DeviceModelId");
+
                     b.HasIndex("SerialNumber")
                         .IsUnique();
 
@@ -438,6 +445,76 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasIndex("TenantId", "OperatingUnitId");
 
                     b.ToTable("devices", (string)null);
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceModel", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsProtocolSupported")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)");
+
+                    b.Property<string>("ProtocolProfileCode")
+                        .IsRequired()
+                        .HasMaxLength(96)
+                        .HasColumnType("character varying(96)");
+
+                    b.Property<string>("TechnologyCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("TechnologyCode", "ProtocolProfileCode", "IsActive");
+
+                    b.ToTable("device_models", (string)null);
+
+                    b.HasData(new
+                    {
+                        Id = 1L,
+                        Code = "electromagnetic-generic-v03",
+                        Name = "Generic electromagnetic meter (V0.3)",
+                        TechnologyCode = "electromagnetic",
+                        ProtocolProfileCode = "iranian-electromagnetic-v0.3",
+                        IsActive = true,
+                        IsProtocolSupported = true
+                    });
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceModelCapability", b =>
+                {
+                    b.Property<long>("DeviceModelId")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.HasKey("DeviceModelId", "Code");
+
+                    b.ToTable("device_model_capabilities", (string)null);
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceAlarmSnapshot", b =>
@@ -1342,6 +1419,12 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.Device", b =>
                 {
+                    b.HasOne("WaterMeterServer.Domain.Entities.DeviceModel", "DeviceModel")
+                        .WithMany("Devices")
+                        .HasForeignKey("DeviceModelId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("WaterMeterServer.Domain.Entities.OperatingUnit", "OperatingUnit")
                         .WithMany("Devices")
                         .HasForeignKey("OperatingUnitId")
@@ -1358,9 +1441,22 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.Navigation("OperatingUnit");
 
+                    b.Navigation("DeviceModel");
+
                     b.Navigation("Subscription");
 
                     b.Navigation("Tenant");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceModelCapability", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.DeviceModel", "DeviceModel")
+                        .WithMany("Capabilities")
+                        .HasForeignKey("DeviceModelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DeviceModel");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceAlarmSnapshot", b =>
@@ -1574,7 +1670,16 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.Navigation("DailyFrozenSnapshot");
 
+                    b.Navigation("DeviceModel");
+
                     b.Navigation("TelemetryRecords");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceModel", b =>
+                {
+                    b.Navigation("Capabilities");
+
+                    b.Navigation("Devices");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceCommandLog", b =>

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NodaTime;
@@ -27,6 +28,22 @@ public sealed class PostgresIntegrationCollection
 [Collection(PostgresIntegrationCollection.Name)]
 public sealed class PostgresMigrationIntegrationTests
 {
+    [Fact]
+    public void Migration_snapshot_matches_current_model()
+    {
+        using var db = new WaterMeterDbContext(CreateOptions());
+        var snapshot = db.GetService<IMigrationsAssembly>().ModelSnapshot;
+        Assert.NotNull(snapshot);
+        var snapshotModel = db.GetService<IModelRuntimeInitializer>()
+            .Initialize(snapshot.Model, designTime: true);
+        var currentModel = db.GetService<IDesignTimeModel>().Model;
+        var differences = db.GetService<IMigrationsModelDiffer>().GetDifferences(
+            snapshotModel.GetRelationalModel(), currentModel.GetRelationalModel());
+        Assert.True(differences.Count == 0,
+            string.Join(Environment.NewLine, differences.Select(operation =>
+                $"{operation.GetType().Name}: {string.Join(", ", operation.GetType().GetProperties().Where(property => property.Name is "Table" or "Name" or "ColumnType" or "Schema" or "Columns" or "Column" or "KeyValues" or "Values").Select(property => $"{property.Name}={property.GetValue(operation)}"))}")));
+    }
+
     private sealed class RecordingRetryDelay : IDatabaseRetryDelay
     {
         private readonly System.Collections.Concurrent.ConcurrentQueue<TimeSpan> _delays = new();
@@ -81,9 +98,9 @@ public sealed class PostgresMigrationIntegrationTests
         await db.Database.OpenConnectionAsync();
         var connection = db.Database.GetDbConnection();
 
-        Assert.Equal(25L, await ScalarLong(connection,
+        Assert.Equal(27L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
-        Assert.Equal(30L, await ScalarLong(connection,
+        Assert.Equal(32L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.table_constraints WHERE table_schema='public' AND constraint_type='FOREIGN KEY'"));
         Assert.Equal("timestamp with time zone", await ScalarString(connection,
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='telemetry_records' AND column_name='RecordedAt'"));
@@ -120,7 +137,7 @@ public sealed class PostgresMigrationIntegrationTests
                 Assert.Contains(await freshDb.Database.GetAppliedMigrationsAsync(),
                     migration => migration.EndsWith("_InitialSchema", StringComparison.Ordinal));
                 await freshDb.Database.OpenConnectionAsync();
-                Assert.Equal(25L, await ScalarLong(freshDb.Database.GetDbConnection(),
+                Assert.Equal(27L, await ScalarLong(freshDb.Database.GetDbConnection(),
                     "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
                 await freshDb.Database.CloseConnectionAsync();
                 await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(freshDb);
@@ -179,6 +196,10 @@ public sealed class PostgresMigrationIntegrationTests
                 "SELECT count(*) FROM devices WHERE \"SerialNumber\"='migration-upgrade-preserved-device'"));
             Assert.Equal(1L, await ScalarLong(connection,
                 "SELECT count(*) FROM telemetry_records WHERE \"PositiveCumulative\"=123.456 AND \"ReportId\" IS NULL"));
+            Assert.Equal(1L, await ScalarLong(connection,
+                "SELECT count(*) FROM devices d JOIN device_models m ON m.\"Id\"=d.\"DeviceModelId\" " +
+                "WHERE d.\"SerialNumber\"='migration-upgrade-preserved-device' " +
+                "AND m.\"Code\"='electromagnetic-generic-v03' AND m.\"ProtocolProfileCode\"='iranian-electromagnetic-v0.3'"));
             Assert.Equal(1L, await ScalarLong(connection,
                 "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname='IX_telemetry_records_ReportId'"));
         }

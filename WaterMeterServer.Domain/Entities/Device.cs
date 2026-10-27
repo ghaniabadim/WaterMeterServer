@@ -21,6 +21,8 @@ namespace WaterMeterServer.Domain.Entities
         public long LastSessionId { get; set; }
         public string? HardwareVersion { get; set; }
         public string? CommunicationIccid { get; set; }
+        public long DeviceModelId { get; set; } = 1;
+        public DeviceModel DeviceModel { get; set; } = null!;
         public Instant? LastFirmwareUpdateAt { get; set; }
         public bool IsUpgradePending { get; set; }
         public bool HasPendingCommands { get; set; }

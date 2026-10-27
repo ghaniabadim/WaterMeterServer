@@ -18,6 +18,7 @@ tags:
   - name: Subscribers
   - name: OperatingUnits
   - name: Meters
+  - name: DeviceModels
   - name: Commands
   - name: Firmware
   - name: Audit
@@ -423,6 +424,20 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Dashboard' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/meter-models:
+    get:
+      tags: [DeviceModels]
+      summary: فهرست مدل‌های فعال کنتور و قابلیت‌های ثبت‌شده
+      description: فناوری، پروفایل پروتکل و قابلیت‌ها مستقل بازگردانده می‌شوند. نسخهٔ فعلی فقط پروفایل الکترومغناطیسی V0.3 را فعال می‌کند.
+      responses:
+        '200':
+          description: مدل‌های فعال
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DeviceModel' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/meters:
     get:
@@ -1080,7 +1095,7 @@ components:
         newPassword: { type: string, format: password, minLength: 12, maxLength: 256 }
     Meter:
       type: object
-      required: [id, serialNumber, status, hasPendingCommands]
+      required: [id, serialNumber, status, hasPendingCommands, model]
       properties:
         id: { type: integer, format: int64 }
         serialNumber: { type: string, minLength: 1, maxLength: 34 }
@@ -1093,6 +1108,19 @@ components:
         installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }
+        model: { $ref: '#/components/schemas/DeviceModel' }
+    DeviceModel:
+      type: object
+      required: [code, name, technologyCode, protocolProfileCode, isProtocolSupported, capabilities]
+      properties:
+        code: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 160 }
+        technologyCode: { type: string, maxLength: 64, description: شناسهٔ پایدار فناوری اندازه‌گیری }
+        protocolProfileCode: { type: string, maxLength: 96, description: پروفایل پروتکل؛ لزوماً به معنی پشتیبانی کد نیست }
+        isProtocolSupported: { type: boolean, description: فقط پروفایل‌های پشتیبانی‌شده برای ثبت و انتخاب برگردانده می‌شوند }
+        capabilities:
+          type: array
+          items: { type: string, maxLength: 100 }
     MeterPage:
       type: object
       required: [items, total, limit, offset]
@@ -1110,6 +1138,7 @@ components:
         serialNumber: { type: string, pattern: '^[0-9]{1,34}$' }
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
+        modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
     MeterAssignment:
       type: object
       required: [subscriptionId, operatingUnitId, installationLatitude, installationLongitude, installationAddress]

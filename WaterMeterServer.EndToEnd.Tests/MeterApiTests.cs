@@ -26,6 +26,7 @@ public sealed class MeterApiTests
         string suffix = Guid.NewGuid().ToString("N");
         string tenantCode = $"api-meter-{suffix}";
         string foreignTenantCode = $"api-meter-other-{suffix}";
+        string unsupportedModelCode = $"future-profile-{suffix}";
         string readerName = $"meter-reader-{suffix}";
         string readerPassword = "test-meter-reader-password-1";
         string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
@@ -46,6 +47,15 @@ public sealed class MeterApiTests
                 TenantId = tenantId, Name = "Meter test unit", CreatedAt = DateTime.UtcNow
             };
             db.OperatingUnits.Add(unit);
+            db.DeviceModels.Add(new DeviceModel
+            {
+                Code = unsupportedModelCode,
+                Name = "Unimplemented test profile",
+                TechnologyCode = "future-test",
+                ProtocolProfileCode = unsupportedModelCode,
+                IsActive = true,
+                IsProtocolSupported = false
+            });
             db.Devices.Add(new Device
             {
                 SerialNumber = foreignSerial, TenantId = foreignTenantId,
@@ -59,6 +69,24 @@ public sealed class MeterApiTests
         try
         {
             await LoginAsync(admin, adminUsername, adminPassword);
+            using (var models = await admin.GetAsync("/api/v1/meter-models"))
+            {
+                Assert.Equal(HttpStatusCode.OK, models.StatusCode);
+                using var json = JsonDocument.Parse(await models.Content.ReadAsStringAsync());
+                var model = Assert.Single(json.RootElement.EnumerateArray());
+                Assert.Equal("electromagnetic-generic-v03", model.GetProperty("code").GetString());
+                Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
+                Assert.Equal("iranian-electromagnetic-v0.3", model.GetProperty("protocolProfileCode").GetString());
+                Assert.True(model.GetProperty("isProtocolSupported").GetBoolean());
+            }
+            using (var unknownModel = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = $"9985{Random.Shared.NextInt64(100000000)}",
+                tenantCode,
+                modelCode = unsupportedModelCode
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, unknownModel.StatusCode);
+
             using (var commandCatalog = await admin.GetAsync("/api/v1/command-catalog"))
             {
                 Assert.Equal(HttpStatusCode.OK, commandCatalog.StatusCode);
@@ -82,6 +110,11 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
                 Assert.Equal(meterSerial, json.RootElement.GetProperty("serialNumber").GetString());
                 Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
+                var model = json.RootElement.GetProperty("model");
+                Assert.Equal("electromagnetic-generic-v03", model.GetProperty("code").GetString());
+                Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
+                Assert.Equal("iranian-electromagnetic-v0.3", model.GetProperty("protocolProfileCode").GetString());
+                Assert.True(model.GetProperty("isProtocolSupported").GetBoolean());
                 deviceId = json.RootElement.GetProperty("id").GetInt64();
             }
 
@@ -124,6 +157,8 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
                 Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
                 Assert.Equal(1, json.RootElement.GetProperty("items").GetArrayLength());
+                Assert.Equal("electromagnetic-generic-v03", json.RootElement.GetProperty("items")[0]
+                    .GetProperty("model").GetProperty("code").GetString());
             }
 
             using (var invalidAssignment = await admin.PutAsJsonAsync(
@@ -351,6 +386,7 @@ public sealed class MeterApiTests
             }
             await cleanup.Devices.Where(item => item.SerialNumber == meterSerial || item.SerialNumber == foreignSerial)
                 .ExecuteDeleteAsync();
+            await cleanup.DeviceModels.Where(item => item.Code == unsupportedModelCode).ExecuteDeleteAsync();
             await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             await cleanup.Tenants.Where(item => item.Id == tenantId || item.Id == foreignTenantId).ExecuteDeleteAsync();
         }

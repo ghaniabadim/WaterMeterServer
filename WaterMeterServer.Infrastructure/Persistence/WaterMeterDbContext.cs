@@ -10,6 +10,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
         }
 
         public DbSet<Device> Devices { get; set; }
+        public DbSet<DeviceModel> DeviceModels { get; set; }
+        public DbSet<DeviceModelCapability> DeviceModelCapabilities { get; set; }
         public DbSet<TelemetryRecord> TelemetryRecords { get; set; }
         public DbSet<DeviceCommandLog> DeviceCommandLogs { get; set; }
         public DbSet<DeviceCommandAttempt> DeviceCommandAttempts { get; set; }
@@ -45,6 +47,44 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.ToTable("devices");
                 entity.HasIndex(x => x.SerialNumber).IsUnique();
                 entity.Property(x => x.HasPendingCommands).HasDefaultValue(false);
+                entity.Property(x => x.DeviceModelId).HasDefaultValue(1L);
+                entity.HasOne(x => x.DeviceModel)
+                    .WithMany(x => x.Devices)
+                    .HasForeignKey(x => x.DeviceModelId)
+                    .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<DeviceModel>(entity =>
+            {
+                entity.ToTable("device_models");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.Code).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
+                entity.Property(x => x.TechnologyCode).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.ProtocolProfileCode).HasMaxLength(96).IsRequired();
+                entity.HasIndex(x => x.Code).IsUnique();
+                entity.HasIndex(x => new { x.TechnologyCode, x.ProtocolProfileCode, x.IsActive });
+                entity.HasData(new DeviceModel
+                {
+                    Id = 1,
+                    Code = "electromagnetic-generic-v03",
+                    Name = "Generic electromagnetic meter (V0.3)",
+                    TechnologyCode = "electromagnetic",
+                    ProtocolProfileCode = "iranian-electromagnetic-v0.3",
+                    IsActive = true,
+                    IsProtocolSupported = true
+                });
+            });
+
+            modelBuilder.Entity<DeviceModelCapability>(entity =>
+            {
+                entity.ToTable("device_model_capabilities");
+                entity.HasKey(x => new { x.DeviceModelId, x.Code });
+                entity.Property(x => x.Code).HasMaxLength(100).IsRequired();
+                entity.HasOne(x => x.DeviceModel)
+                    .WithMany(x => x.Capabilities)
+                    .HasForeignKey(x => x.DeviceModelId)
+                    .OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<ApiUser>(entity =>
