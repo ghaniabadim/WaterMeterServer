@@ -76,6 +76,11 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         if (device is null)
             return CommandSubmissionResult.NotFound;
 
+        var requestedBy = accessScope?.UserId is long userId
+            ? await db.ApiUsers.AsNoTracking().Where(user => user.Id == userId)
+                .Select(user => user.Username).SingleOrDefaultAsync(cancellationToken)
+            : null;
+
         if (commandKeys is not null)
         {
             var existing = await FindExistingAsync(device.Id, commandKeys, cancellationToken);
@@ -87,6 +92,7 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
         var logs = commands.Select((command, index) => new DeviceCommandLog
         {
             DeviceId = device.Id,
+            RequestedBy = requestedBy,
             FunctionCode = functionCode,
             CommandId = command.CommandId,
             RequestPayload = command.Payload.ToArray(),

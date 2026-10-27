@@ -20,6 +20,7 @@ namespace WaterMeterServer.Domain.Entities
         public long Id { get; set; }
         public long DeviceId { get; set; }
         public Device Device { get; set; } = null!;
+        public string? RequestedBy { get; set; }
         public byte FunctionCode { get; set; }
         public int CommandId { get; set; }
         public byte[]? RequestPayload { get; set; }

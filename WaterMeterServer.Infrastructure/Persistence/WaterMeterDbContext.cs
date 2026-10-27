@@ -268,7 +268,9 @@ namespace WaterMeterServer.Infrastructure.Persistence
                     .HasDefaultValue(0)
                     .IsConcurrencyToken();
                 entity.Property(x => x.IdempotencyKey).HasMaxLength(67);
+                entity.Property(x => x.RequestedBy).HasMaxLength(64);
                 entity.HasIndex(x => new { x.DeviceId, x.Status, x.SentAt });
+                entity.HasIndex(x => new { x.DeviceId, x.CreatedAt });
                 entity.HasIndex(x => new { x.DeviceId, x.IdempotencyKey })
                     .IsUnique()
                     .HasFilter("\"IdempotencyKey\" IS NOT NULL");

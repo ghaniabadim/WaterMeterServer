@@ -838,20 +838,33 @@ public sealed class PostgresMigrationIntegrationTests
     public async Task Shared_command_submission_persists_pending_log_and_meter_flag_atomically()
     {
         var serial = $"command-submit-{Guid.NewGuid():N}";
+        var requesterName = $"command-requester-{Guid.NewGuid():N}";
         long deviceId;
         long requestId;
+        long requesterId;
         await using (var db = new WaterMeterDbContext(CreateOptions()))
         {
             await db.Database.MigrateAsync();
             var device = new Device { SerialNumber = serial, Status = (short)DeviceStatus.Active };
+            var requester = new ApiUser
+            {
+                Username = requesterName,
+                NormalizedUsername = requesterName.ToUpperInvariant(),
+                PasswordHash = "test-only-hash",
+                Role = WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator
+            };
             db.Devices.Add(device);
+            db.ApiUsers.Add(requester);
             await db.SaveChangesAsync();
             deviceId = device.Id;
+            requesterId = requester.Id;
 
             var service = new WaterMeterServer.Application.Services.CommandSubmissionService(db);
             var result = await service.SubmitAsync(serial, 0x04,
                 [new WaterMeterServer.Application.Services.CommandSubmissionItem(0x70F2, Array.Empty<byte>())],
-                CancellationToken.None);
+                CancellationToken.None,
+                accessScope: new WaterMeterServer.Domain.Models.ApiAccessScope(
+                    WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator, null, requesterId));
 
             Assert.True(result.Found);
             Assert.Equal(serial, result.SerialNumber);
@@ -869,6 +882,7 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(0x70F2, request.CommandId);
             Assert.Equal(DeviceCommandStatus.Pending, request.Status);
             Assert.Equal(Array.Empty<byte>(), request.RequestPayload);
+            Assert.Equal(requesterName, request.RequestedBy);
 
             var preparedAt = SystemClock.Instance.GetCurrentInstant();
             request.AttemptCount = 1;
@@ -898,6 +912,7 @@ public sealed class PostgresMigrationIntegrationTests
             await using var cleanup = new WaterMeterDbContext(CreateOptions());
             await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
             await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            await cleanup.ApiUsers.Where(x => x.Id == requesterId).ExecuteDeleteAsync();
         }
     }
 

@@ -580,6 +580,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<byte[]>("RequestPayload")
                         .HasColumnType("bytea");
 
+                    b.Property<string>("RequestedBy")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<Instant?>("RespondedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -606,6 +610,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasIndex("DeviceId", "IdempotencyKey")
                         .IsUnique()
                         .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.HasIndex("DeviceId", "CreatedAt");
 
                     b.HasIndex("DeviceId", "Status", "SentAt");
 

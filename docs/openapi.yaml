@@ -417,6 +417,38 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/operations:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Commands]
+      summary: تاریخچهٔ صفحه‌بندی‌شدهٔ عملیات همان کنتور
+      operationId: listMeterOperations
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [Pending, Succeeded, Failed, Timeout, Disconnected, Cancelled, DuplicateResponse, SequenceMismatch, QueueExpired] }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: نتیجه‌ها از جدید به قدیم؛ payload خام درخواست/پاسخ بازگردانده نمی‌شود
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/requests:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
@@ -869,8 +901,31 @@ components:
               commandId: { type: integer }
               functionCode: { type: integer, minimum: 0, maximum: 255 }
               status: { type: string }
+              requestedBy: { type: string, nullable: true }
               createdAt: { type: string, format: date-time }
               respondedAt: { type: string, format: date-time, nullable: true }
+    OperationPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/MeterOperation' }
+    MeterOperation:
+      type: object
+      required: [id, functionCode, commandId, status, attemptCount, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        functionCode: { type: integer, minimum: 0, maximum: 255 }
+        commandId: { type: integer, minimum: 0, maximum: 65535 }
+        status: { type: string }
+        attemptCount: { type: integer, minimum: 0 }
+        requestedBy: { type: string, nullable: true }
+        resultSummary: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time, nullable: true }
+        respondedAt: { type: string, format: date-time, nullable: true }
     EventPage:
       allOf:
         - $ref: '#/components/schemas/PageMetadata'

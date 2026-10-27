@@ -402,6 +402,7 @@ namespace WorkerService
             host.MapMeterEndpoints();
             host.MapMeterMonitoringEndpoints();
             host.MapDashboardEndpoints();
+            host.MapOperationHistoryEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {

@@ -162,7 +162,8 @@ public sealed class MeterApiTests
                 seed.DeviceCommandLogs.Add(new DeviceCommandLog
                 {
                     DeviceId = deviceId, FunctionCode = 0x40, CommandId = 123,
-                    Status = DeviceCommandStatus.Pending, CreatedAt = recordedAt, SentAt = recordedAt
+                    Status = DeviceCommandStatus.Pending, RequestedBy = readerName,
+                    CreatedAt = recordedAt, SentAt = recordedAt
                 });
                 await seed.SaveChangesAsync();
             }
@@ -238,6 +239,8 @@ public sealed class MeterApiTests
                     .GetProperty("serialNumber").GetString());
                 Assert.Equal(123, json.RootElement.GetProperty("recentOperations")[0]
                     .GetProperty("commandId").GetInt32());
+                Assert.Equal(readerName, json.RootElement.GetProperty("recentOperations")[0]
+                    .GetProperty("requestedBy").GetString());
             }
             using (var invalidDashboard = await reader.GetAsync(
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
@@ -256,13 +259,28 @@ public sealed class MeterApiTests
             }
             using (var ownMeter = await reader.GetAsync($"/api/v1/meters/{meterSerial}"))
                 Assert.Equal(HttpStatusCode.OK, ownMeter.StatusCode);
+            using (var operations = await reader.GetAsync(
+                       $"/api/v1/meters/{meterSerial}/operations?limit=1&offset=0&status=Pending" +
+                       "&from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
+            {
+                Assert.Equal(HttpStatusCode.OK, operations.StatusCode);
+                using var json = JsonDocument.Parse(await operations.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(readerName, json.RootElement.GetProperty("items")[0]
+                    .GetProperty("requestedBy").GetString());
+                Assert.False(json.RootElement.GetProperty("items")[0].TryGetProperty("requestPayload", out _));
+            }
+            using (var invalidOperations = await reader.GetAsync(
+                       $"/api/v1/meters/{meterSerial}/operations?status=unknown"))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidOperations.StatusCode);
             foreach (var path in new[]
                      {
                          $"/api/v1/meters/{meterSerial}/monitoring",
                          $"/api/v1/meters/{meterSerial}/telemetry?from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z",
                          $"/api/v1/meters/{meterSerial}/usage?granularity=daily&from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z",
                          $"/api/v1/meters/{meterSerial}/alarms",
-                         $"/api/v1/meters/{meterSerial}/events"
+                         $"/api/v1/meters/{meterSerial}/events",
+                         $"/api/v1/meters/{meterSerial}/operations"
                      })
             {
                 using var scopedRead = await reader.GetAsync(path);
@@ -272,6 +290,8 @@ public sealed class MeterApiTests
                 Assert.Equal(HttpStatusCode.NotFound, foreignMeter.StatusCode);
             using (var foreignMonitoring = await reader.GetAsync($"/api/v1/meters/{foreignSerial}/monitoring"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignMonitoring.StatusCode);
+            using (var foreignOperations = await reader.GetAsync($"/api/v1/meters/{foreignSerial}/operations"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignOperations.StatusCode);
             using (var foreignList = await reader.GetAsync($"/api/v1/meters?search={foreignSerial}"))
             {
                 Assert.Equal(HttpStatusCode.OK, foreignList.StatusCode);

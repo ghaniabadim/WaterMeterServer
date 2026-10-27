@@ -97,7 +97,7 @@ public static class DashboardEndpoints
                     .OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.Id)
                     .Take(10)
                     .Select(item => new RecentOperation(item.Id, item.Device.SerialNumber,
-                        item.CommandId, item.FunctionCode, item.Status.ToString(), Format(item.CreatedAt),
+                        item.CommandId, item.FunctionCode, item.Status.ToString(), item.RequestedBy, Format(item.CreatedAt),
                         item.RespondedAt == null ? null : Format(item.RespondedAt.Value)))
                     .ToListAsync(ct);
 
@@ -145,5 +145,5 @@ public static class DashboardEndpoints
     public sealed record ConsumptionPoint(string Period, double PositiveUsage, double ReverseUsage, double NetUsage);
     public sealed record RecentAlarm(string SerialNumber, string Timestamp, string Code, bool IsActive);
     public sealed record RecentOperation(long Id, string SerialNumber, int CommandId, byte FunctionCode,
-        string Status, string CreatedAt, string? RespondedAt);
+        string Status, string? RequestedBy, string CreatedAt, string? RespondedAt);
 }
