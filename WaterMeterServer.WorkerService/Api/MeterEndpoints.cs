@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Infrastructure.Persistence;
+using NodaTime.Text;
 
 namespace WorkerService.Api;
 
@@ -201,7 +202,8 @@ public static class MeterEndpoints
     }
 
     private static MeterResponse ToResponse(Device device) => new(device.Id, device.SerialNumber,
-        device.Status, device.LastSeenAt, device.HasPendingCommands, device.TenantId,
+        device.Status, device.LastSeenAt is NodaTime.Instant seenAt ? InstantPattern.ExtendedIso.Format(seenAt) : null,
+        device.HasPendingCommands, device.TenantId,
         device.OperatingUnitId, device.SubscriptionId, device.InstallationLatitude,
         device.InstallationLongitude, device.InstallationAddress);
 
@@ -216,7 +218,7 @@ public static class MeterEndpoints
         double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
     public sealed record MeterPage(IReadOnlyList<MeterResponse> Items, int Total, int Limit, int Offset);
     public sealed record MeterResponse(long Id, string SerialNumber, short Status,
-        NodaTime.Instant? LastSeenAt, bool HasPendingCommands, long? TenantId,
+        string? LastSeenAt, bool HasPendingCommands, long? TenantId,
         long? OperatingUnitId, long? SubscriptionId, double? InstallationLatitude,
         double? InstallationLongitude, string? InstallationAddress);
 }

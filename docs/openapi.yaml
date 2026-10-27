@@ -166,18 +166,226 @@ paths:
   /api/meters:
     get:
       tags: [Meters]
-      summary: فهرست کنتورها
+      summary: فهرست صفحه‌بندی‌شدهٔ کنتورها
       operationId: listMeters
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: integer, format: int32 }
+        - name: operatingUnitId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [serialNumber, status, lastSeenAt], default: serialNumber }
+        - name: sortDirection
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
           description: فهرست کنتورها
           content:
             application/json:
-              schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/MeterSummary'
+              schema: { $ref: '#/components/schemas/MeterPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: واحد خواسته‌شده خارج از scope کاربر است }
+    post:
+      tags: [Meters]
+      summary: ثبت سریال کنتور برای پذیرش handshake
+      operationId: registerMeter
+      description: مدیر سیستم باید tenantCode را مشخص کند؛ کاربر Tenant فقط در Tenant و واحدهای مجاز خود ثبت می‌کند.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMeter' }
+      responses:
+        '201':
+          description: کنتور ثبت شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: کاربر فقط‌خواندنی یا خارج از scope واحد است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: سریال از قبل ثبت شده است }
+  /api/meters/{serialNumber}:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: جزئیات پایهٔ کنتور
+      operationId: getMeter
+      responses:
+        '200':
+          description: جزئیات پایه و انتساب کنتور
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/assignment:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    put:
+      tags: [Meters]
+      summary: تغییر واحد، اشتراک و موقعیت نصب
+      operationId: updateMeterAssignment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MeterAssignment' }
+      responses:
+        '200':
+          description: انتساب تغییر کرد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: تغییر خارج از scope مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/monitoring:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: وضعیت جاری، آخرین telemetry، freeze و هشدارهای فعال
+      operationId: getMeterMonitoring
+      responses:
+        '200':
+          description: timestampها ISO 8601 و مصرف بر حسب مترمکعب است؛ حضور LastSeenAt به معنی اتصال آنلاین نیست.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeterMonitoring' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/telemetry:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: تله‌متری خام صفحه‌بندی‌شده
+      operationId: listMeterTelemetry
+      parameters:
+        - name: from
+          in: query
+          description: زمان ISO 8601 دارای منطقهٔ زمانی؛ مرز شامل است
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: زمان ISO 8601 دارای منطقهٔ زمانی؛ مرز انتهایی شامل نیست
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: رکوردها از جدید به قدیم مرتب شده‌اند
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TelemetryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/usage:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: مصرف تجمیعی کنتور در بازهٔ UTC
+      operationId: listMeterUsage
+      description: تجمیع‌های ساعتی، روزانه و ماهانهٔ ذخیره‌شده بر مبنای UTC هستند؛ بازهٔ ورودی از ابتدا شامل و از انتها غیرشامل است.
+      parameters:
+        - name: granularity
+          in: query
+          required: true
+          schema: { type: string, enum: [hourly, daily, monthly] }
+        - name: from
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: مقدارهای usage بر حسب مترمکعب
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsagePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/alarms:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: هشدارهای فعال و logهای ثبت‌شدهٔ تغییر وضعیت
+      operationId: listMeterAlarms
+      description: فهرست فعال از snapshot وضعیت جاری می‌آید؛ تاریخچه فقط transitionهایی را دارد که ingestion فعلی ثبت کرده است.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: هشدارهای فعال و تاریخچهٔ صفحه‌بندی‌شده
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlarmResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/events:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Meters]
+      summary: رویدادهای کنتور
+      operationId: listMeterEvents
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: رویدادها از جدید به قدیم
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/requests:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
@@ -456,14 +664,179 @@ components:
       properties:
         currentPassword: { type: string, format: password }
         newPassword: { type: string, format: password, minLength: 12, maxLength: 256 }
-    MeterSummary:
+    Meter:
+      type: object
+      required: [id, serialNumber, status, hasPendingCommands]
+      properties:
+        id: { type: integer, format: int64 }
+        serialNumber: { type: string, minLength: 1, maxLength: 34 }
+        status: { type: integer, format: int32 }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
+        hasPendingCommands: { type: boolean }
+        tenantId: { type: integer, format: int64, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptionId: { type: integer, format: int64, nullable: true }
+        installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
+        installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
+        installationAddress: { type: string, nullable: true, maxLength: 500 }
+    MeterPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Meter' }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+        offset: { type: integer, minimum: 0 }
+    CreateMeter:
+      type: object
+      required: [serialNumber]
+      properties:
+        serialNumber: { type: string, pattern: '^[0-9]{1,34}$' }
+        tenantCode: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    MeterAssignment:
+      type: object
+      required: [subscriptionId, operatingUnitId, installationLatitude, installationLongitude, installationAddress]
+      properties:
+        subscriptionId: { type: integer, format: int64, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
+        installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
+        installationAddress: { type: string, nullable: true, maxLength: 500 }
+    MeterMonitoring:
       type: object
       properties:
         id: { type: integer, format: int64 }
         serialNumber: { type: string }
         status: { type: integer, format: int32 }
         lastSeenAt: { type: string, format: date-time, nullable: true }
-        hasPendingCommands: { type: boolean }
+        mainVoltage: { type: number, nullable: true }
+        backupVoltage: { type: number, nullable: true }
+        signalStrength: { type: integer, nullable: true }
+        positiveCumulative: { type: number, nullable: true, description: مترمکعب }
+        reverseCumulative: { type: number, nullable: true, description: مترمکعب }
+        instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
+        remainingAmount: { type: number, nullable: true }
+        pumpRunningTime: { type: integer, format: int64, nullable: true }
+        latestTelemetry: { allOf: [{ $ref: '#/components/schemas/TelemetryRecord' }], nullable: true }
+        latestDailyFrozen: { allOf: [{ $ref: '#/components/schemas/FrozenSnapshot' }], nullable: true }
+        activeAlarms: { type: array, items: { type: string } }
+        alarmSnapshotAt: { type: string, format: date-time, nullable: true }
+    TelemetryRecord:
+      type: object
+      properties:
+        recordedAt: { type: string, format: date-time }
+        terminalTime: { type: string, format: date-time }
+        mainVoltage: { type: number }
+        backupVoltage: { type: number }
+        signalStrength: { type: integer }
+        positiveCumulative: { type: number, description: مترمکعب }
+        reverseCumulative: { type: number, description: مترمکعب }
+        instantaneousFlow: { type: number, description: مترمکعب بر ساعت }
+        remainingAmount: { type: number }
+        pumpRunningTime: { type: integer, format: int64 }
+        remainingAllowance: { type: number }
+        additionalUsage: { type: number }
+        maxDailyTraffic: { type: number }
+        avgDailyFlowRate: { type: number }
+    TelemetryPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/TelemetryRecord' } }
+    FrozenSnapshot:
+      type: object
+      properties:
+        frozenAt: { type: string, format: date-time }
+        positiveCumulative: { type: number, description: مترمکعب }
+        reverseCumulative: { type: number, description: مترمکعب }
+    UsagePage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/UsageRecord' } }
+    UsageRecord:
+      type: object
+      properties:
+        period: { type: string, description: زمان UTC ساعت برای hourly، تاریخ UTC برای daily و YYYY-MM برای monthly }
+        firstReadingAt: { type: string, format: date-time }
+        lastReadingAt: { type: string, format: date-time }
+        initialPositiveCumulative: { type: number }
+        finalPositiveCumulative: { type: number }
+        initialReverseCumulative: { type: number }
+        finalReverseCumulative: { type: number }
+        positiveUsage: { type: number, description: مترمکعب }
+        reverseUsage: { type: number, description: مترمکعب }
+        netUsage: { type: number, description: مترمکعب }
+        sampleCount: { type: integer, minimum: 0 }
+    PageMetadata:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+        offset: { type: integer, minimum: 0 }
+    AlarmResponse:
+      type: object
+      properties:
+        active: { type: array, items: { type: string } }
+        updatedAt: { type: string, format: date-time, nullable: true }
+        history:
+          allOf:
+            - $ref: '#/components/schemas/PageMetadata'
+            - type: object
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/AlarmHistory' } }
+    AlarmHistory:
+      type: object
+      properties:
+        timestamp: { type: string, format: date-time }
+        code: { type: string }
+        isActive: { type: boolean, description: وضعیت ثبت‌شده برای transition }
+        description: { type: string, nullable: true }
+    EventPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/EventRecord' } }
+    EventRecord:
+      type: object
+      properties:
+        timestamp: { type: string, format: date-time }
+        code: { type: string }
+        description: { type: string, nullable: true }
+    CommandCatalog:
+      type: object
+      required: [operations, objects]
+      properties:
+        operations:
+          type: array
+          items:
+            type: object
+            required: [name, title, functionCode]
+            properties:
+              name: { type: string }
+              title: { type: string }
+              functionCode: { type: integer, minimum: 0, maximum: 255 }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [name, title, objectId, id, modes, payloadLength, valueType]
+            properties:
+              name: { type: string }
+              title: { type: string }
+              objectId: { type: string, example: '0x70F2' }
+              id: { type: integer, minimum: 0, maximum: 65535 }
+              modes: { type: array, items: { type: string, enum: [read, write, record] } }
+              payloadLength: { type: integer, minimum: 0 }
+              valueType: { type: string }
+              allowedValues: { type: array, nullable: true, items: { type: string } }
     CommandItem:
       type: object
       required: [commandId]

@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using NodaTime;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
@@ -29,7 +30,7 @@ public sealed class MeterApiTests
         string readerPassword = "test-meter-reader-password-1";
         string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
         string foreignSerial = $"9986{Random.Shared.NextInt64(100000000)}";
-        long tenantId = 0, foreignTenantId = 0, unitId = 0, userId = 0;
+        long tenantId = 0, foreignTenantId = 0, unitId = 0, userId = 0, deviceId = 0;
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -67,6 +68,7 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
                 Assert.Equal(meterSerial, json.RootElement.GetProperty("serialNumber").GetString());
                 Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
+                deviceId = json.RootElement.GetProperty("id").GetInt64();
             }
 
             using (var duplicate = await admin.PostAsJsonAsync("/api/v1/meters", new
@@ -105,6 +107,101 @@ public sealed class MeterApiTests
                 Assert.Equal("Test address", json.RootElement.GetProperty("installationAddress").GetString());
             }
 
+            var recordedAt = Instant.FromUtc(2026, 10, 26, 10, 15);
+            await using (var seed = new WaterMeterDbContext(options))
+            {
+                seed.TelemetryRecords.Add(new TelemetryRecord
+                {
+                    DeviceId = deviceId, ReportId = $"meter-api-{suffix}", RecordedAt = recordedAt,
+                    TerminalTime = recordedAt, MainVoltage = 3.6, BackupVoltage = 3.4,
+                    SignalStrength = 88, PositiveCumulative = 12.5, ReverseCumulative = 0.5,
+                    InstantaneousFlow = 1.25, RemainingAmount = 20, PumpRunningTime = 2,
+                    RemainingAllowance = 15, AdditionalUsage = 0.25, MaxDailyTraffic = 2.5,
+                    AvgDailyFlowRate = 1.1
+                });
+                seed.HourlyWaterUsages.Add(new HourlyWaterUsage
+                {
+                    DeviceId = deviceId, HourStart = Instant.FromUtc(2026, 10, 26, 10, 0),
+                    FirstReadingAt = recordedAt, LastReadingAt = recordedAt,
+                    InitialPositiveCumulative = 12, FinalPositiveCumulative = 12.5,
+                    InitialReverseCumulative = 0.5, FinalReverseCumulative = 0.5,
+                    PositiveUsage = 0.5, ReverseUsage = 0, NetUsage = 0.5, SampleCount = 2
+                });
+                seed.DailyWaterUsages.Add(new DailyWaterUsage
+                {
+                    DeviceId = deviceId, UsageDate = new LocalDate(2026, 10, 26),
+                    FirstReadingAt = recordedAt, LastReadingAt = recordedAt,
+                    InitialPositiveCumulative = 12, FinalPositiveCumulative = 12.5,
+                    InitialReverseCumulative = 0.5, FinalReverseCumulative = 0.5,
+                    PositiveUsage = 0.5, ReverseUsage = 0, NetUsage = 0.5, SampleCount = 2
+                });
+                seed.MonthlyWaterUsages.Add(new MonthlyWaterUsage
+                {
+                    DeviceId = deviceId, UsageYear = 2026, UsageMonth = 10,
+                    FirstReadingAt = recordedAt, LastReadingAt = recordedAt,
+                    InitialPositiveCumulative = 12, FinalPositiveCumulative = 12.5,
+                    InitialReverseCumulative = 0.5, FinalReverseCumulative = 0.5,
+                    PositiveUsage = 0.5, ReverseUsage = 0, NetUsage = 0.5, SampleCount = 2
+                });
+                seed.DeviceAlarmSnapshots.Add(new DeviceAlarmSnapshot
+                {
+                    DeviceId = deviceId, UpdatedAt = recordedAt, LowBattery = true, Backflow = true
+                });
+                seed.AlarmStatusLogs.Add(new AlarmStatusLog
+                {
+                    DeviceId = deviceId, ReportId = $"meter-api-alarm-{suffix}", Timestamp = recordedAt,
+                    LogType = "Alarm", Code = "LowBattery", IsActive = true
+                });
+                seed.AlarmStatusLogs.Add(new AlarmStatusLog
+                {
+                    DeviceId = deviceId, ReportId = $"meter-api-event-{suffix}", Timestamp = recordedAt,
+                    LogType = "Event", Code = "0x70EE", IsActive = true, Description = "Test event"
+                });
+                await seed.SaveChangesAsync();
+            }
+
+            using (var monitoring = await admin.GetAsync($"/api/v1/meters/{meterSerial}/monitoring"))
+            {
+                Assert.Equal(HttpStatusCode.OK, monitoring.StatusCode);
+                using var json = JsonDocument.Parse(await monitoring.Content.ReadAsStringAsync());
+                Assert.Equal(recordedAt.ToString(), json.RootElement.GetProperty("latestTelemetry")
+                    .GetProperty("recordedAt").GetString());
+                Assert.Contains("LowBattery", json.RootElement.GetProperty("activeAlarms")
+                    .EnumerateArray().Select(item => item.GetString()));
+            }
+            using (var telemetry = await admin.GetAsync(
+                       $"/api/v1/meters/{meterSerial}/telemetry?from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
+            {
+                Assert.Equal(HttpStatusCode.OK, telemetry.StatusCode);
+                using var json = JsonDocument.Parse(await telemetry.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(88, json.RootElement.GetProperty("items")[0].GetProperty("signalStrength").GetInt32());
+            }
+            foreach (var granularity in new[] { "hourly", "daily", "monthly" })
+            {
+                using var usage = await admin.GetAsync($"/api/v1/meters/{meterSerial}/usage?granularity={granularity}" +
+                    "&from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z");
+                Assert.Equal(HttpStatusCode.OK, usage.StatusCode);
+                using var json = JsonDocument.Parse(await usage.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(0.5, json.RootElement.GetProperty("items")[0].GetProperty("positiveUsage").GetDouble());
+            }
+            using (var alarms = await admin.GetAsync($"/api/v1/meters/{meterSerial}/alarms"))
+            {
+                Assert.Equal(HttpStatusCode.OK, alarms.StatusCode);
+                using var json = JsonDocument.Parse(await alarms.Content.ReadAsStringAsync());
+                Assert.Contains("Backflow", json.RootElement.GetProperty("active").EnumerateArray()
+                    .Select(item => item.GetString()));
+                Assert.Equal(1, json.RootElement.GetProperty("history").GetProperty("total").GetInt32());
+            }
+            using (var events = await admin.GetAsync($"/api/v1/meters/{meterSerial}/events"))
+            {
+                Assert.Equal(HttpStatusCode.OK, events.StatusCode);
+                using var json = JsonDocument.Parse(await events.Content.ReadAsStringAsync());
+                Assert.Equal("Test event", json.RootElement.GetProperty("items")[0]
+                    .GetProperty("description").GetString());
+            }
+
             using (var createReader = await admin.PostAsJsonAsync("/api/v1/users", new
             {
                 username = readerName, password = readerPassword, role = "TenantReader",
@@ -120,8 +217,22 @@ public sealed class MeterApiTests
             await LoginAsync(reader, readerName, readerPassword);
             using (var ownMeter = await reader.GetAsync($"/api/v1/meters/{meterSerial}"))
                 Assert.Equal(HttpStatusCode.OK, ownMeter.StatusCode);
+            foreach (var path in new[]
+                     {
+                         $"/api/v1/meters/{meterSerial}/monitoring",
+                         $"/api/v1/meters/{meterSerial}/telemetry?from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z",
+                         $"/api/v1/meters/{meterSerial}/usage?granularity=daily&from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z",
+                         $"/api/v1/meters/{meterSerial}/alarms",
+                         $"/api/v1/meters/{meterSerial}/events"
+                     })
+            {
+                using var scopedRead = await reader.GetAsync(path);
+                Assert.Equal(HttpStatusCode.OK, scopedRead.StatusCode);
+            }
             using (var foreignMeter = await reader.GetAsync($"/api/v1/meters/{foreignSerial}"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignMeter.StatusCode);
+            using (var foreignMonitoring = await reader.GetAsync($"/api/v1/meters/{foreignSerial}/monitoring"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignMonitoring.StatusCode);
             using (var foreignList = await reader.GetAsync($"/api/v1/meters?search={foreignSerial}"))
             {
                 Assert.Equal(HttpStatusCode.OK, foreignList.StatusCode);

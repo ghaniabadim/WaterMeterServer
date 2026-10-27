@@ -400,6 +400,7 @@ namespace WorkerService
             host.MapOperatingUnitEndpoints();
             host.MapSubscriberEndpoints();
             host.MapMeterEndpoints();
+            host.MapMeterMonitoringEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {
