@@ -193,8 +193,23 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         }
 
         if (snapshot.UpdatedAt > report.ReceivedAt) return;
-        var wasMeterRemoved = snapshot.MeterRemoved;
-        var wasLowBattery = snapshot.LowBattery;
+        var previousAlarms = new (int Id, string Code, bool WasActive, bool IsActive)[]
+        {
+            (1, nameof(snapshot.MeterRemoved), snapshot.MeterRemoved, status.MeterRemoved),
+            (2, nameof(snapshot.LowBattery), snapshot.LowBattery, status.LowBattery),
+            (3, nameof(snapshot.PumpOff), snapshot.PumpOff, status.PumpOff),
+            (4, nameof(snapshot.MagneticInterference), snapshot.MagneticInterference, status.MagneticInterference),
+            (5, nameof(snapshot.RelayFault), snapshot.RelayFault, status.RelayFault),
+            (6, nameof(snapshot.EmptyPipe), snapshot.EmptyPipe, status.EmptyPipe),
+            (7, nameof(snapshot.ExcitationAlarm), snapshot.ExcitationAlarm, status.ExcitationAlarm),
+            (8, nameof(snapshot.LowSignal), snapshot.LowSignal, status.LowSignal),
+            (9, nameof(snapshot.MeasurementError), snapshot.MeasurementError, status.MeasurementError),
+            (10, nameof(snapshot.Backflow), snapshot.Backflow, status.Backflow),
+            (11, nameof(snapshot.AbnormallyHighFlow), snapshot.AbnormallyHighFlow, status.AbnormallyHighFlow),
+            (12, nameof(snapshot.StorageError), snapshot.StorageError, status.StorageError),
+            (13, nameof(snapshot.TrafficCollectionError), snapshot.TrafficCollectionError, status.TrafficCollectionError),
+            (14, nameof(snapshot.PowerLockout), snapshot.PowerLockout, status.PowerLockout)
+        };
         snapshot.PumpOff = status.PumpOff;
         snapshot.MeterRemoved = status.MeterRemoved;
         snapshot.MagneticInterference = status.MagneticInterference;
@@ -212,10 +227,11 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         snapshot.ExternalPowerConnected = status.ExternalPowerConnected;
         snapshot.UpdatedAt = report.ReceivedAt;
 
-        if (status.MeterRemoved && !wasMeterRemoved)
-            await AddAlarmTransitionAsync(db, report, 1, "MeterRemoved", cancellationToken);
-        if (status.LowBattery && !wasLowBattery)
-            await AddAlarmTransitionAsync(db, report, 2, "LowBattery", cancellationToken);
+        foreach (var alarm in previousAlarms)
+        {
+            if (alarm.WasActive != alarm.IsActive)
+                await AddAlarmTransitionAsync(db, report, alarm.Id, alarm.Code, alarm.IsActive, cancellationToken);
+        }
     }
 
     private static async Task AddAlarmTransitionAsync(
@@ -223,6 +239,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
         DurableTelemetryReport report,
         int discriminator,
         string code,
+        bool isActive,
         CancellationToken cancellationToken)
     {
         var reportId = ReportIdentity.CreateChild(report.ReportId, discriminator);
@@ -234,7 +251,7 @@ public sealed class DurableTelemetryReportProcessor : BackgroundService
             Timestamp = report.ReceivedAt,
             LogType = "Alarm",
             Code = code,
-            IsActive = true
+            IsActive = isActive
         });
     }
 

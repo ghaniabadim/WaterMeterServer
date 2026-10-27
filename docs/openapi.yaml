@@ -346,7 +346,7 @@ paths:
       tags: [Meters]
       summary: هشدارهای فعال و logهای ثبت‌شدهٔ تغییر وضعیت
       operationId: listMeterAlarms
-      description: فهرست فعال از snapshot وضعیت جاری می‌آید؛ تاریخچه فقط transitionهایی را دارد که ingestion فعلی ثبت کرده است.
+      description: فهرست فعال از snapshot وضعیت جاری می‌آید؛ تاریخچه هر تغییر فعال/رفع پرچم‌های هشدار B070 را ثبت می‌کند. ExternalPowerConnected وضعیت تغذیه است و در دستهٔ هشدار قرار نمی‌گیرد.
       parameters:
         - name: limit
           in: query
