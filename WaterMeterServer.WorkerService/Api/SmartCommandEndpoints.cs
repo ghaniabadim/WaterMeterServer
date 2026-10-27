@@ -36,7 +36,7 @@ public static class SmartCommandEndpoints
             objects = Objects.Select(x => new
             {
                 x.Name, x.Title, objectId = $"0x{x.Id:X4}", x.Id, modes = x.Modes.Split(','),
-                x.PayloadLength, x.ValueType, x.AllowedValues
+                x.PayloadLength, x.ValueType, x.AllowedValues, schema = DescribeInputSchema(x)
             })
         }));
 
@@ -237,6 +237,33 @@ public static class SmartCommandEndpoints
 
     private static CommandObjectDefinition? ResolveObject(string? name, int? id) => CommandObjectCatalog.Find(name, id);
 
+    private static CommandInputSchema? DescribeInputSchema(CommandObjectDefinition definition)
+    {
+        if (!definition.Modes.Split(',').Contains("write", StringComparer.Ordinal)) return null;
+        var input = definition.ValueType switch
+        {
+            "enum" => new CommandInputSchema("value", "string", "enum", definition.PayloadLength,
+                null, null, definition.AllowedValues, true, "یکی از allowedValues را ارسال کنید."),
+            "uint16" => new CommandInputSchema("value", "integer", "uint16-big-endian", definition.PayloadLength,
+                0, definition.Id == 0x200E ? 10 : ushort.MaxValue, null, true,
+                "مقدار به‌صورت unsigned 16-bit و big-endian رمزگذاری می‌شود."),
+            "hex" => new CommandInputSchema("value", "string", "hex", definition.PayloadLength,
+                null, null, null, true, $"دقیقاً {definition.PayloadLength * 2} رقم hex؛ فاصله قابل حذف است."),
+            "text" => new CommandInputSchema("value", "string", "ascii", definition.PayloadLength,
+                null, null, null, true, "حداکثر طول برابر payloadLength است؛ مقدار کوتاه‌تر با NUL پر می‌شود."),
+            "datetime" => new CommandInputSchema("value", "string", "date-time", definition.PayloadLength,
+                null, null, null, true, "زمان ISO 8601؛ شش بایت BCD ارسال می‌شود."),
+            "server" => new CommandInputSchema("value", "string", "ipv4:port", definition.PayloadLength,
+                null, null, null, true, "نشانی IPv4 و پورت ۰ تا ۶۵۵۳۵؛ IP تا ۱۶ نویسه با NUL پر می‌شود."),
+            _ => null
+        };
+
+        if (input is null) return null;
+        if (definition.Id == 0xB055) return input with { AllowedValues = ["30", "60", "90", "120"] };
+        if (definition.Id == 0x70DA) return input with { AllowedValues = ["0", "1", "2"] };
+        return input;
+    }
+
     private static byte[] DecodePayload(string? value) =>
         string.IsNullOrWhiteSpace(value) ? Array.Empty<byte>() : Convert.FromBase64String(value);
 
@@ -265,7 +292,11 @@ public static class SmartCommandEndpoints
             "enum" when byte.TryParse(value, out var enumValue) => new[] { enumValue },
             "uint16" when ushort.TryParse(value, out var u) => new[] { (byte)(u >> 8), (byte)u },
             "hex" => Convert.FromHexString(value.Replace(" ", "")),
-            "text" => System.Text.Encoding.ASCII.GetBytes(value.PadRight(definition.PayloadLength, '\0')[..definition.PayloadLength]),
+            "text" when value.Length > definition.PayloadLength => throw new ArgumentException(
+                $"مقدار {definition.Name} حداکثر {definition.PayloadLength} نویسه است."),
+            "text" when value.Any(character => character > 0x7F) => throw new ArgumentException(
+                $"مقدار {definition.Name} باید ASCII باشد."),
+            "text" => System.Text.Encoding.ASCII.GetBytes(value.PadRight(definition.PayloadLength, '\0')),
             "datetime" when DateTime.TryParse(value, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dt) =>
                 BuildBcdTime(dt, 0)[..6],
@@ -277,10 +308,15 @@ public static class SmartCommandEndpoints
     private static byte[] EncodeServer(string value)
     {
         var parts = value.Split(':', 2);
-        if (parts.Length != 2 || !ushort.TryParse(parts[1], out var port))
+        if (parts.Length != 2 || !System.Net.IPAddress.TryParse(parts[0], out var address) ||
+            address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork ||
+            !ushort.TryParse(parts[1], out var port))
             throw new ArgumentException("مقصد سرور باید به شکل IP:Port باشد.");
         var ip = System.Text.Encoding.ASCII.GetBytes(parts[0]);
-        if (ip.Length > 16) throw new ArgumentException("IP حداکثر 16 بایت است.");
+        if (ip.Length > 16) throw new ArgumentException("IP حداکثر ۱۶ بایت است.");
         return ip.Concat(new byte[16 - ip.Length]).Concat(new[] { (byte)(port >> 8), (byte)port }).ToArray();
     }
+
+    public sealed record CommandInputSchema(string Field, string Type, string? Format, int PayloadLength,
+        int? Minimum, int? Maximum, string[]? AllowedValues, bool PayloadBase64Allowed, string Description);
 }

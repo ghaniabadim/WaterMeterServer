@@ -955,7 +955,7 @@ components:
           type: array
           items:
             type: object
-            required: [name, title, objectId, id, modes, payloadLength, valueType]
+            required: [name, title, objectId, id, modes, payloadLength, valueType, schema]
             properties:
               name: { type: string }
               title: { type: string }
@@ -965,6 +965,24 @@ components:
               payloadLength: { type: integer, minimum: 0 }
               valueType: { type: string }
               allowedValues: { type: array, nullable: true, items: { type: string } }
+              schema:
+                type: object
+                nullable: true
+                allOf:
+                  - $ref: '#/components/schemas/CommandInputSchema'
+    CommandInputSchema:
+      type: object
+      required: [field, type, payloadLength, payloadBase64Allowed, description]
+      properties:
+        field: { type: string, enum: [value] }
+        type: { type: string, enum: [string, integer] }
+        format: { type: string, nullable: true, description: enum، uint16-big-endian، hex، ascii، date-time یا ipv4:port }
+        payloadLength: { type: integer, minimum: 0 }
+        minimum: { type: integer, nullable: true }
+        maximum: { type: integer, nullable: true }
+        allowedValues: { type: array, nullable: true, items: { type: string } }
+        payloadBase64Allowed: { type: boolean }
+        description: { type: string }
     CommandItem:
       type: object
       required: [commandId]

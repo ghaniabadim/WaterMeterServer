@@ -59,6 +59,20 @@ public sealed class MeterApiTests
         try
         {
             await LoginAsync(admin, adminUsername, adminPassword);
+            using (var commandCatalog = await admin.GetAsync("/api/v1/command-catalog"))
+            {
+                Assert.Equal(HttpStatusCode.OK, commandCatalog.StatusCode);
+                using var json = JsonDocument.Parse(await commandCatalog.Content.ReadAsStringAsync());
+                var objects = json.RootElement.GetProperty("objects").EnumerateArray().ToArray();
+                var freezeInterval = Assert.Single(objects, item => item.GetProperty("id").GetInt32() == 0xB055);
+                Assert.Equal(1, freezeInterval.GetProperty("schema").GetProperty("payloadLength").GetInt32());
+                Assert.Equal(new[] { "30", "60", "90", "120" },
+                    freezeInterval.GetProperty("schema").GetProperty("allowedValues").EnumerateArray()
+                        .Select(item => item.GetString()).ToArray());
+                var apn = Assert.Single(objects, item => item.GetProperty("id").GetInt32() == 0x2012);
+                Assert.Equal("ascii", apn.GetProperty("schema").GetProperty("format").GetString());
+                Assert.Equal(32, apn.GetProperty("schema").GetProperty("payloadLength").GetInt32());
+            }
             using (var create = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
                 serialNumber = meterSerial, tenantCode, operatingUnitId = unitId
@@ -76,6 +90,33 @@ public sealed class MeterApiTests
                 serialNumber = meterSerial, tenantCode
             }))
                 Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+
+            using (var invalidApnRequest = new HttpRequestMessage(HttpMethod.Post,
+                       $"/api/v1/meters/{meterSerial}/commands")
+                   {
+                       Content = JsonContent.Create(new
+                       {
+                           operation = "write", objectName = "Apn", value = new string('A', 33)
+                       })
+                   })
+            {
+                invalidApnRequest.Headers.Add("Idempotency-Key", $"e2e-apn-{suffix}");
+                using var invalidApn = await admin.SendAsync(invalidApnRequest);
+                Assert.Equal(HttpStatusCode.BadRequest, invalidApn.StatusCode);
+            }
+            using (var invalidDestinationRequest = new HttpRequestMessage(HttpMethod.Post,
+                       $"/api/v1/meters/{meterSerial}/commands")
+                   {
+                       Content = JsonContent.Create(new
+                       {
+                           operation = "write", objectName = "ServerDestination", value = "2001:db8::1:5080"
+                       })
+                   })
+            {
+                invalidDestinationRequest.Headers.Add("Idempotency-Key", $"e2e-destination-{suffix}");
+                using var invalidDestination = await admin.SendAsync(invalidDestinationRequest);
+                Assert.Equal(HttpStatusCode.BadRequest, invalidDestination.StatusCode);
+            }
 
             using (var list = await admin.GetAsync($"/api/v1/meters?search={meterSerial}&limit=1&offset=0"))
             {
