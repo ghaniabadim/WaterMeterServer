@@ -1,0 +1,222 @@
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Infrastructure.Persistence;
+
+namespace WorkerService.Api;
+
+public static class MeterEndpoints
+{
+    public static IEndpointRouteBuilder MapMeterEndpoints(this IEndpointRouteBuilder endpoints)
+    {
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        {
+            api.MapPost("/meters", async (HttpContext http, CreateMeterRequest request,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidateSerial(request.SerialNumber, out var serial))
+                    return Results.BadRequest(new { message = "شمارهٔ سریال باید ۱ تا ۳۴ رقم باشد." });
+                if (await db.Devices.AnyAsync(device => device.SerialNumber == serial, ct))
+                    return Results.Conflict(new { message = "این کنتور قبلاً ثبت شده است." });
+
+                Tenant? tenant;
+                if (scope.TenantId is long scopedTenantId)
+                {
+                    tenant = await db.Tenants.AsNoTracking().SingleOrDefaultAsync(item =>
+                        item.Id == scopedTenantId && item.Status == TenantStatus.Active, ct);
+                    if (request.TenantCode is not null &&
+                        !string.Equals(request.TenantCode, tenant?.Code, StringComparison.Ordinal))
+                        return Results.NotFound(new { message = "Tenant در محدودهٔ دسترسی نیست." });
+                }
+                else
+                {
+                    tenant = string.IsNullOrWhiteSpace(request.TenantCode) ? null :
+                        await db.Tenants.AsNoTracking().SingleOrDefaultAsync(item =>
+                            item.Code == request.TenantCode && item.Status == TenantStatus.Active, ct);
+                }
+                if (tenant is null)
+                    return Results.BadRequest(new { message = "Tenant فعال و یکتا الزامی است." });
+
+                OperatingUnit? unit = null;
+                if (request.OperatingUnitId is long unitId)
+                {
+                    unit = await ApiAccessContext.WithinScope(db.OperatingUnits.AsNoTracking(), scope)
+                        .SingleOrDefaultAsync(item => item.Id == unitId && item.TenantId == tenant.Id, ct);
+                    if (unit is null)
+                        return Results.NotFound(new { message = "واحد بهره‌برداری در محدودهٔ دسترسی نیست." });
+                }
+                if (scope.ActiveOperatingUnitId is long activeUnitId && unit?.Id != activeUnitId ||
+                    scope.AllowedOperatingUnitIds is { } allowedIds &&
+                    (unit is null || !allowedIds.Contains(unit.Id)))
+                    return Results.Forbid();
+
+                var device = new Device
+                {
+                    SerialNumber = serial,
+                    Status = (short)DeviceStatus.Active,
+                    TenantId = tenant.Id,
+                    OperatingUnitId = unit?.Id
+                };
+                db.Devices.Add(device);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException)
+                {
+                    db.Entry(device).State = EntityState.Detached;
+                    if (await db.Devices.AsNoTracking().AnyAsync(item => item.SerialNumber == serial, ct))
+                        return Results.Conflict(new { message = "این کنتور قبلاً ثبت شده است." });
+                    throw;
+                }
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.create", serial,
+                    new { device.Id, device.TenantId, device.OperatingUnitId }, ct);
+                return Results.Created($"/api/v1/meters/{Uri.EscapeDataString(serial)}", ToResponse(device));
+            });
+
+            api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db,
+                string? search, short? status, long? operatingUnitId, string? sortBy,
+                string? sortDirection, int? limit, int? offset,
+                CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                int take = limit ?? 100;
+                int skip = offset ?? 0;
+                if (take is < 1 or > 200 || skip < 0)
+                    return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+                string sort = string.IsNullOrWhiteSpace(sortBy) ? "serialNumber" : sortBy.Trim();
+                string direction = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim();
+                if (sort is not ("serialNumber" or "status" or "lastSeenAt") ||
+                    direction is not ("asc" or "desc"))
+                    return Results.BadRequest(new { message = "sortBy یا sortDirection معتبر نیست." });
+                var query = ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope);
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    var value = search.Trim();
+                    if (value.Length > 100) return Results.BadRequest(new { message = "search حداکثر ۱۰۰ نویسه باشد." });
+                    query = query.Where(device => EF.Functions.ILike(device.SerialNumber, $"%{value}%"));
+                }
+                if (status is short requestedStatus) query = query.Where(device => device.Status == requestedStatus);
+                if (operatingUnitId is long requestedUnit)
+                {
+                    if (!ApiAccessContext.CanAccessOperatingUnit(scope, requestedUnit)) return Results.Forbid();
+                    query = query.Where(device => device.OperatingUnitId == requestedUnit);
+                }
+                var total = await query.CountAsync(ct);
+                IOrderedQueryable<Device> ordered = (sort, direction) switch
+                {
+                    ("status", "asc") => query.OrderBy(device => device.Status).ThenBy(device => device.SerialNumber),
+                    ("status", "desc") => query.OrderByDescending(device => device.Status).ThenBy(device => device.SerialNumber),
+                    ("lastSeenAt", "asc") => query.OrderBy(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
+                    ("lastSeenAt", "desc") => query.OrderByDescending(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
+                    (_, "desc") => query.OrderByDescending(device => device.SerialNumber),
+                    _ => query.OrderBy(device => device.SerialNumber)
+                };
+                var devices = await ordered.Skip(skip).Take(take)
+                    .ToListAsync(ct);
+                return Results.Ok(new MeterPage(devices.Select(ToResponse).ToArray(), total, take, skip));
+            });
+
+            api.MapGet("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var device = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), ApiAccessContext.Get(http))
+                    .Where(device => device.SerialNumber == serialNumber)
+                    .SingleOrDefaultAsync(ct);
+                return device is null ? Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." }) : Results.Ok(ToResponse(device));
+            });
+
+            api.MapPut("/meters/{serialNumber}/assignment", async (HttpContext http, string serialNumber,
+                MeterAssignmentRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
+                    .SingleOrDefaultAsync(device => device.SerialNumber == serialNumber, ct);
+                if (meter is null) return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
+                OperatingUnit? targetUnit = null;
+                if (request.OperatingUnitId is long unitId)
+                {
+                    targetUnit = await ApiAccessContext.WithinScope(db.OperatingUnits.AsNoTracking(), scope)
+                        .SingleOrDefaultAsync(unit => unit.Id == unitId, ct);
+                    if (targetUnit is null)
+                        return Results.NotFound(new { message = "واحد بهره‌برداری در محدودهٔ دسترسی نیست." });
+                }
+                Subscription? targetSubscription = null;
+                if (request.SubscriptionId is long subscriptionId)
+                {
+                    targetSubscription = await ApiAccessContext.WithinScope(db.Subscriptions.AsNoTracking(), scope)
+                        .SingleOrDefaultAsync(item => item.Id == subscriptionId && item.IsActive && !item.IsArchived, ct);
+                    if (targetSubscription is null) return Results.NotFound(new { message = "اشتراک فعال در محدودهٔ دسترسی نیست." });
+                }
+                long? targetUnitId = request.OperatingUnitId ?? targetSubscription?.OperatingUnitId;
+                if (request.OperatingUnitId is not null && targetSubscription?.OperatingUnitId is long subscriptionUnitId &&
+                    request.OperatingUnitId != subscriptionUnitId)
+                    return Results.BadRequest(new { message = "واحد کنتور و اشتراک باید یکسان باشد." });
+                if (targetUnit is null && targetUnitId is long inferredUnitId)
+                {
+                    targetUnit = await ApiAccessContext.WithinScope(db.OperatingUnits.AsNoTracking(), scope)
+                        .SingleOrDefaultAsync(unit => unit.Id == inferredUnitId, ct);
+                    if (targetUnit is null)
+                        return Results.NotFound(new { message = "واحد اشتراک در محدودهٔ دسترسی نیست." });
+                }
+                if (scope.ActiveOperatingUnitId is long activeUnitId && targetUnitId != activeUnitId ||
+                    scope.AllowedOperatingUnitIds is { } allowedUnits &&
+                    (targetUnitId is not long scopedUnitId || !allowedUnits.Contains(scopedUnitId)))
+                    return Results.Forbid();
+                if (targetSubscription is not null && targetUnitId != targetSubscription.OperatingUnitId)
+                    return Results.BadRequest(new { message = "اشتراک و کنتور باید به یک واحد بهره‌برداری تعلق داشته باشند." });
+                if (targetUnit is not null && targetSubscription is not null &&
+                    targetUnit.TenantId != targetSubscription.TenantId)
+                    return Results.BadRequest(new { message = "واحد و اشتراک باید متعلق به یک Tenant باشند." });
+                long? targetTenantId = targetSubscription?.TenantId ?? targetUnit?.TenantId;
+                if (targetTenantId is long resolvedTenantId)
+                    meter.TenantId = resolvedTenantId;
+                meter.OperatingUnitId = targetUnitId;
+                meter.SubscriptionId = request.SubscriptionId;
+                if ((request.InstallationLatitude is null) != (request.InstallationLongitude is null))
+                    return Results.BadRequest(new { message = "عرض و طول جغرافیایی باید هم‌زمان ارسال شوند." });
+                if (request.InstallationAddress?.Length > 500)
+                    return Results.BadRequest(new { message = "نشانی نصب حداکثر ۵۰۰ نویسه باشد." });
+                if (request.InstallationLatitude is double latitude && !double.IsFinite(latitude) ||
+                    request.InstallationLongitude is double longitude && !double.IsFinite(longitude))
+                    return Results.BadRequest(new { message = "مختصات نصب باید عدد معتبر باشند." });
+                meter.InstallationLatitude = request.InstallationLatitude;
+                meter.InstallationLongitude = request.InstallationLongitude;
+                meter.InstallationAddress = string.IsNullOrWhiteSpace(request.InstallationAddress) ? null : request.InstallationAddress.Trim();
+                if (meter.InstallationLatitude is < -90 or > 90 || meter.InstallationLongitude is < -180 or > 180)
+                    return Results.BadRequest(new { message = "مختصات نصب معتبر نیستند." });
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.assignment.update", serialNumber,
+                    new { meter.TenantId, meter.SubscriptionId, meter.OperatingUnitId }, ct);
+                return Results.Ok(ToResponse(meter));
+            });
+        }
+        return endpoints;
+    }
+
+    private static MeterResponse ToResponse(Device device) => new(device.Id, device.SerialNumber,
+        device.Status, device.LastSeenAt, device.HasPendingCommands, device.TenantId,
+        device.OperatingUnitId, device.SubscriptionId, device.InstallationLatitude,
+        device.InstallationLongitude, device.InstallationAddress);
+
+    private static bool TryValidateSerial(string? value, out string serial)
+    {
+        serial = value?.Trim() ?? string.Empty;
+        return serial.Length is >= 1 and <= 34 && serial.All(char.IsAsciiDigit);
+    }
+
+    public sealed record CreateMeterRequest(string? SerialNumber, string? TenantCode, long? OperatingUnitId);
+    public sealed record MeterAssignmentRequest(long? SubscriptionId, long? OperatingUnitId,
+        double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
+    public sealed record MeterPage(IReadOnlyList<MeterResponse> Items, int Total, int Limit, int Offset);
+    public sealed record MeterResponse(long Id, string SerialNumber, short Status,
+        NodaTime.Instant? LastSeenAt, bool HasPendingCommands, long? TenantId,
+        long? OperatingUnitId, long? SubscriptionId, double? InstallationLatitude,
+        double? InstallationLongitude, string? InstallationAddress);
+}

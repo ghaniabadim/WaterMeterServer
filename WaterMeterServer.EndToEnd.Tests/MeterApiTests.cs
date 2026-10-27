@@ -1,0 +1,178 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
+using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Infrastructure.Persistence;
+
+namespace WaterMeterServer.EndToEnd.Tests;
+
+public sealed class MeterApiTests
+{
+    [Fact]
+    public async Task Meter_provisioning_listing_assignment_and_tenant_scope_work()
+    {
+        string connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
+        string httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
+        string adminUsername = RequiredEnvironment("TEST_WORKER_USERNAME");
+        string adminPassword = RequiredEnvironment("TEST_WORKER_PASSWORD");
+        ValidateTestTargets(connectionString, httpBase);
+        var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, db => db.UseNodaTime()).Options;
+        string suffix = Guid.NewGuid().ToString("N");
+        string tenantCode = $"api-meter-{suffix}";
+        string foreignTenantCode = $"api-meter-other-{suffix}";
+        string readerName = $"meter-reader-{suffix}";
+        string readerPassword = "test-meter-reader-password-1";
+        string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
+        string foreignSerial = $"9986{Random.Shared.NextInt64(100000000)}";
+        long tenantId = 0, foreignTenantId = 0, unitId = 0, userId = 0;
+
+        await using (var db = new WaterMeterDbContext(options))
+        {
+            await db.Database.MigrateAsync();
+            var tenant = NewTenant(tenantCode, "API meter test tenant");
+            var foreignTenant = NewTenant(foreignTenantCode, "API foreign meter tenant");
+            db.Tenants.AddRange(tenant, foreignTenant);
+            await db.SaveChangesAsync();
+            tenantId = tenant.Id;
+            foreignTenantId = foreignTenant.Id;
+            var unit = new OperatingUnit
+            {
+                TenantId = tenantId, Name = "Meter test unit", CreatedAt = DateTime.UtcNow
+            };
+            db.OperatingUnits.Add(unit);
+            db.Devices.Add(new Device
+            {
+                SerialNumber = foreignSerial, TenantId = foreignTenantId,
+                Status = (short)DeviceStatus.Active
+            });
+            await db.SaveChangesAsync();
+            unitId = unit.Id;
+        }
+
+        using var admin = new HttpClient { BaseAddress = new Uri(httpBase) };
+        try
+        {
+            await LoginAsync(admin, adminUsername, adminPassword);
+            using (var create = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = meterSerial, tenantCode, operatingUnitId = unitId
+            }))
+            {
+                Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+                using var json = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
+                Assert.Equal(meterSerial, json.RootElement.GetProperty("serialNumber").GetString());
+                Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
+            }
+
+            using (var duplicate = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = meterSerial, tenantCode
+            }))
+                Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+
+            using (var list = await admin.GetAsync($"/api/v1/meters?search={meterSerial}&limit=1&offset=0"))
+            {
+                Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+                using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("items").GetArrayLength());
+            }
+
+            using (var invalidAssignment = await admin.PutAsJsonAsync(
+                       $"/api/v1/meters/{meterSerial}/assignment", new
+                       {
+                           subscriptionId = (long?)null, operatingUnitId = unitId,
+                           installationLatitude = 35.7, installationLongitude = (double?)null,
+                           installationAddress = "Test"
+                       }))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidAssignment.StatusCode);
+
+            using (var assignment = await admin.PutAsJsonAsync(
+                       $"/api/v1/meters/{meterSerial}/assignment", new
+                       {
+                           subscriptionId = (long?)null, operatingUnitId = unitId,
+                           installationLatitude = 35.7, installationLongitude = 51.4,
+                           installationAddress = "Test address"
+                       }))
+            {
+                Assert.Equal(HttpStatusCode.OK, assignment.StatusCode);
+                using var json = JsonDocument.Parse(await assignment.Content.ReadAsStringAsync());
+                Assert.Equal("Test address", json.RootElement.GetProperty("installationAddress").GetString());
+            }
+
+            using (var createReader = await admin.PostAsJsonAsync("/api/v1/users", new
+            {
+                username = readerName, password = readerPassword, role = "TenantReader",
+                tenantCode, operatingUnitIds = new[] { unitId }
+            }))
+            {
+                Assert.Equal(HttpStatusCode.Created, createReader.StatusCode);
+                using var json = JsonDocument.Parse(await createReader.Content.ReadAsStringAsync());
+                userId = json.RootElement.GetProperty("id").GetInt64();
+            }
+
+            using var reader = new HttpClient { BaseAddress = new Uri(httpBase) };
+            await LoginAsync(reader, readerName, readerPassword);
+            using (var ownMeter = await reader.GetAsync($"/api/v1/meters/{meterSerial}"))
+                Assert.Equal(HttpStatusCode.OK, ownMeter.StatusCode);
+            using (var foreignMeter = await reader.GetAsync($"/api/v1/meters/{foreignSerial}"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignMeter.StatusCode);
+            using (var foreignList = await reader.GetAsync($"/api/v1/meters?search={foreignSerial}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, foreignList.StatusCode);
+                using var json = JsonDocument.Parse(await foreignList.Content.ReadAsStringAsync());
+                Assert.Equal(0, json.RootElement.GetProperty("total").GetInt32());
+            }
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(options);
+            if (userId != 0)
+            {
+                await cleanup.ApiUserSessions.Where(item => item.UserId == userId).ExecuteDeleteAsync();
+                await cleanup.ApiUserOperatingUnits.Where(item => item.ApiUserId == userId).ExecuteDeleteAsync();
+                await cleanup.ApiUsers.Where(item => item.Id == userId).ExecuteDeleteAsync();
+            }
+            await cleanup.Devices.Where(item => item.SerialNumber == meterSerial || item.SerialNumber == foreignSerial)
+                .ExecuteDeleteAsync();
+            await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
+            await cleanup.Tenants.Where(item => item.Id == tenantId || item.Id == foreignTenantId).ExecuteDeleteAsync();
+        }
+    }
+
+    private static Tenant NewTenant(string code, string name) => new()
+    {
+        Code = code, Name = name, Status = TenantStatus.Active, TimeZone = "UTC", CreatedAt = DateTime.UtcNow
+    };
+
+    private static async Task LoginAsync(HttpClient client, string username, string password)
+    {
+        using var login = await client.PostAsJsonAsync("/api/v1/auth/login", new { username, password });
+        Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+        using var json = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+            json.RootElement.GetProperty("accessToken").GetString());
+    }
+
+    private static string RequiredEnvironment(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value
+            ? value : throw new InvalidOperationException($"{name} must identify the isolated test environment.");
+
+    private static void ValidateTestTargets(string connectionString, string httpBase)
+    {
+        var parsed = new NpgsqlConnectionStringBuilder(connectionString);
+        Assert.Contains(parsed.Host, new[] { "127.0.0.1", "postgres-test" });
+        Assert.Equal(parsed.Host == "127.0.0.1" ? 55432 : 5432, parsed.Port);
+        Assert.Equal("mdm_test", parsed.Database);
+        Assert.Equal("mdm_test", parsed.Username);
+        Assert.Equal("mdm_test_only_password", parsed.Password);
+        var uri = new Uri(httpBase);
+        Assert.Contains(uri.Host, new[] { "127.0.0.1", "localhost", "worker-test" });
+        Assert.Contains(uri.Port, new[] { 5080, 25080, 25081 });
+    }
+}

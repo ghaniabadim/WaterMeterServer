@@ -399,6 +399,7 @@ namespace WorkerService
             host.MapUserEndpoints();
             host.MapOperatingUnitEndpoints();
             host.MapSubscriberEndpoints();
+            host.MapMeterEndpoints();
 
             using (var scope = host.Services.CreateScope())
             {

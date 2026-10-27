@@ -16,16 +16,6 @@ public static class CommandRequestEndpoints
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
 
-        api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
-        {
-            var accessScope = ApiAccessContext.Get(http);
-            var meters = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), accessScope)
-                .OrderBy(x => x.SerialNumber)
-                .Select(x => new MeterSummary(x.Id, x.SerialNumber, x.Status, x.LastSeenAt, x.HasPendingCommands))
-                .ToListAsync(ct);
-            return Results.Ok(meters);
-        });
-
         api.MapGet("/meters/{serialNumber}/requests", async (
             HttpContext http, string serialNumber, WaterMeterDbContext db, CancellationToken ct) =>
         {
@@ -196,7 +186,6 @@ public static class CommandRequestEndpoints
 
     public sealed record CreateCommandRequest(byte FunctionCode, List<CommandItem> Commands);
     public sealed record CommandItem(int CommandId, string? PayloadBase64);
-    public sealed record MeterSummary(long Id, string SerialNumber, short Status, Instant? LastSeenAt, bool HasPendingCommands);
     public sealed record CommandRequestSummary(long Id, byte FunctionCode, int CommandId, string Status,
         int AttemptCount, string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt, Instant? NextActionAt);
 }
