@@ -1,8 +1,8 @@
 namespace WaterMeterServer.Domain.Entities;
 
 /// <summary>
-/// A named capability explicitly assigned to a device model. Codes are stable API
-/// identifiers; optional values can be added by a later versioned schema if needed.
+/// A named capability explicitly assigned to a device model. Command capabilities use
+/// the stable form command.{read|write|record}.0xNNNN.
 /// </summary>
 public sealed class DeviceModelCapability
 {

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
 using NodaTime;
+using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
@@ -72,9 +73,26 @@ public sealed class CommandSubmissionService(WaterMeterDbContext db)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var device = await ApplyScope(db.Devices, accessScope)
+            .Include(x => x.DeviceModel)
+            .ThenInclude(x => x.Capabilities)
             .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, cancellationToken);
         if (device is null)
             return CommandSubmissionResult.NotFound;
+
+        var requiredMode = functionCode switch
+        {
+            0x04 => "read",
+            0x05 => "write",
+            0x07 or 0x08 => "record",
+            _ => throw new ArgumentOutOfRangeException(nameof(functionCode))
+        };
+        foreach (var command in commands)
+        {
+            var requiredCapability = DeviceModelCapabilityCodes.ForCommand(requiredMode, command.CommandId);
+            if (!device.DeviceModel.Capabilities.Any(capability => capability.Code == requiredCapability))
+                throw new ArgumentException(
+                    $"مدل کنتور قابلیت {requiredCapability} را ندارد.", nameof(commands));
+        }
 
         var requestedBy = accessScope?.UserId is long userId
             ? await db.ApiUsers.AsNoTracking().Where(user => user.Id == userId)

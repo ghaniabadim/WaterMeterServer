@@ -820,7 +820,11 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SmartAccepted'
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400':
+          description: درخواست نامعتبر است یا capability این عملیات برای مدل کنتور ثبت نشده است.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/firmware:
@@ -1120,6 +1124,7 @@ components:
         isProtocolSupported: { type: boolean, description: فقط پروفایل‌های پشتیبانی‌شده برای ثبت و انتخاب برگردانده می‌شوند }
         capabilities:
           type: array
+          description: شناسه‌های قابلیت ثبت‌شدهٔ مدل؛ برای فرمان‌ها قالب `command.{read|write|record}.0xNNNN` دارد و فرمان فقط در صورت وجود capability همان مدل پذیرفته می‌شود.
           items: { type: string, maxLength: 100 }
     MeterPage:
       type: object

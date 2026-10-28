@@ -78,6 +78,12 @@ public sealed class MeterApiTests
                 Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
                 Assert.Equal("iranian-electromagnetic-v0.3", model.GetProperty("protocolProfileCode").GetString());
                 Assert.True(model.GetProperty("isProtocolSupported").GetBoolean());
+                var capabilities = model.GetProperty("capabilities").EnumerateArray()
+                    .Select(item => item.GetString()).ToArray();
+                Assert.Equal(33, capabilities.Length);
+                Assert.Contains("command.read.0x70F2", capabilities);
+                Assert.Contains("command.write.0x70DA", capabilities);
+                Assert.DoesNotContain("command.write.0x70F2", capabilities);
             }
             using (var unknownModel = await admin.PostAsJsonAsync("/api/v1/meters", new
             {

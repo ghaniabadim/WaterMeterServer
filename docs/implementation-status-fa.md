@@ -366,4 +366,12 @@
 - adapter همان `FrameParser` و `ProtocolBuilder` موجود را ارائه می‌دهد؛ مسیر TCP و `FrameDispatcher` هر دو سرویس‌های parse/build را از adapter resolve می‌کنند. الگوریتم یا wire format تغییر نکرده است. سازوکار انتخاب پروتکل اولتراسونیک پیش از handshake هنوز باز است و این registry به‌تنهایی پشتیبانی آن را اعلام نمی‌کند.
 - آزمون‌ها: کل `WaterMeterServer.Protocol.Tests`، شامل آزمون‌های جدید registry و مقایسهٔ parse با vector رسمی و build با vector مرجع فریم firmware، **۱۸۲ از ۱۸۲ موفق**؛ WorkerService build با **۰ هشدار و ۰ خطا**.
 - آزمون registry برای پروفایل ناشناخته و ثبت تکراری، خطای صریح را تأیید می‌کند. هیچ profile یا capability اولتراسونیک اضافه نشده است.
-- کارهای باز معماری: انتخاب adapter دستگاه در سامانهٔ چندپروفایلی پس از تعیین سیگنال معتبر handshake؛ capability mapping فقط با سند مرجع؛ مدل ارتباطی Gateway/DCU/ماژول؛ آزمون عملی کنتور واقعی.
+- کارهای باز معماری: انتخاب adapter دستگاه در سامانهٔ چندپروفایلی پس از تعیین سیگنال معتبر handshake؛ مدل ارتباطی Gateway/DCU/ماژول؛ آزمون عملی کنتور واقعی. نگاشت capabilityهای فرمان مدل V0.3 در به‌روزرسانی بعدی همین سند آمده است.
+
+## به‌روزرسانی ۲۸ اکتبر ۲۰۲۶ — capabilityهای فرمان مدل الکترومغناطیسی
+
+- شاخهٔ مرحله: `architecture/electromagnetic-meter-capabilities`، بر پایهٔ `architecture/electromagnetic-protocol-adapter`.
+- capability فرمان با شناسهٔ پایدار `command.{read|write|record}.0xNNNN` تعریف شد. migration جدید ۳۳ ترکیب read/write/record موجود در کاتالوگ فرمان فعلی را فقط به مدل عمومی الکترومغناطیسی V0.3 می‌دهد؛ برای مدل‌های دیگر چیزی فرض نمی‌شود.
+- هنگام ثبت فرمان، قابلیت مدلِ همان کنتور دوباره در دیتابیس خوانده و بررسی می‌شود. کاتالوگ API همچنان نمای کلی را نشان می‌دهد، اما نبود capability در مدل باعث رد درخواست پیش از ثبت در صف می‌شود. پاسخ‌های مدل/کنتور همان capabilityهای ذخیره‌شده را عرضه می‌کنند.
+- مرجع رفتار اجرایی، اشیاء و modeهای پیاده‌سازی‌شده در `CommandObjectCatalog` است؛ مرجع توضیحات داده و ویژگی‌های Remote، فایل Word پروتکل V0.3 با تقدم بر XLSX است. اختلاف‌های مستند قبلی دربارهٔ 70F4/70F5 بدون تغییر مجوز نوشته باقی مانده‌اند؛ capabilityهای درج‌شده صرفاً modeهای فعلی API را بیان می‌کنند.
+- آزمون‌های این مرحله migration/seed مدل پیش‌فرض و رد فرمان برای مدل بدون capability را با PostgreSQL disposable بررسی می‌کنند. هیچ فریم شبکه‌ای، parser، adapter، retry یا رفتار TCP در این مرحله تغییر نمی‌کند.

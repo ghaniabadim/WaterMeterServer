@@ -200,6 +200,12 @@ public sealed class PostgresMigrationIntegrationTests
                 "SELECT count(*) FROM devices d JOIN device_models m ON m.\"Id\"=d.\"DeviceModelId\" " +
                 "WHERE d.\"SerialNumber\"='migration-upgrade-preserved-device' " +
                 "AND m.\"Code\"='electromagnetic-generic-v03' AND m.\"ProtocolProfileCode\"='iranian-electromagnetic-v0.3'"));
+            Assert.Equal(33L, await ScalarLong(connection,
+                "SELECT count(*) FROM device_model_capabilities WHERE \"DeviceModelId\"=1 AND \"Code\" LIKE 'command.%'"));
+            Assert.Equal(1L, await ScalarLong(connection,
+                "SELECT count(*) FROM device_model_capabilities WHERE \"DeviceModelId\"=1 AND \"Code\"='command.write.0x70DA'"));
+            Assert.Equal(0L, await ScalarLong(connection,
+                "SELECT count(*) FROM device_model_capabilities WHERE \"DeviceModelId\"=1 AND \"Code\"='command.write.0x70F2'"));
             Assert.Equal(1L, await ScalarLong(connection,
                 "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname='IX_telemetry_records_ReportId'"));
         }
@@ -934,6 +940,57 @@ public sealed class PostgresMigrationIntegrationTests
             await cleanup.DeviceCommandLogs.Where(x => x.DeviceId == deviceId).ExecuteDeleteAsync();
             await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
             await cleanup.ApiUsers.Where(x => x.Id == requesterId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Command_submission_is_rejected_when_model_does_not_declare_the_capability()
+    {
+        var serial = $"capability-gate-{Guid.NewGuid():N}";
+        var modelCode = $"capability-gate-model-{Guid.NewGuid():N}";
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var model = new DeviceModel
+            {
+                Code = modelCode,
+                Name = "Capability gate test model",
+                TechnologyCode = "test",
+                ProtocolProfileCode = "test-profile",
+                IsActive = true,
+                IsProtocolSupported = true
+            };
+            seed.DeviceModels.Add(model);
+            await seed.SaveChangesAsync();
+            var device = new Device
+            {
+                SerialNumber = serial,
+                Status = (short)DeviceStatus.Active,
+                DeviceModelId = model.Id
+            };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            await using var db = new WaterMeterDbContext(CreateOptions());
+            var service = new WaterMeterServer.Application.Services.CommandSubmissionService(db);
+            var error = await Assert.ThrowsAsync<ArgumentException>(() => service.SubmitAsync(
+                serial, 0x04,
+                [new WaterMeterServer.Application.Services.CommandSubmissionItem(0x70F2, Array.Empty<byte>())],
+                CancellationToken.None));
+            Assert.Contains("command.read.0x70F2", error.Message, StringComparison.Ordinal);
+            Assert.Equal(0, await db.DeviceCommandLogs.CountAsync(item => item.DeviceId == deviceId));
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.DeviceCommandLogs.Where(item => item.DeviceId == deviceId).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(item => item.Id == deviceId).ExecuteDeleteAsync();
+            await cleanup.DeviceModels.Where(item => item.Code == modelCode).ExecuteDeleteAsync();
         }
     }
 
