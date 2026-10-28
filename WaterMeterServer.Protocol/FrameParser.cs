@@ -6,7 +6,7 @@ using WaterMeterServer.Domain.Interfaces;
 
 namespace WaterMeterServer.Protocol
 {
-    public sealed class FrameParser
+    public sealed class FrameParser : IProtocolFrameParser
     {
         private const int MinimumFrameLength = 10;
         private const int DefaultMaximumFrameLength = 4_096;

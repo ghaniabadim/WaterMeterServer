@@ -80,6 +80,10 @@ namespace WorkerService
             var maximumFrameLengthBytes = builder.Configuration.GetValue<int?>("Protocol:MaxFrameLengthBytes") ?? 4096;
             if (maximumFrameLengthBytes is < 256 or > ushort.MaxValue)
                 throw new InvalidOperationException("Protocol:MaxFrameLengthBytes must be between 256 and 65535.");
+            var protocolProfileCode = builder.Configuration["Protocol:ProfileCode"] ??
+                IranianElectromagneticV03Adapter.ProfileCode;
+            if (string.IsNullOrWhiteSpace(protocolProfileCode))
+                throw new InvalidOperationException("Protocol:ProfileCode must not be empty.");
             var tcpMaxBufferedBytes = builder.Configuration.GetValue<int?>("TcpServer:MaxBufferedBytes") ?? 65536;
             if (tcpMaxBufferedBytes < maximumFrameLengthBytes + tcpReadBufferBytes || tcpMaxBufferedBytes > 8 * 1024 * 1024)
                 throw new InvalidOperationException("TcpServer:MaxBufferedBytes must fit MaxFrameLengthBytes plus ReadBufferBytes and be at most 8388608.");
@@ -180,7 +184,12 @@ namespace WorkerService
             builder.Services.AddSingleton(sp => new FrameParser(
                 sp.GetRequiredService<ICryptoService>(),
                 maximumFrameLengthBytes));
-            builder.Services.AddSingleton<IProtocolBuilder, ProtocolBuilder>();
+            builder.Services.AddSingleton<ProtocolBuilder>();
+            builder.Services.AddSingleton<IMeterProtocolAdapter, IranianElectromagneticV03Adapter>();
+            builder.Services.AddSingleton<IMeterProtocolAdapterRegistry, MeterProtocolAdapterRegistry>();
+            builder.Services.AddSingleton<IProtocolBuilder>(sp => sp
+                .GetRequiredService<IMeterProtocolAdapterRegistry>()
+                .GetRequired(protocolProfileCode).FrameBuilder);
 
             // 4. سرویس‌های لایه اپلیکیشن
             builder.Services.AddSingleton<FrameDispatcher>();
@@ -192,7 +201,8 @@ namespace WorkerService
             builder.Services.AddSingleton(sp =>
                 new TcpServer(
                     tcpPort,
-                    sp.GetRequiredService<FrameParser>(),
+                    sp.GetRequiredService<IMeterProtocolAdapterRegistry>()
+                        .GetRequired(protocolProfileCode).FrameParser,
                     sp.GetRequiredService<FrameDispatcher>(),
                     sp.GetRequiredService<ILogger<TcpServer>>(),
                     sp.GetRequiredService<LogQueue>(),

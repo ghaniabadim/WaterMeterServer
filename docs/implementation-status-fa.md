@@ -356,5 +356,14 @@
 - capabilityها عمداً seed نشده‌اند؛ تا وقتی نگاشتشان به مرجع معتبر تأیید نشود، API فهرست خالی می‌دهد. این کار ادعای پشتیبانی نادرست نمی‌سازد.
 - اعتبارسنجی: build سرویس Worker و پروژهٔ E2E با ۰ هشدار/خطا؛ آزمون snapshot و سه آزمون migration (schema، ارتقای legacy، ایمنی migration) در PostgreSQL disposable چهار از چهار موفق؛ آزمون E2E ثبت/فهرست/انتساب tenant و رد پروفایل پشتیبانی‌نشده یک از یک موفق. readiness محلی HTTP 200 بود.
 - یک خطای tracking در ثبت کنتور رفع شد: مدل خوانده‌شدهٔ `AsNoTracking` پیش از اتصال به دستگاه attach می‌شود تا EF دوباره پروفایل را درج نکند.
-- registry/adapter مستقل هنوز پیاده نشده و parser/builder فعلی همان الکترومغناطیسی V0.3 است. آزمون adapter و اثبات عدم تغییر رفتار wire، capability mapping معتبر و مدل Gateway/DCU/ماژول ارتباطی همچنان کارهای باز هستند. اولتراسونیک فقط بعد از دریافت مرجع پروتکل اضافه خواهد شد.
+- در این تاریخ registry/adapter مستقل هنوز پیاده نشده بود؛ به‌روزرسانی ۲۸ اکتبر پیاده‌سازی آن را ثبت می‌کند. parser/builder فعلی همان الکترومغناطیسی V0.3 است.
 - محیط اجرای این اعتبارسنجی فقط Compose/PostgreSQL disposable محلی و Worker روی loopback بود؛ هیچ VPS یا دیتابیس عملیاتی استفاده نشد.
+
+## به‌روزرسانی ۲۸ اکتبر ۲۰۲۶ — مرز registry/adapter پروتکل
+
+- شاخه: `architecture/electromagnetic-protocol-adapter`؛ بر پایهٔ `architecture/device-model-capability-schema`.
+- قرارداد `IMeterProtocolAdapter`، interface جداگانهٔ `IProtocolFrameParser`، registry با resolve دقیق بر اساس `ProtocolProfileCode` و adapter `iranian-electromagnetic-v0.3` اضافه شد. انتخاب listener از `Protocol:ProfileCode` است؛ مقدار پیش‌فرض V0.3 فعلی است و پروفایل ثبت‌نشده با خطای روشن رد می‌شود.
+- adapter همان `FrameParser` و `ProtocolBuilder` موجود را ارائه می‌دهد؛ مسیر TCP و `FrameDispatcher` هر دو سرویس‌های parse/build را از adapter resolve می‌کنند. الگوریتم یا wire format تغییر نکرده است. سازوکار انتخاب پروتکل اولتراسونیک پیش از handshake هنوز باز است و این registry به‌تنهایی پشتیبانی آن را اعلام نمی‌کند.
+- آزمون‌ها: کل `WaterMeterServer.Protocol.Tests`، شامل آزمون‌های جدید registry و مقایسهٔ parse با vector رسمی و build با vector مرجع فریم firmware، **۱۸۲ از ۱۸۲ موفق**؛ WorkerService build با **۰ هشدار و ۰ خطا**.
+- آزمون registry برای پروفایل ناشناخته و ثبت تکراری، خطای صریح را تأیید می‌کند. هیچ profile یا capability اولتراسونیک اضافه نشده است.
+- کارهای باز معماری: انتخاب adapter دستگاه در سامانهٔ چندپروفایلی پس از تعیین سیگنال معتبر handshake؛ capability mapping فقط با سند مرجع؛ مدل ارتباطی Gateway/DCU/ماژول؛ آزمون عملی کنتور واقعی.

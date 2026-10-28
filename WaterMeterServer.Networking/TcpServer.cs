@@ -22,7 +22,7 @@ namespace WaterMeterServer.Networking
     public class TcpServer
     {
         private readonly int _port;
-        private readonly FrameParser _parser;
+        private readonly IProtocolFrameParser _parser;
         private readonly ILogger<TcpServer> _logger;
         private readonly FrameDispatcher _dispatcher;
         private readonly LogQueue _logQueue;
@@ -38,7 +38,7 @@ namespace WaterMeterServer.Networking
 
         public TcpServer(
             int port,
-            FrameParser parser,
+            IProtocolFrameParser parser,
             FrameDispatcher dispatcher,
             ILogger<TcpServer> logger,
             LogQueue logQueue,
