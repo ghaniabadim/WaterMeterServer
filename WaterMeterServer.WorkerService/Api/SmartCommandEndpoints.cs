@@ -17,28 +17,72 @@ namespace WorkerService.Api;
 public static class SmartCommandEndpoints
 {
     private static IReadOnlyList<CommandObjectDefinition> Objects => CommandObjectCatalog.Objects;
+    private static readonly IReadOnlyList<CommandCatalogOperation> Operations =
+    [
+        new("read", "خواندن داده", ProtocolConstants.FunCodeReadData, "read"),
+        new("write", "نوشتن داده", ProtocolConstants.FunCodeWriteData, "write"),
+        new("readByStartTime", "خواندن از زمان شروع", ProtocolConstants.FunCodeReadRecordsByTime, "record"),
+        new("readByRecords", "خواندن تعداد رکورد اخیر", ProtocolConstants.FunCodeReadRecentRecords, "record"),
+        new("firmware", "ارتقای فریمور", ProtocolConstants.FunCodeDataDistribution, null)
+    ];
 
     public static IEndpointRouteBuilder MapSmartCommandEndpoints(this IEndpointRouteBuilder endpoints)
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
 
-        api.MapGet("/command-catalog", () => Results.Ok(new
+        api.MapGet("/command-catalog", async (
+            HttpContext http, WaterMeterDbContext db, string? serialNumber, CancellationToken ct) =>
         {
-            operations = new[]
+            HashSet<string>? capabilityCodes = null;
+            bool supportsFirmware = true;
+            if (serialNumber is not null)
             {
-                new { name = "read", title = "خواندن داده", functionCode = ProtocolConstants.FunCodeReadData },
-                new { name = "write", title = "نوشتن داده", functionCode = ProtocolConstants.FunCodeWriteData },
-                new { name = "readByStartTime", title = "خواندن از زمان شروع", functionCode = ProtocolConstants.FunCodeReadRecordsByTime },
-                new { name = "readByRecords", title = "خواندن تعداد رکورد اخیر", functionCode = ProtocolConstants.FunCodeReadRecentRecords },
-                new { name = "firmware", title = "ارتقای فریمور", functionCode = ProtocolConstants.FunCodeDataDistribution }
-            },
-            objects = Objects.Select(x => new
+                var serial = serialNumber.Trim();
+                if (serial.Length is < 1 or > 34 || !serial.All(char.IsAsciiDigit))
+                    return Results.BadRequest(new { message = "serialNumber باید ۱ تا ۳۴ رقم باشد." });
+
+                var scope = ApiAccessContext.Get(http);
+                var meter = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope)
+                    .Include(device => device.DeviceModel)
+                    .ThenInclude(model => model.Capabilities)
+                    .SingleOrDefaultAsync(device => device.SerialNumber == serial, ct);
+                if (meter is null)
+                    return Results.NotFound(new { message = "کنتور در محدودهٔ دسترسی پیدا نشد." });
+
+                capabilityCodes = meter.DeviceModel.Capabilities
+                    .Select(capability => capability.Code).ToHashSet(StringComparer.Ordinal);
+                supportsFirmware = meter.DeviceModel.IsProtocolSupported;
+            }
+
+            var objects = Objects.Select(definition => new
+                {
+                    Definition = definition,
+                    Modes = definition.Modes.Split(',').Where(mode => capabilityCodes is null ||
+                        capabilityCodes.Contains(DeviceModelCapabilityCodes.ForCommand(mode, definition.Id))).ToArray()
+                })
+                .Where(item => item.Modes.Length > 0)
+                .ToArray();
+            var availableModes = objects.SelectMany(item => item.Modes).ToHashSet(StringComparer.Ordinal);
+
+            return Results.Ok(new
             {
-                x.Name, x.Title, objectId = $"0x{x.Id:X4}", x.Id, modes = x.Modes.Split(','),
-                x.PayloadLength, x.ValueType, x.AllowedValues, schema = DescribeInputSchema(x)
-            })
-        }));
+                operations = Operations.Where(operation => operation.CapabilityMode is null
+                        ? supportsFirmware
+                        : capabilityCodes is null || availableModes.Contains(operation.CapabilityMode))
+                    .Select(operation => new
+                    {
+                        name = operation.Name, title = operation.Title, functionCode = operation.FunctionCode
+                    }),
+                objects = objects.Select(item => new
+                {
+                    item.Definition.Name, item.Definition.Title,
+                    objectId = $"0x{item.Definition.Id:X4}", item.Definition.Id,
+                    modes = item.Modes, item.Definition.PayloadLength, item.Definition.ValueType,
+                    item.Definition.AllowedValues, schema = DescribeInputSchema(item.Definition)
+                })
+            });
+        });
 
         api.MapPost("/meters/{serialNumber}/commands", async (
             HttpRequest http, string serialNumber, SmartCommandRequest request,
@@ -319,4 +363,7 @@ public static class SmartCommandEndpoints
 
     public sealed record CommandInputSchema(string Field, string Type, string? Format, int PayloadLength,
         int? Minimum, int? Maximum, string[]? AllowedValues, bool PayloadBase64Allowed, string Description);
+
+    private sealed record CommandCatalogOperation(string Name, string Title, byte FunctionCode,
+        string? CapabilityMode);
 }

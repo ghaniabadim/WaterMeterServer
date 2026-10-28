@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NodaTime;
+using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Persistence;
@@ -27,6 +28,7 @@ public sealed class MeterApiTests
         string tenantCode = $"api-meter-{suffix}";
         string foreignTenantCode = $"api-meter-other-{suffix}";
         string unsupportedModelCode = $"future-profile-{suffix}";
+        string limitedModelCode = $"limited-electromagnetic-{suffix}";
         string readerName = $"meter-reader-{suffix}";
         string readerPassword = "test-meter-reader-password-1";
         string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
@@ -56,10 +58,27 @@ public sealed class MeterApiTests
                 IsActive = true,
                 IsProtocolSupported = false
             });
+            var limitedModel = new DeviceModel
+            {
+                Code = limitedModelCode,
+                Name = "Limited electromagnetic test model",
+                TechnologyCode = "electromagnetic",
+                ProtocolProfileCode = "iranian-electromagnetic-v0.3",
+                IsActive = true,
+                IsProtocolSupported = true
+            };
+            db.DeviceModels.Add(limitedModel);
+            await db.SaveChangesAsync();
+            db.DeviceModelCapabilities.Add(new DeviceModelCapability
+            {
+                DeviceModelId = limitedModel.Id,
+                Code = DeviceModelCapabilityCodes.ForCommand("read", 0x70F2)
+            });
             db.Devices.Add(new Device
             {
                 SerialNumber = foreignSerial, TenantId = foreignTenantId,
-                Status = (short)DeviceStatus.Active
+                Status = (short)DeviceStatus.Active,
+                DeviceModelId = limitedModel.Id
             });
             await db.SaveChangesAsync();
             unitId = unit.Id;
@@ -73,7 +92,8 @@ public sealed class MeterApiTests
             {
                 Assert.Equal(HttpStatusCode.OK, models.StatusCode);
                 using var json = JsonDocument.Parse(await models.Content.ReadAsStringAsync());
-                var model = Assert.Single(json.RootElement.EnumerateArray());
+                var model = Assert.Single(json.RootElement.EnumerateArray(), item =>
+                    item.GetProperty("code").GetString() == "electromagnetic-generic-v03");
                 Assert.Equal("electromagnetic-generic-v03", model.GetProperty("code").GetString());
                 Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
                 Assert.Equal("iranian-electromagnetic-v0.3", model.GetProperty("protocolProfileCode").GetString());
@@ -106,6 +126,21 @@ public sealed class MeterApiTests
                 var apn = Assert.Single(objects, item => item.GetProperty("id").GetInt32() == 0x2012);
                 Assert.Equal("ascii", apn.GetProperty("schema").GetProperty("format").GetString());
                 Assert.Equal(32, apn.GetProperty("schema").GetProperty("payloadLength").GetInt32());
+            }
+            using (var limitedCatalog = await admin.GetAsync(
+                       $"/api/v1/command-catalog?serialNumber={foreignSerial}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, limitedCatalog.StatusCode);
+                using var json = JsonDocument.Parse(await limitedCatalog.Content.ReadAsStringAsync());
+                var objects = json.RootElement.GetProperty("objects").EnumerateArray().ToArray();
+                var onlySupportedObject = Assert.Single(objects);
+                Assert.Equal(0x70F2, onlySupportedObject.GetProperty("id").GetInt32());
+                Assert.Equal(new[] { "read" }, onlySupportedObject.GetProperty("modes").EnumerateArray()
+                    .Select(item => item.GetString()).ToArray());
+                var operations = json.RootElement.GetProperty("operations").EnumerateArray()
+                    .Select(item => item.GetProperty("name").GetString()).ToArray();
+                Assert.Contains("read", operations);
+                Assert.DoesNotContain("write", operations);
             }
             using (var create = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
@@ -374,6 +409,9 @@ public sealed class MeterApiTests
                 Assert.Equal(HttpStatusCode.NotFound, foreignMonitoring.StatusCode);
             using (var foreignOperations = await reader.GetAsync($"/api/v1/meters/{foreignSerial}/operations"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignOperations.StatusCode);
+            using (var foreignCatalog = await reader.GetAsync(
+                       $"/api/v1/command-catalog?serialNumber={foreignSerial}"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignCatalog.StatusCode);
             using (var foreignList = await reader.GetAsync($"/api/v1/meters?search={foreignSerial}"))
             {
                 Assert.Equal(HttpStatusCode.OK, foreignList.StatusCode);
@@ -392,7 +430,8 @@ public sealed class MeterApiTests
             }
             await cleanup.Devices.Where(item => item.SerialNumber == meterSerial || item.SerialNumber == foreignSerial)
                 .ExecuteDeleteAsync();
-            await cleanup.DeviceModels.Where(item => item.Code == unsupportedModelCode).ExecuteDeleteAsync();
+            await cleanup.DeviceModels.Where(item => item.Code == unsupportedModelCode || item.Code == limitedModelCode)
+                .ExecuteDeleteAsync();
             await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             await cleanup.Tenants.Where(item => item.Id == tenantId || item.Id == foreignTenantId).ExecuteDeleteAsync();
         }
