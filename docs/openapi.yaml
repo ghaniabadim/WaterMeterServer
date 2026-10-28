@@ -739,6 +739,24 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/settings:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+    get:
+      tags: [Commands]
+      summary: آخرین تنظیمات خوانده‌شده و تأییدشدهٔ کنتور
+      description: فقط پاسخ موفق Function Code 4 را نمایش می‌دهد؛ دادهٔ رمز امنیتی و payload خام حذف می‌شوند. فعلاً enum، uint16 و متن ASCII شناخته‌شده ارائه می‌شوند. تنظیماتی که هنوز خوانده نشده‌اند یا decoder صریح ندارند در فهرست نیستند.
+      operationId: getMeterSettings
+      responses:
+        '200':
+          description: آخرین مقدار مشاهده‌شده برای هر شیء تنظیماتی پشتیبانی‌شده
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/MeterSetting' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/requests/{id}:
     parameters:
       - name: id
@@ -1414,6 +1432,16 @@ components:
             serialNumber: { type: string }
             requestPayload: { type: string, format: byte }
             responsePayload: { type: string, format: byte, nullable: true }
+    MeterSetting:
+      type: object
+      required: [objectId, name, title, value, valueType, observedAt]
+      properties:
+        objectId: { type: string, example: '0x70DA' }
+        name: { type: string }
+        title: { type: string }
+        value: { oneOf: [{ type: integer }, { type: string }] }
+        valueType: { type: string, enum: [enum, uint16, text] }
+        observedAt: { type: string, format: date-time }
     BatchAccepted:
       type: object
       properties:

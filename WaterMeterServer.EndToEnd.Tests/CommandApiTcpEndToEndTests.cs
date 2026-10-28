@@ -155,6 +155,7 @@ public sealed class CommandApiTcpEndToEndTests
         long otherRequestId;
         long otherFirmwareRequestId;
         long managedUserId = 0;
+        long e2eOperatingUnitId = 0;
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -182,11 +183,21 @@ public sealed class CommandApiTcpEndToEndTests
             otherTenant.Status = TenantStatus.Active;
             await db.SaveChangesAsync();
 
+            var operatingUnit = new OperatingUnit
+            {
+                TenantId = tenant.Id,
+                Name = $"Command API E2E {Guid.NewGuid():N}"
+            };
+            db.OperatingUnits.Add(operatingUnit);
+            await db.SaveChangesAsync();
+            e2eOperatingUnitId = operatingUnit.Id;
+
             var meter = new Device
             {
                 SerialNumber = meterId,
                 Status = (short)DeviceStatus.Active,
-                TenantId = tenant.Id
+                TenantId = tenant.Id,
+                OperatingUnitId = operatingUnit.Id
             };
             var otherMeter = new Device
             {
@@ -314,6 +325,18 @@ public sealed class CommandApiTcpEndToEndTests
             var token = loginJson.RootElement.GetProperty("accessToken").GetString();
             Assert.False(string.IsNullOrWhiteSpace(token));
             http.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+            await using (var scopeDb = new WaterMeterDbContext(options))
+            {
+                var apiUser = await scopeDb.ApiUsers.SingleAsync(user =>
+                    user.NormalizedUsername == username.Trim().ToUpperInvariant());
+                scopeDb.ApiUserOperatingUnits.Add(new ApiUserOperatingUnit
+                {
+                    ApiUserId = apiUser.Id,
+                    OperatingUnitId = e2eOperatingUnitId
+                });
+                await scopeDb.SaveChangesAsync();
+            }
 
             await using (var loginAuditDb = new WaterMeterDbContext(options))
             {
@@ -463,7 +486,7 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 Assert.Equal(HttpStatusCode.OK, metersResponse.StatusCode);
                 using var metersJson = JsonDocument.Parse(await metersResponse.Content.ReadAsStringAsync());
-                var serials = metersJson.RootElement.EnumerateArray()
+                var serials = metersJson.RootElement.GetProperty("items").EnumerateArray()
                     .Select(item => item.GetProperty("serialNumber").GetString())
                     .ToArray();
                 Assert.Contains(meterId, serials);
@@ -472,6 +495,8 @@ public sealed class CommandApiTcpEndToEndTests
 
             using (var foreignMeterRequests = await http.GetAsync($"/api/meters/{otherMeterId}/requests"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignMeterRequests.StatusCode);
+            using (var foreignMeterSettings = await http.GetAsync($"/api/meters/{otherMeterId}/settings"))
+                Assert.Equal(HttpStatusCode.NotFound, foreignMeterSettings.StatusCode);
             using (var foreignRequest = await http.GetAsync($"/api/requests/{otherRequestId}"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignRequest.StatusCode);
             using (var foreignFirmwareStatus = await http.GetAsync($"/api/firmware/{otherFirmwareRequestId}"))
@@ -558,6 +583,18 @@ public sealed class CommandApiTcpEndToEndTests
             Assert.Equal(completedAttempts[0].GetProperty("sequenceNumber").GetUInt16(),
                 completedAttempts[1].GetProperty("sequenceNumber").GetUInt16());
             Assert.Equal("Sent", completedAttempts[1].GetProperty("outcome").GetString());
+
+            using (var settingsResponse = await http.GetAsync($"/api/v1/meters/{meterId}/settings"))
+            {
+                Assert.Equal(HttpStatusCode.OK, settingsResponse.StatusCode);
+                var settingsBody = await settingsResponse.Content.ReadAsStringAsync();
+                Assert.DoesNotContain("responsePayload", settingsBody);
+                using var settingsJson = JsonDocument.Parse(settingsBody);
+                var valveSetting = settingsJson.RootElement.EnumerateArray()
+                    .Single(item => item.GetProperty("objectId").GetString() == "0x70DA");
+                Assert.Equal(1, valveSetting.GetProperty("value").GetInt32());
+                Assert.Equal("enum", valveSetting.GetProperty("valueType").GetString());
+            }
 
             http.DefaultRequestHeaders.Remove("Idempotency-Key");
             http.DefaultRequestHeaders.Add("Idempotency-Key", $"late-response-{Guid.NewGuid():N}");
@@ -709,8 +746,14 @@ public sealed class CommandApiTcpEndToEndTests
                 .ExecuteDeleteAsync();
             if (managedUserId != 0)
                 await db.ApiUsers.Where(user => user.Id == managedUserId).ExecuteDeleteAsync();
+            if (e2eOperatingUnitId != 0)
+                await db.ApiUserOperatingUnits
+                    .Where(assignment => assignment.OperatingUnitId == e2eOperatingUnitId)
+                    .ExecuteDeleteAsync();
             await db.Devices.Where(device => device.SerialNumber == meterId || device.SerialNumber == otherMeterId)
                 .ExecuteDeleteAsync();
+            if (e2eOperatingUnitId != 0)
+                await db.OperatingUnits.Where(unit => unit.Id == e2eOperatingUnitId).ExecuteDeleteAsync();
         }
     }
 

@@ -6,6 +6,7 @@ using NodaTime;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Application.Services;
 
 namespace WorkerService.Api;
 
@@ -39,6 +40,70 @@ public static class CommandRequestEndpoints
                     GetNextActionAt(x)))
                 .ToList();
             return Results.Ok(requests);
+        });
+
+        api.MapGet("/meters/{serialNumber}/settings", async (
+            HttpContext http, string serialNumber, WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            var accessScope = ApiAccessContext.Get(http);
+            var device = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), accessScope)
+                .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
+            if (device is null)
+                return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
+
+            // Settings are surfaced only from successful, confirmed data reads. Raw
+            // protocol payloads and the security key object are never exposed here.
+            var reads = await db.DeviceCommandLogs.AsNoTracking()
+                .Where(x => x.DeviceId == device.Id && x.FunctionCode == 0x04 &&
+                    x.Status == DeviceCommandStatus.Succeeded && x.ResponsePayload != null)
+                .OrderByDescending(x => x.RespondedAt)
+                .Take(500)
+                .Select(x => new { x.CommandId, x.ResponsePayload, x.RespondedAt })
+                .ToListAsync(ct);
+
+            var latestByObject = new Dictionary<int, object>();
+            foreach (var read in reads)
+            {
+                if (latestByObject.ContainsKey(read.CommandId) || read.RespondedAt is null ||
+                    read.CommandId == 0x0067 || read.ResponsePayload is not { Length: >= 15 } payload ||
+                    payload[8] != 0x84 || payload[11] != 1)
+                    continue;
+
+                var definition = CommandObjectCatalog.Find(null, read.CommandId);
+                if (definition is null || definition.ValueType is not ("enum" or "uint16" or "text") ||
+                    payload[12] != (byte)(read.CommandId >> 8) || payload[13] != (byte)read.CommandId)
+                    continue;
+
+                var expectedLength = definition.ValueType switch
+                {
+                    "enum" => 1,
+                    "uint16" => 2,
+                    "text" => definition.PayloadLength,
+                    _ => 0
+                };
+                if (expectedLength == 0 || payload.Length != 14 + expectedLength)
+                    continue;
+
+                var rawValue = payload.AsSpan(14, expectedLength);
+                object value = definition.ValueType switch
+                {
+                    "enum" => (int)rawValue[0],
+                    "uint16" => System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(rawValue),
+                    "text" => System.Text.Encoding.ASCII.GetString(rawValue).Trim('\0', ' '),
+                    _ => throw new InvalidOperationException("Unsupported setting value type.")
+                };
+                latestByObject.Add(read.CommandId, new
+                {
+                    objectId = $"0x{read.CommandId:X4}",
+                    name = definition.Name,
+                    title = definition.Title,
+                    value,
+                    valueType = definition.ValueType,
+                    observedAt = read.RespondedAt.Value
+                });
+            }
+
+            return Results.Ok(latestByObject.Values.ToArray());
         });
 
         api.MapGet("/requests/{id:long}", async (
