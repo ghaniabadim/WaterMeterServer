@@ -390,3 +390,12 @@
 - فعلاً فقط `enum`، `uint16` و متن ASCII با طول تعریف‌شده در کاتالوگ decode می‌شوند. پاسخ ردشده، خراب، ناقص، نوع ناشناخته و شیء کلید امنیتی `0x0067` عرضه نمی‌شود؛ payload خام پروتکل نیز در پاسخ این endpoint نیست.
 - این نسخه از تاریخچهٔ فرمان موفق به‌عنوان منبع آخرین مقدار استفاده می‌کند و schema/cache مستقل برای تنظیمات، freshness policy، واحدها/معنای بومی enumها و decoder تمام objectهای V0.3 ندارد؛ بنابراین مرحلهٔ تنظیمات همچنان پایه‌ای است.
 - آزمون E2E به پاسخ تأییدشدهٔ شیر و 404 برای کنتور خارج از Tenant افزوده شد. fixture آزمون واحد بهره‌برداری و عضویت کاربر را تنظیم می‌کند تا با محدودسازی منطقه‌ای موجود سازگار باشد؛ فهرست کنتورها نیز به envelope فعلی `items` تکیه می‌کند. WorkerService و پروژهٔ E2E هر دو build شدند (۰ warning، ۰ error)، OpenAPI YAML parse شد و آزمون هدفمند Compose با PostgreSQL/Worker ایزوله **۱/۱ موفق** شد. محیط موقت و volumeهای مختص اجرا پس از آزمون حذف شدند.
+
+## به‌روزرسانی ۲۸ اکتبر ۲۰۲۶ — cache مستقل تنظیمات و decoderهای صریح
+
+- شاخهٔ مرحله: `api/meter-settings-snapshot-cache`، بر پایهٔ `api/meter-settings-readable-state`.
+- جدول مستقل `device_setting_snapshots` با کلید مرکب کنتور/شناسهٔ شیء اضافه شد. فقط پاسخ read موفق و منطبق cache را upsert می‌کند؛ payload اصلی، نوع decodeشده، JSON مقدار و زمان مشاهده ذخیره می‌شوند. `/meters/{serialNumber}/settings` اکنون از همین cache می‌خواند و به اسکن تاریخچهٔ فرمان وابسته نیست.
+- decoderهای صریح برای ساعت BCD، مقصد IPv4/port، ماسک رفتار، فاصلهٔ freeze، زمان شروع بارگذاری، DST، حالت شیر، ضریب پیک و متن ASCII با طول ثابت اضافه شدند. کلید امنیتی `0067H` ذخیره/نمایش داده نمی‌شود. بیت‌های رزروشدهٔ ماسک فقط به‌شکل hex گزارش می‌شوند؛ واحد interval در `B061H` تعیین نشده و فقط `intervalCode` حفظ می‌شود. اشیای فاقد decoder صریح فعلاً snapshot نمی‌شوند.
+- اعتبارسنجی: WorkerService build با ۰ warning/error؛ آزمون decoder **۱۰/۱۰**؛ آزمون E2E هدفمند Compose با PostgreSQL/Worker تازه **۱/۱** (migration، ذخیره snapshot، پاسخ API، tenant boundary)؛ OpenAPI parse و `git diff --check`.
+- در اجرای E2E یک mismatch نوع پارامتر Npgsql پیدا و اصلاح شد. سپس اجرای clean روی volume تازه سبز شد. Compose و volumeهای صرفاً آزمایشی پس از بررسی جمع شدند.
+- باقی‌مانده: decoder برای همهٔ objectهای تنظیماتی و مقادیر composite، تعریف واحد/نمایش انسانی کامل، cache invalidation/تازگی قراردادی، و سیاست نگه‌داری snapshotها.

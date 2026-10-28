@@ -592,8 +592,19 @@ public sealed class CommandApiTcpEndToEndTests
                 using var settingsJson = JsonDocument.Parse(settingsBody);
                 var valveSetting = settingsJson.RootElement.EnumerateArray()
                     .Single(item => item.GetProperty("objectId").GetString() == "0x70DA");
-                Assert.Equal(1, valveSetting.GetProperty("value").GetInt32());
                 Assert.Equal("enum", valveSetting.GetProperty("valueType").GetString());
+                Assert.Equal(1, valveSetting.GetProperty("value").GetProperty("code").GetInt32());
+                Assert.Equal("Lock Open (Valve Closed)",
+                    valveSetting.GetProperty("value").GetProperty("label").GetString());
+            }
+            await using (var settingsDb = new WaterMeterDbContext(options))
+            {
+                var cachedValve = await settingsDb.DeviceSettingSnapshots.AsNoTracking()
+                    .Include(snapshot => snapshot.Device)
+                    .SingleAsync(snapshot => snapshot.Device.SerialNumber == meterId &&
+                        snapshot.CommandId == 0x70DA);
+                Assert.Equal(new byte[] { 0x01 }, cachedValve.RawValue);
+                Assert.Contains("Lock Open", cachedValve.ValueJson, StringComparison.Ordinal);
             }
 
             http.DefaultRequestHeaders.Remove("Idempotency-Key");

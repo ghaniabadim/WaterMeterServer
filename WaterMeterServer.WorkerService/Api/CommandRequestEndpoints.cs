@@ -6,7 +6,7 @@ using NodaTime;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Infrastructure.Persistence;
-using WaterMeterServer.Application.Services;
+using System.Text.Json;
 
 namespace WorkerService.Api;
 
@@ -51,59 +51,27 @@ public static class CommandRequestEndpoints
             if (device is null)
                 return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
 
-            // Settings are surfaced only from successful, confirmed data reads. Raw
-            // protocol payloads and the security key object are never exposed here.
-            var reads = await db.DeviceCommandLogs.AsNoTracking()
-                .Where(x => x.DeviceId == device.Id && x.FunctionCode == 0x04 &&
-                    x.Status == DeviceCommandStatus.Succeeded && x.ResponsePayload != null)
-                .OrderByDescending(x => x.RespondedAt)
-                .Take(500)
-                .Select(x => new { x.CommandId, x.ResponsePayload, x.RespondedAt })
+            // This endpoint reads a dedicated upserted snapshot, never command history
+            // or raw protocol payloads. The security-key object is excluded by decoder.
+            var snapshots = await db.DeviceSettingSnapshots.AsNoTracking()
+                .Where(x => x.DeviceId == device.Id)
+                .OrderBy(x => x.CommandId)
+                .Select(x => new { x.CommandId, x.ValueType, x.ValueJson, x.ObservedAt })
                 .ToListAsync(ct);
 
-            var latestByObject = new Dictionary<int, object>();
-            foreach (var read in reads)
+            return Results.Ok(snapshots.Select(snapshot =>
             {
-                if (latestByObject.ContainsKey(read.CommandId) || read.RespondedAt is null ||
-                    read.CommandId == 0x0067 || read.ResponsePayload is not { Length: >= 15 } payload ||
-                    payload[8] != 0x84 || payload[11] != 1)
-                    continue;
-
-                var definition = CommandObjectCatalog.Find(null, read.CommandId);
-                if (definition is null || definition.ValueType is not ("enum" or "uint16" or "text") ||
-                    payload[12] != (byte)(read.CommandId >> 8) || payload[13] != (byte)read.CommandId)
-                    continue;
-
-                var expectedLength = definition.ValueType switch
+                var definition = WaterMeterServer.Application.Services.CommandObjectCatalog.Find(null, snapshot.CommandId);
+                return new
                 {
-                    "enum" => 1,
-                    "uint16" => 2,
-                    "text" => definition.PayloadLength,
-                    _ => 0
+                    objectId = $"0x{snapshot.CommandId:X4}",
+                    name = definition?.Name ?? $"Object0x{snapshot.CommandId:X4}",
+                    title = definition?.Title ?? $"Object 0x{snapshot.CommandId:X4}",
+                    value = JsonSerializer.Deserialize<JsonElement>(snapshot.ValueJson),
+                    snapshot.ValueType,
+                    snapshot.ObservedAt
                 };
-                if (expectedLength == 0 || payload.Length != 14 + expectedLength)
-                    continue;
-
-                var rawValue = payload.AsSpan(14, expectedLength);
-                object value = definition.ValueType switch
-                {
-                    "enum" => (int)rawValue[0],
-                    "uint16" => System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(rawValue),
-                    "text" => System.Text.Encoding.ASCII.GetString(rawValue).Trim('\0', ' '),
-                    _ => throw new InvalidOperationException("Unsupported setting value type.")
-                };
-                latestByObject.Add(read.CommandId, new
-                {
-                    objectId = $"0x{read.CommandId:X4}",
-                    name = definition.Name,
-                    title = definition.Title,
-                    value,
-                    valueType = definition.ValueType,
-                    observedAt = read.RespondedAt.Value
-                });
-            }
-
-            return Results.Ok(latestByObject.Values.ToArray());
+            }).ToArray());
         });
 
         api.MapGet("/requests/{id:long}", async (

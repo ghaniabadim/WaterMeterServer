@@ -15,6 +15,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<TelemetryRecord> TelemetryRecords { get; set; }
         public DbSet<DeviceCommandLog> DeviceCommandLogs { get; set; }
         public DbSet<DeviceCommandAttempt> DeviceCommandAttempts { get; set; }
+        public DbSet<DeviceSettingSnapshot> DeviceSettingSnapshots { get; set; }
         public DbSet<DeviceAlarmSnapshot> DeviceAlarmSnapshots { get; set; }
         public DbSet<AlarmStatusLog> AlarmStatusLogs { get; set; }
         public DbSet<DeviceDailyFrozenSnapshot> DeviceDailyFrozenSnapshots { get; set; }
@@ -332,6 +333,19 @@ namespace WaterMeterServer.Infrastructure.Persistence
                     .WithMany(x => x.Attempts)
                     .HasForeignKey(x => x.DeviceCommandLogId)
                     .OnDelete(DeleteBehavior.Cascade);
+            });
+
+            modelBuilder.Entity<DeviceSettingSnapshot>(entity =>
+            {
+                entity.ToTable("device_setting_snapshots");
+                entity.HasKey(x => new { x.DeviceId, x.CommandId });
+                entity.Property(x => x.CommandId).HasColumnType("integer");
+                entity.Property(x => x.RawValue).HasColumnType("bytea").IsRequired();
+                entity.Property(x => x.ValueType).HasMaxLength(32).IsRequired();
+                entity.Property(x => x.ValueJson).HasColumnType("jsonb").IsRequired();
+                entity.HasIndex(x => x.ObservedAt);
+                entity.HasOne(x => x.Device).WithMany()
+                    .HasForeignKey(x => x.DeviceId).OnDelete(DeleteBehavior.Cascade);
             });
 
             modelBuilder.Entity<FirmwareUpgradeLog>(entity =>

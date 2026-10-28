@@ -622,6 +622,37 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.ToTable("device_command_attempts", (string)null);
                 });
 
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceSettingSnapshot", b =>
+                {
+                    b.Property<long>("DeviceId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("CommandId")
+                        .HasColumnType("integer");
+
+                    b.Property<Instant>("ObservedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<byte[]>("RawValue")
+                        .IsRequired()
+                        .HasColumnType("bytea");
+
+                    b.Property<string>("ValueJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ValueType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("DeviceId", "CommandId");
+
+                    b.HasIndex("ObservedAt");
+
+                    b.ToTable("device_setting_snapshots", (string)null);
+                });
+
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceCommandLog", b =>
                 {
                     b.Property<long>("Id")
@@ -1479,6 +1510,17 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("DeviceCommandLog");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceSettingSnapshot", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.Device", "Device")
+                        .WithMany()
+                        .HasForeignKey("DeviceId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Device");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.DeviceCommandLog", b =>

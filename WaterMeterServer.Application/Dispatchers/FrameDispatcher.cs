@@ -12,6 +12,7 @@ using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Application.Services;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Persistence;
 using WaterMeterServer.Protocol;
@@ -1132,6 +1133,22 @@ namespace WaterMeterServer.Application.Dispatchers
                 {
                     matchedCmd.Status = DeviceCommandStatus.Succeeded;
                     matchedCmd.ExecutionResult = await ParseAndApplyReadObject(objId, objectContent, device, db);
+                    if (device is not null &&
+                        DeviceSettingDecoder.TryDecode(objId, objectContent, out var decoded) && decoded is not null)
+                    {
+                        var settingCommandId = (int)objId;
+                        var snapshot = await db.DeviceSettingSnapshots.SingleOrDefaultAsync(
+                            item => item.DeviceId == device.Id && item.CommandId == settingCommandId);
+                        if (snapshot is null)
+                        {
+                            snapshot = new DeviceSettingSnapshot { DeviceId = device.Id, CommandId = objId };
+                            db.DeviceSettingSnapshots.Add(snapshot);
+                        }
+                        snapshot.RawValue = objectContent.ToArray();
+                        snapshot.ValueType = decoded.ValueType;
+                        snapshot.ValueJson = decoded.ValueJson;
+                        snapshot.ObservedAt = matchedCmd.RespondedAt ?? NodaTime.SystemClock.Instance.GetCurrentInstant();
+                    }
                 }
 
                 offset += len;

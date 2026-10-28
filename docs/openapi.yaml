@@ -745,7 +745,7 @@ paths:
     get:
       tags: [Commands]
       summary: آخرین تنظیمات خوانده‌شده و تأییدشدهٔ کنتور
-      description: فقط پاسخ موفق Function Code 4 را نمایش می‌دهد؛ دادهٔ رمز امنیتی و payload خام حذف می‌شوند. فعلاً enum، uint16 و متن ASCII شناخته‌شده ارائه می‌شوند. تنظیماتی که هنوز خوانده نشده‌اند یا decoder صریح ندارند در فهرست نیستند.
+      description: مقادیر از snapshot مستقلِ پاسخ موفق Function Code 4 می‌آیند؛ دادهٔ رمز امنیتی و payload خام حذف می‌شوند. فقط اشیایی که decoder صریح دارند ارائه می‌شوند. فیلدهای مقدار بر اساس valueType ساختار مشخص دارند.
       operationId: getMeterSettings
       responses:
         '200':
@@ -1439,8 +1439,10 @@ components:
         objectId: { type: string, example: '0x70DA' }
         name: { type: string }
         title: { type: string }
-        value: { oneOf: [{ type: integer }, { type: string }] }
-        valueType: { type: string, enum: [enum, uint16, text] }
+        value: { oneOf: [{ type: integer }, { type: string }, { type: object }] }
+        valueType:
+          type: string
+          enum: [date-time, ipv4-port, bit-mask, minutes, upload-schedule, daylight-saving, enum, uint16, text]
         observedAt: { type: string, format: date-time }
     BatchAccepted:
       type: object
