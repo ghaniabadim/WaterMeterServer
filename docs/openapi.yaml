@@ -439,6 +439,19 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/DeviceModel' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/communication-modules:
+    get:
+      tags: [Meters]
+      summary: فهرست ماژول‌های ارتباطی پشتیبانی‌شده برای کنتور الکترومغناطیسی
+      responses:
+        '200':
+          description: ماژول‌های ارتباطی؛ ماژول‌های سیم‌کارتی به ICCID نیاز دارند
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CommunicationModule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/meters:
     get:
       tags: [Meters]
@@ -510,6 +523,25 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Meter' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Meters]
+      summary: ویرایش مدل، وضعیت و ماژول ارتباطی کنتور الکترومغناطیسی
+      operationId: updateMeter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMeter' }
+      responses:
+        '200':
+          description: مشخصات پایهٔ کنتور به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: کاربر فقط‌خواندنی است }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/assignment:
     parameters:
@@ -1138,7 +1170,16 @@ components:
         installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }
+        communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
         model: { $ref: '#/components/schemas/DeviceModel' }
+    CommunicationModule:
+      type: object
+      required: [code, name, requiresSimIccid]
+      properties:
+        code: { type: string, enum: [2g, 4g, nb-iot] }
+        name: { type: string }
+        requiresSimIccid: { type: boolean }
     DeviceModel:
       type: object
       required: [code, name, technologyCode, protocolProfileCode, isProtocolSupported, capabilities]
@@ -1170,6 +1211,16 @@ components:
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
+        communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+    UpdateMeter:
+      type: object
+      required: [modelCode, status]
+      properties:
+        modelCode: { type: string, maxLength: 64, description: باید مدل الکترومغناطیسی پشتیبانی‌شده باشد }
+        status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
+        communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
     MeterAssignment:
       type: object
       required: [subscriptionId, operatingUnitId, installationLatitude, installationLongitude, installationAddress]

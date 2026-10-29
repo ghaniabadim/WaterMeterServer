@@ -106,6 +106,15 @@ public sealed class MeterApiTests
                 Assert.Contains("command.write.0x70DA", capabilities);
                 Assert.DoesNotContain("command.write.0x70F2", capabilities);
             }
+            using (var modules = await admin.GetAsync("/api/v1/communication-modules"))
+            {
+                Assert.Equal(HttpStatusCode.OK, modules.StatusCode);
+                using var json = JsonDocument.Parse(await modules.Content.ReadAsStringAsync());
+                Assert.Equal(new[] { "2g", "4g", "nb-iot" }, json.RootElement.EnumerateArray()
+                    .Select(item => item.GetProperty("code").GetString()).OrderBy(code => code).ToArray());
+                Assert.All(json.RootElement.EnumerateArray(), item =>
+                    Assert.True(item.GetProperty("requiresSimIccid").GetBoolean()));
+            }
             using (var unknownModel = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
                 serialNumber = $"9985{Random.Shared.NextInt64(100000000)}",
@@ -145,13 +154,16 @@ public sealed class MeterApiTests
             }
             using (var create = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
-                serialNumber = meterSerial, tenantCode, operatingUnitId = unitId
+                serialNumber = meterSerial, tenantCode, operatingUnitId = unitId,
+                communicationModuleCode = "4g", communicationIccid = "8986001234567890123"
             }))
             {
                 Assert.Equal(HttpStatusCode.Created, create.StatusCode);
                 using var json = JsonDocument.Parse(await create.Content.ReadAsStringAsync());
                 Assert.Equal(meterSerial, json.RootElement.GetProperty("serialNumber").GetString());
                 Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
+                Assert.Equal("4g", json.RootElement.GetProperty("communicationModuleCode").GetString());
+                Assert.Equal("8986001234567890123", json.RootElement.GetProperty("communicationIccid").GetString());
                 var model = json.RootElement.GetProperty("model");
                 Assert.Equal("electromagnetic-generic-v03", model.GetProperty("code").GetString());
                 Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
@@ -159,6 +171,32 @@ public sealed class MeterApiTests
                 Assert.True(model.GetProperty("isProtocolSupported").GetBoolean());
                 deviceId = json.RootElement.GetProperty("id").GetInt64();
             }
+
+            using (var missingIccid = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = $"9986{Random.Shared.NextInt64(100000000)}", tenantCode,
+                communicationModuleCode = "nb-iot"
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, missingIccid.StatusCode);
+
+            using (var update = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
+            {
+                modelCode = "electromagnetic-generic-v03", status = 2,
+                communicationModuleCode = "2g", communicationIccid = "8986009876543210987"
+            }))
+            {
+                Assert.Equal(HttpStatusCode.OK, update.StatusCode);
+                using var json = JsonDocument.Parse(await update.Content.ReadAsStringAsync());
+                Assert.Equal(2, json.RootElement.GetProperty("status").GetInt16());
+                Assert.Equal("2g", json.RootElement.GetProperty("communicationModuleCode").GetString());
+                Assert.Equal("8986009876543210987", json.RootElement.GetProperty("communicationIccid").GetString());
+            }
+            using (var invalidModule = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
+            {
+                modelCode = "electromagnetic-generic-v03", status = 1,
+                communicationModuleCode = "ultrasonic-radio", communicationIccid = "123"
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidModule.StatusCode);
 
             using (var duplicate = await admin.PostAsJsonAsync("/api/v1/meters", new
             {

@@ -15,10 +15,13 @@ public static class MeterEndpoints
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
+            api.MapGet("/communication-modules", () => Results.Ok(CommunicationModules));
+
             api.MapGet("/meter-models", async (WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var models = await db.DeviceModels.AsNoTracking()
                     .Where(model => model.IsActive && model.IsProtocolSupported)
+                    .Where(model => model.TechnologyCode == "electromagnetic")
                     .Include(model => model.Capabilities)
                     .OrderBy(model => model.Name)
                     .Select(model => new DeviceModelResponse(model.Code, model.Name,
@@ -62,7 +65,7 @@ public static class MeterEndpoints
                 var deviceModel = await db.DeviceModels.AsNoTracking()
                     .Include(model => model.Capabilities)
                     .SingleOrDefaultAsync(model => model.Code == modelCode && model.IsActive &&
-                        model.IsProtocolSupported, ct);
+                        model.IsProtocolSupported && model.TechnologyCode == "electromagnetic", ct);
                 if (deviceModel is null)
                     return Results.BadRequest(new { message = "مدل فعال کنتور پیدا نشد." });
 
@@ -87,8 +90,12 @@ public static class MeterEndpoints
                     TenantId = tenant.Id,
                     OperatingUnitId = unit?.Id,
                     DeviceModelId = deviceModel.Id,
-                    DeviceModel = deviceModel
+                    DeviceModel = deviceModel,
+                    CommunicationModuleCode = NormalizeModuleCode(request.CommunicationModuleCode),
+                    CommunicationIccid = NormalizeIccid(request.CommunicationIccid)
                 };
+                if (!TryValidateCommunication(device.CommunicationModuleCode, device.CommunicationIccid, out var communicationError))
+                    return Results.BadRequest(new { message = communicationError });
                 db.Devices.Add(device);
                 try
                 {
@@ -159,6 +166,39 @@ public static class MeterEndpoints
                     .Where(device => device.SerialNumber == serialNumber)
                     .SingleOrDefaultAsync(ct);
                 return device is null ? Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." }) : Results.Ok(ToResponse(device));
+            });
+
+            api.MapPut("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
+                UpdateMeterRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
+                    .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
+                    .SingleOrDefaultAsync(item => item.SerialNumber == serialNumber, ct);
+                if (meter is null) return Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." });
+                if (!Enum.IsDefined(typeof(DeviceStatus), request.Status))
+                    return Results.BadRequest(new { message = "وضعیت کنتور معتبر نیست." });
+
+                string modelCode = string.IsNullOrWhiteSpace(request.ModelCode) ? string.Empty : request.ModelCode.Trim();
+                var model = await db.DeviceModels.Include(item => item.Capabilities)
+                    .SingleOrDefaultAsync(item => item.Code == modelCode && item.IsActive &&
+                        item.IsProtocolSupported && item.TechnologyCode == "electromagnetic", ct);
+                if (model is null) return Results.BadRequest(new { message = "مدل فعال الکترومغناطیسی پیدا نشد." });
+                var moduleCode = NormalizeModuleCode(request.CommunicationModuleCode);
+                var iccid = NormalizeIccid(request.CommunicationIccid);
+                if (!TryValidateCommunication(moduleCode, iccid, out var communicationError))
+                    return Results.BadRequest(new { message = communicationError });
+
+                meter.DeviceModelId = model.Id;
+                meter.DeviceModel = model;
+                meter.Status = request.Status;
+                meter.CommunicationModuleCode = moduleCode;
+                meter.CommunicationIccid = iccid;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.update", serialNumber,
+                    new { meter.DeviceModelId, meter.Status, meter.CommunicationModuleCode }, ct);
+                return Results.Ok(ToResponse(meter));
             });
 
             api.MapPut("/meters/{serialNumber}/assignment", async (HttpContext http, string serialNumber,
@@ -242,12 +282,47 @@ public static class MeterEndpoints
     }
 
     private const string DefaultDeviceModelCode = "electromagnetic-generic-v03";
+    private static readonly CommunicationModuleResponse[] CommunicationModules =
+    [
+        new("2g", "2G", true),
+        new("4g", "4G", true),
+        new("nb-iot", "NB-IoT", true)
+    ];
+
+    private static string? NormalizeModuleCode(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim().ToLowerInvariant();
+
+    private static string? NormalizeIccid(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static bool TryValidateCommunication(string? moduleCode, string? iccid, out string error)
+    {
+        if (moduleCode is not null && !CommunicationModules.Any(module => module.Code == moduleCode))
+        {
+            error = "نوع ماژول ارتباطی پشتیبانی نمی‌شود.";
+            return false;
+        }
+        if (moduleCode is not null && CommunicationModules.Single(module => module.Code == moduleCode).RequiresSimIccid &&
+            (iccid is null || iccid.Length > 32 || !iccid.All(char.IsAsciiDigit)))
+        {
+            error = "برای این ماژول، ICCID عددی حداکثر ۳۲ رقمی الزامی است.";
+            return false;
+        }
+        if (iccid is { Length: > 32 } || iccid is not null && !iccid.All(char.IsAsciiDigit))
+        {
+            error = "ICCID باید فقط شامل رقم و حداکثر ۳۲ نویسه باشد.";
+            return false;
+        }
+        error = string.Empty;
+        return true;
+    }
 
     private static MeterResponse ToResponse(Device device) => new(device.Id, device.SerialNumber,
         device.Status, device.LastSeenAt is NodaTime.Instant seenAt ? InstantPattern.ExtendedIso.Format(seenAt) : null,
         device.HasPendingCommands, device.TenantId,
         device.OperatingUnitId, device.SubscriptionId, device.InstallationLatitude,
         device.InstallationLongitude, device.InstallationAddress,
+        device.CommunicationModuleCode, device.CommunicationIccid,
         new DeviceModelResponse(device.DeviceModel.Code, device.DeviceModel.Name,
             device.DeviceModel.TechnologyCode, device.DeviceModel.ProtocolProfileCode,
             device.DeviceModel.IsProtocolSupported,
@@ -260,14 +335,19 @@ public static class MeterEndpoints
     }
 
     public sealed record CreateMeterRequest(string? SerialNumber, string? TenantCode,
-        long? OperatingUnitId, string? ModelCode = null);
+        long? OperatingUnitId, string? ModelCode = null, string? CommunicationModuleCode = null,
+        string? CommunicationIccid = null);
+    public sealed record UpdateMeterRequest(string ModelCode, short Status,
+        string? CommunicationModuleCode, string? CommunicationIccid);
+    public sealed record CommunicationModuleResponse(string Code, string Name, bool RequiresSimIccid);
     public sealed record MeterAssignmentRequest(long? SubscriptionId, long? OperatingUnitId,
         double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
     public sealed record MeterPage(IReadOnlyList<MeterResponse> Items, int Total, int Limit, int Offset);
     public sealed record MeterResponse(long Id, string SerialNumber, short Status,
         string? LastSeenAt, bool HasPendingCommands, long? TenantId,
         long? OperatingUnitId, long? SubscriptionId, double? InstallationLatitude,
-        double? InstallationLongitude, string? InstallationAddress, DeviceModelResponse Model);
+        double? InstallationLongitude, string? InstallationAddress,
+        string? CommunicationModuleCode, string? CommunicationIccid, DeviceModelResponse Model);
     public sealed record DeviceModelResponse(string Code, string Name, string TechnologyCode,
         string ProtocolProfileCode, bool IsProtocolSupported, string[] Capabilities);
 }

@@ -351,6 +351,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<string>("CommunicationIccid")
                         .HasColumnType("text");
 
+                    b.Property<string>("CommunicationModuleCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<string>("DeviceUid")
                         .HasColumnType("text");
 

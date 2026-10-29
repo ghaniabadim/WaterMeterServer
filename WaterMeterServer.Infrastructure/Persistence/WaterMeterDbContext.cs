@@ -49,6 +49,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.HasIndex(x => x.SerialNumber).IsUnique();
                 entity.Property(x => x.HasPendingCommands).HasDefaultValue(false);
                 entity.Property(x => x.DeviceModelId).HasDefaultValue(1L);
+                entity.Property(x => x.CommunicationModuleCode).HasMaxLength(32);
                 entity.HasOne(x => x.DeviceModel)
                     .WithMany(x => x.Devices)
                     .HasForeignKey(x => x.DeviceModelId)
