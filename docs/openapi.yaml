@@ -467,6 +467,20 @@ paths:
         - name: operatingUnitId
           in: query
           schema: { type: integer, format: int64 }
+        - name: subscriberId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: communicationModuleCode
+          in: query
+          schema: { type: string, enum: [2g, 4g, nb-iot] }
+        - name: recentlySeen
+          in: query
+          description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
+          schema: { type: boolean }
+        - name: recentWithinMinutes
+          in: query
+          description: آستانهٔ اختیاری اتصال اخیر؛ برای recentlySeen الزامی است.
+          schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: sortBy
           in: query
           schema: { type: string, enum: [serialNumber, status, lastSeenAt], default: serialNumber }
@@ -1167,6 +1181,16 @@ components:
         tenantId: { type: integer, format: int64, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         subscriptionId: { type: integer, format: int64, nullable: true }
+        subscriberId: { type: integer, format: int64, nullable: true }
+        subscriberName: { type: string, nullable: true }
+        accountNumber: { type: string, nullable: true }
+        operatingUnitName: { type: string, nullable: true }
+        recentlySeen: { type: boolean, nullable: true, description: null when no threshold was requested; this does not prove a live TCP session }
+        positiveCumulative: { type: number, nullable: true, description: مترمکعب }
+        reverseCumulative: { type: number, nullable: true, description: مترمکعب }
+        instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
+        signalStrength: { type: integer, nullable: true }
+        activeAlarmCodes: { type: array, items: { type: string } }
         installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }

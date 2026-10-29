@@ -33,7 +33,9 @@ public sealed class MeterApiTests
         string readerPassword = "test-meter-reader-password-1";
         string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
         string foreignSerial = $"9986{Random.Shared.NextInt64(100000000)}";
-        long tenantId = 0, foreignTenantId = 0, unitId = 0, userId = 0, deviceId = 0;
+        long tenantId = 0, foreignTenantId = 0, unitId = 0, subscriptionId = 0, userId = 0, deviceId = 0;
+        string subscriberName = $"Meter API subscriber {suffix}";
+        string accountNumber = $"AC{suffix[..12]}";
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -83,6 +85,21 @@ public sealed class MeterApiTests
             });
             await db.SaveChangesAsync();
             unitId = unit.Id;
+            var subscriber = new Subscriber
+            {
+                TenantId = tenantId, OperatingUnitId = unitId, Name = subscriberName,
+                CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+            };
+            db.Subscribers.Add(subscriber);
+            await db.SaveChangesAsync();
+            var subscription = new Subscription
+            {
+                TenantId = tenantId, SubscriberId = subscriber.Id, OperatingUnitId = unitId,
+                AccountNumber = accountNumber, CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+            };
+            db.Subscriptions.Add(subscription);
+            await db.SaveChangesAsync();
+            subscriptionId = subscription.Id;
         }
 
         using var admin = new HttpClient { BaseAddress = new Uri(httpBase) };
@@ -271,7 +288,7 @@ public sealed class MeterApiTests
             using (var assignment = await admin.PutAsJsonAsync(
                        $"/api/v1/meters/{meterSerial}/assignment", new
                        {
-                           subscriptionId = (long?)null, operatingUnitId = unitId,
+                           subscriptionId = (long?)subscriptionId, operatingUnitId = unitId,
                            installationLatitude = 35.7, installationLongitude = 51.4,
                            installationAddress = "Test address"
                        }))
@@ -279,13 +296,20 @@ public sealed class MeterApiTests
                 Assert.Equal(HttpStatusCode.OK, assignment.StatusCode);
                 using var json = JsonDocument.Parse(await assignment.Content.ReadAsStringAsync());
                 Assert.Equal("Test address", json.RootElement.GetProperty("installationAddress").GetString());
+                Assert.Equal(subscriberName, json.RootElement.GetProperty("subscriberName").GetString());
+                Assert.Equal(accountNumber, json.RootElement.GetProperty("accountNumber").GetString());
+                Assert.Equal("Meter test unit", json.RootElement.GetProperty("operatingUnitName").GetString());
             }
 
             var recordedAt = Instant.FromUtc(2026, 10, 26, 10, 15);
             await using (var seed = new WaterMeterDbContext(options))
             {
                 var seededDevice = await seed.Devices.SingleAsync(item => item.Id == deviceId);
-                seededDevice.LastSeenAt = recordedAt;
+                seededDevice.LastSeenAt = SystemClock.Instance.GetCurrentInstant();
+                seededDevice.LastPositiveCumulative = 123.45;
+                seededDevice.LastReverseCumulative = 2.5;
+                seededDevice.LastInstantaneousFlow = 0.75;
+                seededDevice.LastSignalStrength = 87;
                 seed.TelemetryRecords.Add(new TelemetryRecord
                 {
                     DeviceId = deviceId, ReportId = $"meter-api-{suffix}", RecordedAt = recordedAt,
@@ -340,6 +364,20 @@ public sealed class MeterApiTests
                     CreatedAt = recordedAt, SentAt = recordedAt
                 });
                 await seed.SaveChangesAsync();
+            }
+
+            using (var searchableList = await admin.GetAsync(
+                       $"/api/v1/meters?search={Uri.EscapeDataString(subscriberName)}&recentlySeen=true&recentWithinMinutes=60"))
+            {
+                Assert.Equal(HttpStatusCode.OK, searchableList.StatusCode);
+                using var json = JsonDocument.Parse(await searchableList.Content.ReadAsStringAsync());
+                var meter = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+                Assert.Equal(meterSerial, meter.GetProperty("serialNumber").GetString());
+                Assert.True(meter.GetProperty("recentlySeen").GetBoolean());
+                Assert.Equal(123.45, meter.GetProperty("positiveCumulative").GetDouble());
+                Assert.Equal(87, meter.GetProperty("signalStrength").GetInt32());
+                Assert.Contains("LowBattery", meter.GetProperty("activeAlarmCodes").EnumerateArray()
+                    .Select(item => item.GetString()));
             }
 
             using (var monitoring = await admin.GetAsync($"/api/v1/meters/{meterSerial}/monitoring"))
@@ -487,6 +525,8 @@ public sealed class MeterApiTests
             }
             await cleanup.Devices.Where(item => item.SerialNumber == meterSerial || item.SerialNumber == foreignSerial)
                 .ExecuteDeleteAsync();
+            await cleanup.Subscriptions.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
+            await cleanup.Subscribers.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             await cleanup.DeviceModels.Where(item => item.Code == unsupportedModelCode || item.Code == limitedModelCode)
                 .ExecuteDeleteAsync();
             await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
