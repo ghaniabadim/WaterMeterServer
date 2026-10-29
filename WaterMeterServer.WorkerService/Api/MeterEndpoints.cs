@@ -114,6 +114,7 @@ public static class MeterEndpoints
             });
 
             api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db,
+                IConfiguration configuration,
                 string? search, short? status, long? operatingUnitId, long? subscriberId,
                 string? communicationModuleCode, bool? recentlySeen, int? recentWithinMinutes,
                 string? sortBy, string? sortDirection, int? limit, int? offset,
@@ -124,7 +125,10 @@ public static class MeterEndpoints
                 int skip = offset ?? 0;
                 if (take is < 1 or > 200 || skip < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
-                if (recentWithinMinutes is < 1 or > 10080 || recentlySeen is not null && recentWithinMinutes is null)
+                int? effectiveRecentWithinMinutes = recentWithinMinutes ??
+                    configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
+                if (effectiveRecentWithinMinutes is < 1 or > 10080 ||
+                    recentlySeen is not null && effectiveRecentWithinMinutes is null)
                     return Results.BadRequest(new { message = "recentWithinMinutes برای فیلتر اتصال باید ۱ تا ۱۰۰۸۰ باشد." });
                 string sort = string.IsNullOrWhiteSpace(sortBy) ? "serialNumber" : sortBy.Trim();
                 string direction = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim();
@@ -155,7 +159,7 @@ public static class MeterEndpoints
                 var now = NodaTime.SystemClock.Instance.GetCurrentInstant();
                 if (recentlySeen is bool requestedRecentlySeen)
                 {
-                    var cutoff = now - NodaTime.Duration.FromMinutes(recentWithinMinutes!.Value);
+                    var cutoff = now - NodaTime.Duration.FromMinutes(effectiveRecentWithinMinutes!.Value);
                     query = requestedRecentlySeen
                         ? query.Where(device => device.LastSeenAt != null && device.LastSeenAt >= cutoff)
                         : query.Where(device => device.LastSeenAt == null || device.LastSeenAt < cutoff);
@@ -183,7 +187,7 @@ public static class MeterEndpoints
                     .Skip(skip).Take(take)
                     .ToListAsync(ct);
                 return Results.Ok(new MeterPage(devices.Select(device => ToResponse(device,
-                    recentWithinMinutes, now)).ToArray(), total, take, skip));
+                    effectiveRecentWithinMinutes, now)).ToArray(), total, take, skip));
             });
 
             api.MapGet("/meters/{serialNumber}", async (HttpContext http, string serialNumber,

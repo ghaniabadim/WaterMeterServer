@@ -399,7 +399,7 @@ paths:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
       operationId: getDashboard
-      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ صریح، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. recentlySeenMeters به معنی اتصال TCP فعال نیست. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
+      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. recentlySeenMeters به معنی اتصال TCP فعال نیست. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
       parameters:
         - name: from
           in: query
@@ -415,7 +415,7 @@ paths:
           schema: { type: string, enum: [hourly, daily, monthly] }
         - name: recentWithinMinutes
           in: query
-          required: true
+          description: در صورت حذف، مقدار Dashboard:RecentlySeenWithinMinutes از تنظیمات سرور به کار می‌رود.
           schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
@@ -479,7 +479,7 @@ paths:
           schema: { type: boolean }
         - name: recentWithinMinutes
           in: query
-          description: آستانهٔ اختیاری اتصال اخیر؛ برای recentlySeen الزامی است.
+          description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
           schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: sortBy
           in: query
@@ -1352,8 +1352,8 @@ components:
       required: [totalMeters, recentlySeenMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
       properties:
         totalMeters: { type: integer, minimum: 0 }
-        recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the supplied interval; this does not prove a live TCP session }
-        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080 }
+        recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the effective interval; this does not prove a live TCP session }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }
         activeAlarmCount: { type: integer, minimum: 0, description: Sum of currently active B070 alarm flags for in-scope meters }
         granularity: { type: string, enum: [hourly, daily, monthly] }
         from: { type: string, format: date-time }

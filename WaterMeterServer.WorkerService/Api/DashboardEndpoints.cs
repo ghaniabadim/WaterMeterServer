@@ -15,7 +15,8 @@ public static class DashboardEndpoints
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
             api.MapGet("/dashboard", async (HttpContext http, WaterMeterDbContext db,
-                string? from, string? to, string? granularity, int? recentWithinMinutes,
+                IConfiguration configuration, string? from, string? to, string? granularity,
+                int? recentWithinMinutes,
                 CancellationToken ct) =>
             {
                 if (!TryParseRange(from, to, out var start, out var end, out var error))
@@ -24,9 +25,13 @@ public static class DashboardEndpoints
                 var resolution = granularity?.Trim().ToLowerInvariant();
                 if (resolution is not ("hourly" or "daily" or "monthly"))
                     return Results.BadRequest(new { message = "granularity باید hourly، daily یا monthly باشد." });
-                var recentMinutes = recentWithinMinutes ?? 0;
+                var configuredRecentMinutes = configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
+                var recentMinutes = recentWithinMinutes ?? configuredRecentMinutes ?? 0;
                 if (recentMinutes is < 1 or > 10080)
-                    return Results.BadRequest(new { message = "recentWithinMinutes باید ۱ تا ۱۰۰۸۰ باشد." });
+                    return Results.BadRequest(new
+                    {
+                        message = "آستانهٔ اخیراً دیده‌شده باید ۱ تا ۱۰۰۸۰ باشد؛ recentWithinMinutes یا Dashboard:RecentlySeenWithinMinutes را تنظیم کنید."
+                    });
 
                 var range = end - start;
                 var maxRange = resolution switch

@@ -367,7 +367,7 @@ public sealed class MeterApiTests
             }
 
             using (var searchableList = await admin.GetAsync(
-                       $"/api/v1/meters?search={Uri.EscapeDataString(subscriberName)}&recentlySeen=true&recentWithinMinutes=60"))
+                       $"/api/v1/meters?search={Uri.EscapeDataString(subscriberName)}&recentlySeen=true"))
             {
                 Assert.Equal(HttpStatusCode.OK, searchableList.StatusCode);
                 using var json = JsonDocument.Parse(await searchableList.Content.ReadAsStringAsync());
@@ -458,6 +458,15 @@ public sealed class MeterApiTests
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
                        "&granularity=daily&recentWithinMinutes=0"))
                 Assert.Equal(HttpStatusCode.BadRequest, invalidDashboard.StatusCode);
+            using (var configuredDashboard = await reader.GetAsync(
+                       "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
+                       "&granularity=daily"))
+            {
+                Assert.Equal(HttpStatusCode.OK, configuredDashboard.StatusCode);
+                using var json = JsonDocument.Parse(await configuredDashboard.Content.ReadAsStringAsync());
+                Assert.Equal(45, json.RootElement.GetProperty("recentWithinMinutes").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("recentlySeenMeters").GetInt32());
+            }
             foreach (var resolution in new[] { "hourly", "monthly" })
             {
                 using var dashboard = await reader.GetAsync(
