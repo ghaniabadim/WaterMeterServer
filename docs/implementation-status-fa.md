@@ -399,3 +399,10 @@
 - اعتبارسنجی: WorkerService build با ۰ warning/error؛ آزمون decoder **۱۰/۱۰**؛ آزمون E2E هدفمند Compose با PostgreSQL/Worker تازه **۱/۱** (migration، ذخیره snapshot، پاسخ API، tenant boundary)؛ OpenAPI parse و `git diff --check`.
 - در اجرای E2E یک mismatch نوع پارامتر Npgsql پیدا و اصلاح شد. سپس اجرای clean روی volume تازه سبز شد. Compose و volumeهای صرفاً آزمایشی پس از بررسی جمع شدند.
 - باقی‌مانده: decoder برای همهٔ objectهای تنظیماتی و مقادیر composite، تعریف واحد/نمایش انسانی کامل، cache invalidation/تازگی قراردادی، و سیاست نگه‌داری snapshotها.
+
+## به‌روزرسانی ۲۹ اکتبر ۲۰۲۶ — پوشش decoderهای تنظیمات و ورودی معماری
+
+- کاتالوگ فعال V0.3 را با decoderها تطبیق دادیم: تمام objectهای تنظیماتی که قابلیت read دارند fixture decoder دارند؛ objectهای telemetry/record خارج از تنظیمات‌اند و `0067H` فقط write-enabled است و نباید از meter خوانده یا cache شود. آزمون قراردادی جدید این پوشش را برای objectهای فعلی نگه می‌دارد.
+- freshness/حداکثر عمر مقدار و retention snapshot هنوز تصمیم نشده‌اند؛ endpoint زمان مشاهده را می‌دهد، اما مقدار کهنه را با آستانهٔ حدسی حذف یا پنهان نمی‌کند.
+- مرور PDF معماری نشان داد IoT Gateway Module نرم‌افزاری، ورودی TCP/UDP و route به queueهای داخلی را در سطح بلوکی مشخص می‌کند. PDF تعیین نمی‌کند که DCU یک تجهیز فیزیکی است یا همان Gateway، کنتورها از مسیر آن transparent هستند یا تجمیع‌شده، و فرمان چگونه route می‌شود. این تمایز و ورودی‌های لازم در `docs/architecture/meter-model-protocol-extensibility-fa.md` ثبت شد.
+- انتخاب پروتکل دوم در handshake همچنان به discriminator/نسخهٔ handshake و قاعدهٔ برخورد آن با `DeviceModel.ProtocolProfile` نیاز دارد. تا دریافت مرجع رسمی، parser انتخابی و fallback جدیدی اضافه نشده است.
