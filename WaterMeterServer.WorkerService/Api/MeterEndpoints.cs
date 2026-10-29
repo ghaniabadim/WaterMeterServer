@@ -222,6 +222,16 @@ public static class MeterEndpoints
                 meter.InstallationAddress = string.IsNullOrWhiteSpace(request.InstallationAddress) ? null : request.InstallationAddress.Trim();
                 if (meter.InstallationLatitude is < -90 or > 90 || meter.InstallationLongitude is < -180 or > 180)
                     return Results.BadRequest(new { message = "مختصات نصب معتبر نیستند." });
+                if (targetUnit?.BoundaryGeoJson is { Length: > 0 } boundary)
+                {
+                    if (meter.InstallationLatitude is not double latitudeValue ||
+                        meter.InstallationLongitude is not double longitudeValue ||
+                        !GeoJsonPolygonGeometry.ContainsPoint(boundary, longitudeValue, latitudeValue))
+                        return Results.BadRequest(new
+                        {
+                            message = "نقطهٔ نصب باید داخل محدودهٔ جغرافیایی واحد بهره‌برداری باشد."
+                        });
+                }
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.assignment.update", serialNumber,
                     new { meter.TenantId, meter.SubscriptionId, meter.OperatingUnitId }, ct);

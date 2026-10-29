@@ -46,7 +46,8 @@ public sealed class MeterApiTests
             foreignTenantId = foreignTenant.Id;
             var unit = new OperatingUnit
             {
-                TenantId = tenantId, Name = "Meter test unit", CreatedAt = DateTime.UtcNow
+                TenantId = tenantId, Name = "Meter test unit", CreatedAt = DateTime.UtcNow,
+                BoundaryGeoJson = "{\"type\":\"Polygon\",\"coordinates\":[[[50,35],[52,35],[52,37],[50,37],[50,35]],[[50.2,35.2],[50.4,35.2],[50.4,35.4],[50.2,35.4],[50.2,35.2]]] }"
             };
             db.OperatingUnits.Add(unit);
             db.DeviceModels.Add(new DeviceModel
@@ -210,6 +211,24 @@ public sealed class MeterApiTests
                            installationAddress = "Test"
                        }))
                 Assert.Equal(HttpStatusCode.BadRequest, invalidAssignment.StatusCode);
+
+            using (var outsideBoundary = await admin.PutAsJsonAsync(
+                       $"/api/v1/meters/{meterSerial}/assignment", new
+                       {
+                           subscriptionId = (long?)null, operatingUnitId = unitId,
+                           installationLatitude = 35.7, installationLongitude = 60.0,
+                           installationAddress = "Outside test boundary"
+                       }))
+                Assert.Equal(HttpStatusCode.BadRequest, outsideBoundary.StatusCode);
+
+            using (var insideHole = await admin.PutAsJsonAsync(
+                       $"/api/v1/meters/{meterSerial}/assignment", new
+                       {
+                           subscriptionId = (long?)null, operatingUnitId = unitId,
+                           installationLatitude = 35.3, installationLongitude = 50.3,
+                           installationAddress = "Inside test hole"
+                       }))
+                Assert.Equal(HttpStatusCode.BadRequest, insideHole.StatusCode);
 
             using (var assignment = await admin.PutAsJsonAsync(
                        $"/api/v1/meters/{meterSerial}/assignment", new

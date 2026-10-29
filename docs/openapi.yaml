@@ -529,7 +529,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Meter' }
-        '400': { $ref: '#/components/responses/BadRequest' }
+        '400': { description: دادهٔ انتساب نامعتبر است یا نقطهٔ نصب خارج از مرز واحد بهره‌برداری است }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: تغییر خارج از scope مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
