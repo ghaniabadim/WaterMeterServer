@@ -13,11 +13,14 @@ public sealed record LoginResponse(
     string Role,
     string? TenantCode);
 
-public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode)
+public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode, long? UserId = null)
 {
-    public static ApiCredentialScope Create(ApiRole role, string? tenantCode)
+    public static ApiCredentialScope Create(ApiRole role, string? tenantCode, long? userId = null)
     {
-        var scope = new ApiCredentialScope(role, string.IsNullOrWhiteSpace(tenantCode) ? null : tenantCode.Trim());
+        var scope = new ApiCredentialScope(
+            role,
+            string.IsNullOrWhiteSpace(tenantCode) ? null : tenantCode.Trim(),
+            userId);
         scope.Validate();
         return scope;
     }
@@ -30,6 +33,8 @@ public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode)
             throw new ArgumentException("Tenant-scoped API roles require a tenant code.");
         if (TenantCode?.Length > 128)
             throw new ArgumentException("Tenant code cannot exceed 128 characters.");
+        if (UserId is <= 0)
+            throw new ArgumentException("API user id must be positive.");
     }
 }
 

@@ -263,6 +263,39 @@ public sealed class TcpServerConnectionTests
     }
 
     [Fact]
+    public async Task FrameDispatcher_UnknownReplacementHandshakeDoesNotEvictAuthorizedSession()
+    {
+        var sessions = new SessionManager();
+        const string meterId = "000000000001";
+        using var currentConnection = new CancellationTokenSource();
+        var currentSession = sessions.GenerateSessionId(meterId);
+        sessions.RegisterActiveConnection(meterId, currentSession, currentConnection);
+
+        var registry = new HandshakeDeviceRegistry(deviceExists: false);
+        using var services = new ServiceCollection()
+            .AddSingleton<IDeviceRegistry>(registry)
+            .BuildServiceProvider();
+        var dispatcher = new FrameDispatcher(
+            NullLogger<FrameDispatcher>.Instance,
+            new ProtocolBuilder(new AesCryptoService(AesKey)),
+            sessions,
+            telemetryBuffer: null!,
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new LogQueue());
+        using var rejectedConnection = new CancellationTokenSource();
+        var context = new ConnectionContext { ConnectionCancellation = rejectedConnection };
+        var handshake = ParseFrame(Convert.FromHexString(HandshakeHex));
+
+        var response = await dispatcher.DispatchAsync(handshake, context);
+
+        Assert.NotNull(response);
+        Assert.Equal(meterId, registry.LastMeterId);
+        Assert.True(sessions.ValidateSession(meterId, currentSession));
+        Assert.False(currentConnection.IsCancellationRequested);
+        Assert.Null(context.SessionId);
+    }
+
+    [Fact]
     public async Task TcpServer_RejectsConnectionsOverConfiguredLimit()
     {
         var port = GetFreePort();

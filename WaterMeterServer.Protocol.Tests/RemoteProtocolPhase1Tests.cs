@@ -408,6 +408,17 @@ public sealed class RemoteProtocolPhase1Tests
     }
 
     [Fact]
+    public void ConnectionContext_NextMidWrapsFrom255To0()
+    {
+        var context = new ConnectionContext();
+
+        Assert.Equal(TerminalFrameDisposition.New, context.AcceptTerminalFrame(mid: 255, frameNumber: 1));
+        Assert.Equal(TerminalFrameDisposition.New, context.AcceptTerminalFrame(mid: 0, frameNumber: 2));
+        Assert.Equal(TerminalFrameDisposition.Duplicate, context.AcceptTerminalFrame(mid: 0, frameNumber: 2));
+        Assert.Equal(TerminalFrameDisposition.Invalid, context.AcceptTerminalFrame(mid: 2, frameNumber: 3));
+    }
+
+    [Fact]
     public void ConnectionContext_ResetForNewSessionClearsSequenceAndReplayState()
     {
         var context = new ConnectionContext();

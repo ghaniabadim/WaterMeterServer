@@ -183,12 +183,6 @@ namespace WaterMeterServer.Application.Dispatchers
                             ProtocolConstants.HandshakeSuccess);
                     }
 
-                    if (_sessionManager.GetSession(meterId) != null)
-                    {
-                        _sessionManager.RemoveSession(meterId);
-                        _logger.LogInformation("Previous session cleared for Meter: {MeterId}", meterId);
-                    }
-
                     using (var scope = _scopeFactory.CreateScope())
                     {
                         var deviceRegistry = scope.ServiceProvider.GetRequiredService<IDeviceRegistry>();
@@ -201,6 +195,15 @@ namespace WaterMeterServer.Application.Dispatchers
                                 0,
                                 frame.DecryptedData,
                                 ProtocolConstants.HandshakeFailure);
+                        }
+
+                        // Do not evict a live session until this connection has passed
+                        // device authorization. An unknown or disabled meter must not
+                        // be able to disconnect the currently authorized connection.
+                        if (_sessionManager.GetSession(meterId) != null)
+                        {
+                            _sessionManager.RemoveSession(meterId);
+                            _logger.LogInformation("Previous session cleared for Meter: {MeterId}", meterId);
                         }
 
                         var sessionId = _sessionManager.GenerateSessionId(meterId);

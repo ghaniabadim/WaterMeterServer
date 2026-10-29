@@ -47,7 +47,7 @@ namespace WaterMeterServer.Domain.Models
                 return TerminalFrameDisposition.Duplicate;
             }
 
-            if (LastTerminalMid.HasValue && mid != LastTerminalMid.Value + 1)
+            if (LastTerminalMid.HasValue && mid != unchecked((byte)(LastTerminalMid.Value + 1)))
             {
                 return TerminalFrameDisposition.Invalid;
             }
