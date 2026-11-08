@@ -1,0 +1,113 @@
+# قرارداد اتصال فرانت‌اند به API
+
+این سند راهنمای مصرف API برای فرانت‌اند است. تعریف machine-readable شامل مسیرها، پارامترها، مدل‌های درخواست/پاسخ و کدهای HTTP در [`openapi-v1.yaml`](openapi-v1.yaml) قرار دارد. نسخهٔ `openapi.yaml` مسیرهای سازگاری `/api` را نگه می‌دارد؛ فرانت‌اند جدید باید از `/api/v1` استفاده کند.
+
+## نشانی پایه
+
+- محیط محلی: `http://localhost:5080`
+- محیط تست VPS: `http://185.231.115.240:25080`
+- سلامت فرایند: `GET /healthz`
+- آمادگی اتصال دیتابیس: `GET /readyz`
+
+محیط تست فعلی HTTP است. برای استفادهٔ بیرونی واقعی، فرانت‌اند و API باید پشت HTTPS قرار بگیرند. کلیدهای ثابت `X-Api-Key` مخصوص سرویس‌های مورد اعتماد سمت سرورند و نباید در کد مرورگر قرار بگیرند.
+
+## ورود و نشست
+
+1. `POST /api/v1/auth/login` با بدنهٔ `{ "username": "...", "password": "..." }` فراخوانی شود.
+2. پاسخ موفق `200` شامل `accessToken`، `expiresAt` و نقش/محدودهٔ کاربر است.
+3. در درخواست‌های بعدی هدر `Authorization: Bearer <accessToken>` ارسال شود.
+4. `GET /api/v1/auth/me` برای بازیابی هویت و scope نشست است.
+5. `POST /api/v1/auth/logout` نشست جاری را لغو می‌کند و `204` برمی‌گرداند. پس از `401` فرانت باید نشست محلی را پاک کرده و کاربر را به ورود برگرداند.
+
+ورود حداکثر ۱۰ تلاش در پنجرهٔ ۵ دقیقه‌ای می‌پذیرد؛ در عبور از حد، `429` برمی‌گردد. توکن، opaque است؛ نقش و مجوز را از مقدار ثابت سمت مرورگر استنتاج نکنید و پاسخ `/auth/me` و وضعیت HTTP را ملاک قرار دهید.
+
+## نقش‌ها و محدوده
+
+- `SystemAdministrator`: مدیریت سراسری کاربران و tenantها و دسترسی مدیریتی.
+- `TenantOperator`: عملیات مجاز در tenant و واحدهای بهره‌برداری تخصیص‌یافته.
+- `TenantReader`: دسترسی خواندنی در محدودهٔ تخصیص‌یافته.
+
+داده‌های بیرون از محدوده ممکن است `404` برگردانند تا وجود منبع افشا نشود. عملیات ممنوع به‌دلیل نقش معمولاً `403` است. فرانت‌اند باید خطاهای مجوز را از روی status نمایش دهد، نه این‌که صرفاً دکمه‌ها را مخفی کند.
+
+## گروه endpointها
+
+قرارداد کامل هر عملیات در OpenAPI است. فهرست زیر نمای کلی routeهای نسخه‌دار را نشان می‌دهد:
+
+### احراز هویت و کاربران
+
+- `POST /api/v1/auth/login`
+- `GET /api/v1/auth/me`
+- `POST /api/v1/auth/logout`
+- `POST /api/v1/auth/password`
+- `GET|POST /api/v1/users`
+- `PUT /api/v1/users/{id}`
+- `POST /api/v1/users/{id}/password`
+
+### مشترکان و مناطق بهره‌برداری
+
+- `GET|POST /api/v1/subscribers`
+- `GET|PUT|DELETE /api/v1/subscribers/{id}`
+- `POST /api/v1/subscribers/{id}/subscriptions`
+- `PUT|DELETE /api/v1/subscribers/{id}/subscriptions/{subscriptionId}`
+- `GET|POST /api/v1/operating-units`
+- `GET|PUT|DELETE /api/v1/operating-units/{id}`
+
+### داشبورد، مدل و کنتورها
+
+- `GET /api/v1/dashboard?from=...&to=...&granularity=hourly|daily|monthly&recentWithinMinutes=...`
+- `GET /api/v1/meter-models`
+- `GET /api/v1/communication-modules`
+- `GET|POST /api/v1/meters`
+- `GET|PUT /api/v1/meters/{serialNumber}`
+- `PUT /api/v1/meters/{serialNumber}/assignment`
+
+### پایش و سوابق کنتور
+
+- `GET /api/v1/meters/{serialNumber}/monitoring`
+- `GET /api/v1/meters/{serialNumber}/telemetry`
+- `GET /api/v1/meters/{serialNumber}/usage?granularity=hourly|daily|monthly&from=...&to=...`
+- `GET /api/v1/meters/{serialNumber}/alarms`
+- `GET /api/v1/meters/{serialNumber}/events`
+- `GET /api/v1/meters/{serialNumber}/operations`
+- `GET /api/v1/meters/{serialNumber}/requests`
+- `GET /api/v1/meters/{serialNumber}/settings`
+
+### فرمان و firmware
+
+- `GET /api/v1/command-catalog?serialNumber=...`
+- `POST /api/v1/meters/{serialNumber}/commands` — فرمان سطح بالا
+- `POST /api/v1/meters/{serialNumber}/requests` — فرمان خام/دسته‌ای
+- `GET /api/v1/requests/{id}` — وضعیت و تلاش‌های فرمان
+- `POST /api/v1/meters/{serialNumber}/firmware` — multipart upload
+- `GET /api/v1/firmware/{id}`
+
+هر دو endpoint ثبت فرمان هدر `Idempotency-Key` یکتا می‌خواهند. درخواست پذیرفته‌شده `202 Accepted` یعنی فرمان وارد صف شده است؛ به معنی ارسال، اجرا یا موفقیت کنتور نیست. وضعیت نهایی را با `GET /api/v1/requests/{id}` و تاریخچه را از مسیر requests/operations بخوانید. استفادهٔ دوباره از همان کلید با محتوای متفاوت `409 Conflict` می‌دهد.
+
+### ممیزی و سلامت
+
+- `GET /api/v1/audit/events` — مجاز برای نقش مدیریتی.
+- `GET /healthz` و `GET /readyz` — عمومی؛ readiness دسترسی دیتابیس را هم بررسی می‌کند.
+
+## قواعد پاسخ و خطا
+
+- زمان‌ها ISO 8601 و UTC هستند؛ برای فیلترها زمان را با timezone صریح بفرستید.
+- فهرست‌ها ممکن است به شکل `{ items, total, limit, offset }` باشند؛ همهٔ endpointها یک شکل واحد ندارند. schema همان endpoint در OpenAPI را ملاک بگیرید.
+- کدهای متداول: `200` خواندن/ویرایش موفق، `201` ساخت، `202` پذیرش ناهم‌زمان، `204` موفق بدون بدنه، `400` ورودی نامعتبر، `401` نشست نامعتبر/منقضی، `403` نقش غیرمجاز، `404` منبع ناموجود یا بیرون از scope، `409` تعارض، `429` محدودیت نرخ.
+- پیام خطا معمولاً در `{ "message": "..." }` است؛ کد status مبنای رفتار فرانت باشد.
+
+## CORS برای فرانت جداگانه
+
+اگر فرانت روی origin دیگری اجرا می‌شود، origin دقیق آن (شامل scheme و port، مثل `https://mdm.example.com`) باید در تنظیم `Api__AllowedOrigins__0` سرویس API قرار بگیرد و worker با تنظیم جدید بازراه‌اندازی شود. اگر فرانت از همان origin خود API سرو شود، تنظیم جداگانهٔ CORS لازم نیست. از wildcard همراه با credential استفاده نکنید.
+
+نمونهٔ `fetch`:
+
+```js
+const response = await fetch(`${API_BASE}/api/v1/meters?limit=50&offset=0`, {
+  headers: { Authorization: `Bearer ${accessToken}` }
+});
+if (response.status === 401) {
+  // پاک‌کردن نشست و هدایت به صفحهٔ ورود
+}
+if (!response.ok) throw new Error(`API error ${response.status}`);
+const page = await response.json();
+```

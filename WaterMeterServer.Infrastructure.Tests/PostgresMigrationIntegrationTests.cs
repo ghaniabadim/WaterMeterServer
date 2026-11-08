@@ -98,9 +98,9 @@ public sealed class PostgresMigrationIntegrationTests
         await db.Database.OpenConnectionAsync();
         var connection = db.Database.GetDbConnection();
 
-        Assert.Equal(27L, await ScalarLong(connection,
+        Assert.Equal(28L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
-        Assert.Equal(32L, await ScalarLong(connection,
+        Assert.Equal(33L, await ScalarLong(connection,
             "SELECT count(*) FROM information_schema.table_constraints WHERE table_schema='public' AND constraint_type='FOREIGN KEY'"));
         Assert.Equal("timestamp with time zone", await ScalarString(connection,
             "SELECT data_type FROM information_schema.columns WHERE table_schema='public' AND table_name='telemetry_records' AND column_name='RecordedAt'"));
@@ -137,7 +137,7 @@ public sealed class PostgresMigrationIntegrationTests
                 Assert.Contains(await freshDb.Database.GetAppliedMigrationsAsync(),
                     migration => migration.EndsWith("_InitialSchema", StringComparison.Ordinal));
                 await freshDb.Database.OpenConnectionAsync();
-                Assert.Equal(27L, await ScalarLong(freshDb.Database.GetDbConnection(),
+                Assert.Equal(28L, await ScalarLong(freshDb.Database.GetDbConnection(),
                     "SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_type='BASE TABLE' AND table_name <> '__EFMigrationsHistory'"));
                 await freshDb.Database.CloseConnectionAsync();
                 await DatabaseMigrationSafety.EnsureInitialMigrationCanRunAsync(freshDb);
