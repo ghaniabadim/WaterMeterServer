@@ -9,6 +9,8 @@ public sealed class ApiUser
     public string NormalizedUsername { get; set; } = null!;
     public string PasswordHash { get; set; } = null!;
     public ApiRole Role { get; set; }
+    public long? RoleDefinitionId { get; set; }
+    public RoleDefinition? RoleDefinition { get; set; }
     public long? TenantId { get; set; }
     public Tenant? Tenant { get; set; }
     public bool IsActive { get; set; } = true;

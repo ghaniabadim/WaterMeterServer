@@ -29,6 +29,18 @@ public sealed class PostgresIntegrationCollection
 public sealed class PostgresMigrationIntegrationTests
 {
     [Fact]
+    public async Task Migration_seeds_six_role_definitions()
+    {
+        await using var db = new WaterMeterDbContext(CreateOptions());
+        await db.Database.MigrateAsync();
+        var roles = await db.RoleDefinitions.AsNoTracking().OrderBy(x => x.Code).ToListAsync();
+        Assert.Equal(new[] { "admin", "customer", "manager-l1", "manager-l2", "support", "technician" },
+            roles.Select(x => x.Code).ToArray());
+        Assert.True(roles.Single(x => x.Code == "admin").IsProtected);
+        Assert.All(roles.Where(x => x.Code != "admin"), role => Assert.False(role.IsProtected));
+    }
+
+    [Fact]
     public void Migration_snapshot_matches_current_model()
     {
         using var db = new WaterMeterDbContext(CreateOptions());

@@ -23,6 +23,19 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.RoleDefinition", b =>
+                {
+                    b.Property<long>("Id").ValueGeneratedOnAdd().HasColumnType("bigint");
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+                    b.Property<string>("Code").IsRequired().HasMaxLength(64).HasColumnType("character varying(64)");
+                    b.Property<string>("Name").IsRequired().HasMaxLength(160).HasColumnType("character varying(160)");
+                    b.Property<bool>("IsProtected").HasColumnType("boolean");
+                    b.Property<string[]>("Permissions").IsRequired().HasColumnType("jsonb");
+                    b.HasKey("Id");
+                    b.HasIndex("Code").IsUnique();
+                    b.ToTable("role_definitions");
+                });
+
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.AlarmStatusLog", b =>
                 {
                     b.Property<long>("Id")
@@ -98,6 +111,9 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<int>("Role")
                         .HasColumnType("integer");
 
+                    b.Property<long?>("RoleDefinitionId")
+                        .HasColumnType("bigint");
+
                     b.Property<long?>("TenantId")
                         .HasColumnType("bigint");
 
@@ -115,6 +131,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .IsUnique();
 
                     b.HasIndex("TenantId");
+
+                    b.HasIndex("RoleDefinitionId");
 
                     b.ToTable("api_users", (string)null);
                 });
@@ -1392,12 +1410,24 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUser", b =>
                 {
+                    b.HasOne("WaterMeterServer.Domain.Entities.RoleDefinition", "RoleDefinition")
+                        .WithMany("ApiUsers")
+                        .HasForeignKey("RoleDefinitionId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("WaterMeterServer.Domain.Entities.Tenant", "Tenant")
                         .WithMany("ApiUsers")
                         .HasForeignKey("TenantId")
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Tenant");
+
+                    b.Navigation("RoleDefinition");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.RoleDefinition", b =>
+                {
+                    b.Navigation("ApiUsers");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserOperatingUnit", b =>

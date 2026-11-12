@@ -22,6 +22,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<DailyFrozenLog> DailyFrozenLogs { get; set; }
         public DbSet<Tenant> Tenants { get; set; }
         public DbSet<ApiUser> ApiUsers { get; set; }
+        public DbSet<RoleDefinition> RoleDefinitions { get; set; }
         public DbSet<ApiUserSession> ApiUserSessions { get; set; }
         public DbSet<ApiUserOperatingUnit> ApiUserOperatingUnits { get; set; }
         public DbSet<OperatingUnit> OperatingUnits { get; set; }
@@ -89,6 +90,16 @@ namespace WaterMeterServer.Infrastructure.Persistence
                     .OnDelete(DeleteBehavior.Cascade);
             });
 
+            modelBuilder.Entity<RoleDefinition>(entity =>
+            {
+                entity.ToTable("role_definitions");
+                entity.HasKey(x => x.Id);
+                entity.Property(x => x.Code).HasMaxLength(64).IsRequired();
+                entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
+                entity.Property(x => x.Permissions).HasColumnType("jsonb").IsRequired();
+                entity.HasIndex(x => x.Code).IsUnique();
+            });
+
             modelBuilder.Entity<ApiUser>(entity =>
             {
                 entity.ToTable("api_users");
@@ -97,11 +108,16 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.NormalizedUsername).HasMaxLength(64).IsRequired();
                 entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
                 entity.Property(x => x.Role).HasConversion<int>();
+                entity.HasIndex(x => x.RoleDefinitionId);
                 entity.HasIndex(x => x.NormalizedUsername).IsUnique();
                 entity.HasIndex(x => x.TenantId);
                 entity.HasOne(x => x.Tenant)
                     .WithMany(x => x.ApiUsers)
                     .HasForeignKey(x => x.TenantId)
+                    .OnDelete(DeleteBehavior.Restrict);
+                entity.HasOne(x => x.RoleDefinition)
+                    .WithMany(x => x.ApiUsers)
+                    .HasForeignKey(x => x.RoleDefinitionId)
                     .OnDelete(DeleteBehavior.Restrict);
             });
 

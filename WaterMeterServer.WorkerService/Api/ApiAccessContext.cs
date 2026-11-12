@@ -165,7 +165,8 @@ public static class ApiAccessContext
         if (credentialScope.Role == ApiRole.SystemAdministrator)
         {
             if (activeOperatingUnitId is not long adminUnitId)
-                return new ApiAccessScope(ApiRole.SystemAdministrator, null, credentialScope.UserId);
+                return new ApiAccessScope(ApiRole.SystemAdministrator, null, credentialScope.UserId,
+                    RoleCode: credentialScope.RoleCode, Permissions: credentialScope.Permissions);
             var adminUnit = await db.OperatingUnits.AsNoTracking()
                 .Where(unit => unit.Id == adminUnitId && !unit.IsArchived &&
                     unit.Tenant.Status == TenantStatus.Active)
@@ -174,7 +175,7 @@ public static class ApiAccessContext
             return adminUnit is null
                 ? null
                 : new ApiAccessScope(ApiRole.SystemAdministrator, adminUnit.TenantId,
-                    credentialScope.UserId, null, adminUnit.Id);
+                    credentialScope.UserId, null, adminUnit.Id, credentialScope.RoleCode, credentialScope.Permissions);
         }
 
         var tenantIds = await db.Tenants.AsNoTracking()
@@ -227,7 +228,7 @@ public static class ApiAccessContext
         }
 
         return new ApiAccessScope(credentialScope.Role, tenantId, credentialScope.UserId,
-            allowedOperatingUnitIds, activeOperatingUnitId);
+            allowedOperatingUnitIds, activeOperatingUnitId, credentialScope.RoleCode, credentialScope.Permissions);
     }
 
     public static IQueryable<Device> WithinScope(IQueryable<Device> devices, ApiAccessScope scope)

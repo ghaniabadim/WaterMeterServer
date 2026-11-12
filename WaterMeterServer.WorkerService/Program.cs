@@ -291,6 +291,8 @@ namespace WorkerService
                         var session = await db.ApiUserSessions.AsNoTracking()
                             .Include(item => item.User)
                             .ThenInclude(user => user.Tenant)
+                            .Include(item => item.User)
+                            .ThenInclude(user => user.RoleDefinition)
                             .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
                                 item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow,
                                 context.RequestAborted);
@@ -298,7 +300,9 @@ namespace WorkerService
                             (session.User.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ||
                              session.User.Tenant is not null))
                             credentialScope = ApiCredentialScope.Create(
-                                session.User.Role, session.User.Tenant?.Code, session.UserId);
+                                session.User.Role, session.User.Tenant?.Code, session.UserId,
+                                session.User.RoleDefinition?.Code,
+                                session.User.RoleDefinition?.Permissions.ToHashSet(StringComparer.OrdinalIgnoreCase));
                     }
                 }
                 if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied))
@@ -332,6 +336,7 @@ namespace WorkerService
                     context.Request.Path.Value?.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) == true ||
                     context.Request.Path.Value?.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) == true;
                 if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
+                    !(credentialScope.Permissions?.Contains("data.write", StringComparer.OrdinalIgnoreCase) == true) &&
                     !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
                     !isOwnAuthenticationAction)
                 {
@@ -407,6 +412,7 @@ namespace WorkerService
             host.MapSmartCommandEndpoints();
             host.MapAuditEventEndpoints();
             host.MapUserEndpoints();
+            host.MapRoleDefinitionEndpoints();
             host.MapOperatingUnitEndpoints();
             host.MapSubscriberEndpoints();
             host.MapMeterEndpoints();
@@ -513,6 +519,7 @@ namespace WorkerService
         {
             var normalizedUsername = ApiAuthentication.NormalizeUsername(request.Username);
             var user = await db.ApiUsers.Include(item => item.Tenant)
+                .Include(item => item.RoleDefinition)
                 .SingleOrDefaultAsync(item => item.NormalizedUsername == normalizedUsername,
                     context.RequestAborted);
 
@@ -610,7 +617,7 @@ namespace WorkerService
             });
             await db.SaveChangesAsync(context.RequestAborted);
             var response = new LoginResponse(
-                issued.Token, issued.ExpiresAt, user.Role.ToString(),
+                issued.Token, issued.ExpiresAt, user.RoleDefinition?.Code ?? user.Role.ToString(),
                 user.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ? null : user.Tenant?.Code);
             await ApiAccessContext.AuditAuthenticationEventAsync(
                 context,

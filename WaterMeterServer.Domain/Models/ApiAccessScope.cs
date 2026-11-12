@@ -13,8 +13,16 @@ public sealed record ApiAccessScope(
     long? TenantId,
     long? UserId = null,
     long[]? AllowedOperatingUnitIds = null,
-    long? ActiveOperatingUnitId = null)
+    long? ActiveOperatingUnitId = null,
+    string? RoleCode = null,
+    IReadOnlySet<string>? Permissions = null)
 {
     public bool IsSystemAdministrator => Role == ApiRole.SystemAdministrator;
-    public bool CanWrite => Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator;
+    public bool CanWrite => HasPermission("data.write") || Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator;
+    public bool HasPermission(string permission) =>
+        Permissions?.Contains(permission, StringComparer.OrdinalIgnoreCase) == true ||
+        (permission == "data.read" && Enum.IsDefined(Role)) ||
+        (permission == "data.write" && Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator) ||
+        (permission == "users.manage" && Role == ApiRole.SystemAdministrator) ||
+        (permission == "roles.manage" && Role == ApiRole.SystemAdministrator);
 }

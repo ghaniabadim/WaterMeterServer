@@ -26,6 +26,8 @@ public static class UserEndpoints
                 var session = await db.ApiUserSessions.AsNoTracking()
                     .Include(item => item.User)
                     .ThenInclude(user => user.Tenant)
+                    .Include(item => item.User)
+                    .ThenInclude(user => user.RoleDefinition)
                     .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
                         item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow, ct);
                 if (session is null || !session.User.IsActive)
@@ -46,7 +48,7 @@ public static class UserEndpoints
                 return Results.Ok(new CurrentUserResponse(
                     session.User.Id,
                     session.User.Username,
-                    session.User.Role.ToString(),
+                    session.User.RoleDefinition?.Code ?? session.User.Role.ToString(),
                     session.User.Tenant is null
                         ? null
                         : new CurrentTenantResponse(
@@ -111,11 +113,12 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
                 var users = await db.ApiUsers.AsNoTracking()
                     .Include(user => user.OperatingUnitAssignments)
+                    .Include(user => user.RoleDefinition)
                     .OrderBy(user => user.NormalizedUsername)
                     .Skip(pageOffset)
                     .Take(pageSize)
                     .Select(user => new UserResponse(
-                        user.Id, user.Username, user.Role.ToString(), user.Tenant == null ? null : user.Tenant.Code,
+                        user.Id, user.Username, user.RoleDefinition == null ? user.Role.ToString() : user.RoleDefinition.Code, user.Tenant == null ? null : user.Tenant.Code,
                         user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
@@ -127,8 +130,11 @@ public static class UserEndpoints
                 CancellationToken ct) =>
             {
                 if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!TryValidateIdentity(request.Username, request.Password, request.Role, out var role, out var error))
+                if (!TryValidateIdentity(request.Username, request.Password, request.Role, out var legacyRole, out var error))
                     return Results.BadRequest(new { message = error });
+                var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, legacyRole, ct);
+                if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                var role = ToLegacyRole(roleDefinition.Code, legacyRole);
 
                 string username = request.Username!.Trim();
                 string normalizedUsername = ApiAuthentication.NormalizeUsername(username);
@@ -151,6 +157,7 @@ public static class UserEndpoints
                     Username = username,
                     NormalizedUsername = normalizedUsername,
                     Role = role,
+                    RoleDefinitionId = roleDefinition.Id,
                     TenantId = tenantId,
                     OperatingUnitAssignments = operatingUnitIds.Select(id => new ApiUserOperatingUnit
                     {
@@ -173,7 +180,7 @@ public static class UserEndpoints
 
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "user.create", username,
-                    new { userId = user.Id, role = role.ToString(), tenantId }, ct);
+                        new { userId = user.Id, role = roleDefinition.Code, tenantId }, ct);
                 return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user));
             });
 
@@ -182,14 +189,18 @@ public static class UserEndpoints
                 CancellationToken ct) =>
             {
                 if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!Enum.TryParse<ApiRole>(request.Role, true, out var role) || !Enum.IsDefined(role))
-                    return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                if (!Enum.TryParse<ApiRole>(request.Role, true, out var requestedLegacyRole) || !Enum.IsDefined(requestedLegacyRole))
+                    requestedLegacyRole = ApiRole.TenantReader;
 
                 await using var transaction = await db.Database.BeginTransactionAsync(
                     IsolationLevel.Serializable, ct);
                 var user = await db.ApiUsers.Include(item => item.Tenant)
+                    .Include(item => item.RoleDefinition)
                     .SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (user is null) return Results.NotFound();
+                var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, requestedLegacyRole, ct);
+                if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                var role = ToLegacyRole(roleDefinition.Code, requestedLegacyRole);
 
                 long? tenantId = await ResolveTenantIdAsync(db, role, request.TenantCode, ct);
                 if (role != ApiRole.SystemAdministrator && tenantId is null)
@@ -208,6 +219,7 @@ public static class UserEndpoints
                     return Results.Conflict(new { message = "آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد." });
 
                 user.Role = role;
+                user.RoleDefinitionId = roleDefinition.Id;
                 user.TenantId = tenantId;
                 user.IsActive = request.IsActive;
                 user.UpdatedAt = DateTime.UtcNow;
@@ -226,7 +238,7 @@ public static class UserEndpoints
 
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "user.update", user.Username,
-                    new { userId = user.Id, role = role.ToString(), tenantId, user.IsActive, sessionsRevoked = true }, ct);
+                    new { userId = user.Id, role = roleDefinition.Code, tenantId, user.IsActive, sessionsRevoked = true }, ct);
                 return Results.Ok(ToResponse(user));
             });
 
@@ -260,7 +272,7 @@ public static class UserEndpoints
     }
 
     private static bool IsSystemAdministrator(HttpContext http) =>
-        ApiAccessContext.Get(http).Role == ApiRole.SystemAdministrator;
+        ApiAccessContext.Get(http).HasPermission("users.manage");
 
     private static bool TryGetBearer(HttpContext http, out string token)
     {
@@ -290,13 +302,32 @@ public static class UserEndpoints
             error = "گذرواژه باید بین ۱۲ تا ۲۵۶ نویسه باشد.";
             return false;
         }
-        if (!Enum.TryParse(roleText, true, out role) || !Enum.IsDefined(role))
+        if (string.IsNullOrWhiteSpace(roleText) || roleText.Trim().Length > 64 ||
+            roleText.Trim().Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_')))
         {
             error = "نقش کاربر معتبر نیست.";
             return false;
         }
+        if (!Enum.TryParse(roleText, true, out role) || !Enum.IsDefined(role))
+            role = ApiRole.TenantReader;
         return true;
     }
+
+    private static async Task<RoleDefinition?> ResolveRoleDefinitionAsync(
+        WaterMeterDbContext db, string? roleText, ApiRole legacyRole, CancellationToken ct)
+    {
+        var code = roleText?.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(code)) return null;
+        var role = await db.RoleDefinitions.SingleOrDefaultAsync(x => x.Code == code, ct);
+        return role;
+    }
+
+    private static ApiRole ToLegacyRole(string code, ApiRole fallback) => code switch
+    {
+        "admin" => ApiRole.SystemAdministrator,
+        "customer" => ApiRole.TenantReader,
+        _ => fallback == ApiRole.SystemAdministrator ? ApiRole.TenantOperator : fallback
+    };
 
     private static bool IsValidPassword(string? password) =>
         !string.IsNullOrEmpty(password) && password.Length is >= 12 and <= 256;
@@ -338,7 +369,7 @@ public static class UserEndpoints
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
     private static UserResponse ToResponse(ApiUser user) => new(
-        user.Id, user.Username, user.Role.ToString(), user.Tenant?.Code,
+        user.Id, user.Username, user.RoleDefinition?.Code ?? user.Role.ToString(), user.Tenant?.Code,
         user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
 

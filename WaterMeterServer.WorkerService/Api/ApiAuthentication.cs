@@ -13,14 +13,16 @@ public sealed record LoginResponse(
     string Role,
     string? TenantCode);
 
-public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode, long? UserId = null)
+public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode, long? UserId = null,
+    string? RoleCode = null, IReadOnlySet<string>? Permissions = null)
 {
-    public static ApiCredentialScope Create(ApiRole role, string? tenantCode, long? userId = null)
+    public static ApiCredentialScope Create(ApiRole role, string? tenantCode, long? userId = null,
+        string? roleCode = null, IReadOnlySet<string>? permissions = null)
     {
         var scope = new ApiCredentialScope(
             role,
             string.IsNullOrWhiteSpace(tenantCode) ? null : tenantCode.Trim(),
-            userId);
+            userId, roleCode, permissions);
         scope.Validate();
         return scope;
     }
