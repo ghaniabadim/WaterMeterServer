@@ -469,6 +469,7 @@ namespace WorkerService
             host.MapSmartCommandEndpoints();
             host.MapAuditEventEndpoints();
             host.MapUserEndpoints();
+            host.MapTenantEndpoints();
             host.MapRoleDefinitionEndpoints();
             host.MapOperatingUnitEndpoints();
             host.MapSubscriberEndpoints();

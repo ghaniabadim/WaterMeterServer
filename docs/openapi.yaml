@@ -18,6 +18,7 @@ tags:
   - name: Users
   - name: Roles
   - name: Subscribers
+  - name: Tenants
   - name: OperatingUnits
   - name: Meters
   - name: DeviceModels
@@ -558,6 +559,66 @@ paths:
         '403': { description: نقش اجازهٔ بایگانی ندارد }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: اشتراک هنوز به کنتور متصل است }
+  /api/tenants:
+    get:
+      tags: [Tenants]
+      summary: فهرست سلسله‌مراتب Tenantها
+      description: فقط مدیر سیستم مجاز است. نتیجه به‌صورت فهرست تخت با parentId بازمی‌گردد.
+      responses:
+        '200':
+          description: فهرست Tenantها
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Tenant' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+    post:
+      tags: [Tenants]
+      summary: ایجاد Tenant
+      description: فقط مدیر سیستم مجاز است؛ حذف فیزیکی Tenant پشتیبانی نمی‌شود.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantRequest' }
+      responses:
+        '201':
+          description: Tenant ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '409': { description: کد Tenant تکراری است }
+  /api/tenants/{id}:
+    put:
+      tags: [Tenants]
+      summary: ویرایش Tenant و جایگاه والد آن
+      description: فقط مدیر سیستم مجاز است؛ چرخه در درخت والد/فرزند پذیرفته نمی‌شود.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantRequest' }
+      responses:
+        '200':
+          description: Tenant به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: کد Tenant تکراری است }
   /api/operating-units:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -1360,6 +1421,26 @@ components:
         role: { type: string, description: کد نقش از کاتالوگ نقش‌ها }
         tenantCode: { type: string, nullable: true }
         mustChangePassword: { type: boolean, description: برای کاربر با گذرواژهٔ اولیه true است؛ تا تغییر گذرواژه فقط auth/me، auth/password و auth/logout مجازند }
+    TenantRequest:
+      type: object
+      required: [code, name, status, timeZone]
+      properties:
+        code: { type: string, maxLength: 128 }
+        name: { type: string, maxLength: 256 }
+        parentId: { type: integer, format: int64, nullable: true }
+        status: { type: string, enum: [Inactive, Active, Suspended] }
+        timeZone: { type: string, example: Asia/Tehran, description: شناسهٔ معتبر IANA }
+    Tenant:
+      type: object
+      required: [id, code, name, status, timeZone, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
+        status: { type: string, enum: [Inactive, Active, Suspended] }
+        timeZone: { type: string }
+        createdAt: { type: string, format: date-time }
     CurrentUser:
       type: object
       required: [id, username, role, expiresAt, mustChangePassword]
