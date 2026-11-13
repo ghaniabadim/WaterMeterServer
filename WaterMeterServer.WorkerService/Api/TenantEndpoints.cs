@@ -33,13 +33,16 @@ public static class TenantEndpoints
                 if (!ApiAccessContext.Get(http).IsSystemAdministrator)
                     return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!IsValid(request)) return InvalidRequest();
+                string code = request.Code!.Trim();
+                if (await db.Tenants.AnyAsync(item => item.Code == code, ct))
+                    return Results.Conflict(new { message = "کد Tenant تکراری است." });
                 if (request.ParentId is long parentId &&
                     !await db.Tenants.AnyAsync(item => item.Id == parentId && item.Status == TenantStatus.Active, ct))
                     return Results.BadRequest(new { message = "Tenant والد باید فعال و موجود باشد." });
 
                 var tenant = new Tenant
                 {
-                    Code = request.Code!.Trim(),
+                    Code = code,
                     Name = request.Name!.Trim(),
                     ParentId = request.ParentId,
                     Status = ParseStatus(request.Status!),
@@ -65,13 +68,16 @@ public static class TenantEndpoints
                 if (!IsValid(request)) return InvalidRequest();
                 var tenant = await db.Tenants.SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (tenant is null) return Results.NotFound();
+                string code = request.Code!.Trim();
+                if (await db.Tenants.AnyAsync(item => item.Id != id && item.Code == code, ct))
+                    return Results.Conflict(new { message = "کد Tenant تکراری است." });
                 if (request.ParentId == id || (request.ParentId is long parentId &&
                     !await db.Tenants.AnyAsync(item => item.Id == parentId && item.Status == TenantStatus.Active, ct)))
                     return Results.BadRequest(new { message = "Tenant والد باید فعال و متفاوت از خود Tenant باشد." });
                 if (request.ParentId is long candidate && await WouldCreateCycleAsync(db, id, candidate, ct))
                     return Results.BadRequest(new { message = "این تغییر باعث ایجاد چرخه در سلسله‌مراتب Tenant می‌شود." });
 
-                tenant.Code = request.Code!.Trim();
+                tenant.Code = code;
                 tenant.Name = request.Name!.Trim();
                 tenant.ParentId = request.ParentId;
                 tenant.Status = ParseStatus(request.Status!);

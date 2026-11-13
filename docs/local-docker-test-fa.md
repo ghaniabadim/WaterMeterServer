@@ -18,6 +18,15 @@ docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
 
 دادهٔ PostgreSQL و spool آزمایشی در volumeهای نام‌دار باقی می‌مانند. برای پاک‌کردن داده‌ها، پس از اطمینان از اینکه دادهٔ محلی لازم نیست، می‌توان volumeهای همین پروژهٔ Compose را جداگانه حذف کرد.
 
+نام volumeها به‌صورت پیش‌فرض برای حفظ داده‌های اجرای معمول ثابت است. برای اجرای کاملاً تمیز و جدا از volumeهای موجود، prefix اختصاصی بدهید:
+
+```sh
+TEST_VOLUME_PREFIX=aria-mdm-clean docker compose -p aria-mdm-clean -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+TEST_VOLUME_PREFIX=aria-mdm-clean docker compose -p aria-mdm-clean -f docker-compose.test.yml down
+```
+
+اگر این migration در DB تست خطای کد تکراری Tenant داد، از prefix تازه برای suite استفاده کنید؛ دادهٔ volume پیش‌فرض را دستی حذف یا تغییر ندهید.
+
 ## سرویس‌ها و پورت‌ها
 
 برای آزمون دسترسی audit، WorkerService یک API key جداگانهٔ صرفاً آزمایشی با نقش `SystemAdministrator` دارد. API key معمولی همچنان `TenantReader` است؛ E2E رد دسترسی Reader و دسترسی Admin به فهرست صفحه‌بندی‌شدهٔ رخدادهای `ApiAudit` را بررسی می‌کند. کلید محیطی اختیاری استقرار `API_ADMIN_KEY` برای همین scope در صورت نیاز به audit API استفاده می‌شود و باید با کلیدی متفاوت از `API_KEY` تنظیم شود.

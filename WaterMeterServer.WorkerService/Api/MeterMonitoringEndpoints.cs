@@ -33,8 +33,29 @@ public static class MeterMonitoringEndpoints
                         item.RemainingAmount, item.PumpRunningTime, item.RemainingAllowance,
                         item.AdditionalUsage, item.MaxDailyTraffic, item.AvgDailyFlowRate))
                     .FirstOrDefaultAsync(ct);
+                var valveSnapshot = await db.DeviceSettingSnapshots.AsNoTracking()
+                    .Where(item => item.DeviceId == device.Id && item.CommandId == 0x70DA)
+                    .Select(item => new { item.RawValue, item.ObservedAt })
+                    .SingleOrDefaultAsync(ct);
+                ValveStateResponse? valveState = null;
+                if (valveSnapshot is not null && valveSnapshot.RawValue.Length == 1 &&
+                    valveSnapshot.RawValue[0] <= 2)
+                {
+                    byte code = valveSnapshot.RawValue[0];
+                    string label = code switch
+                    {
+                        0 => "Exit Lock",
+                        1 => "Lock Open (Valve Closed)",
+                        2 => "Lock Closed (Valve Open)",
+                        _ => throw new InvalidOperationException()
+                    };
+                    valveState = new ValveStateResponse(code, label, Format(valveSnapshot.ObservedAt));
+                }
                 return Results.Ok(new MeterMonitoringResponse(
                     device.Id, device.SerialNumber, device.Status, Format(device.LastSeenAt),
+                    device.AlarmSnapshot is null ? null : device.AlarmSnapshot.PumpOff,
+                    device.AlarmSnapshot is null ? null : device.AlarmSnapshot.ExternalPowerConnected,
+                    valveState,
                     device.LastMainVoltage, device.LastBackupVoltage, device.LastSignalStrength,
                     device.LastPositiveCumulative, device.LastReverseCumulative,
                     device.LastInstantaneousFlow, device.LastRemainingAmount,
@@ -249,10 +270,12 @@ public static class MeterMonitoringEndpoints
 
     public sealed record Page<T>(IReadOnlyList<T> Items, int Total, int Limit, int Offset);
     public sealed record MeterMonitoringResponse(long Id, string SerialNumber, short Status,
-        string? LastSeenAt, double? MainVoltage, double? BackupVoltage, int? SignalStrength,
+        string? LastSeenAt, bool? PumpOff, bool? ExternalPowerConnected, ValveStateResponse? ValveState,
+        double? MainVoltage, double? BackupVoltage, int? SignalStrength,
         double? PositiveCumulative, double? ReverseCumulative, double? InstantaneousFlow,
         double? RemainingAmount, long? PumpRunningTime, TelemetryResponse? LatestTelemetry,
         FrozenResponse? LatestDailyFrozen, IReadOnlyList<string> ActiveAlarms, string? AlarmSnapshotAt);
+    public sealed record ValveStateResponse(int Code, string Label, string ObservedAt);
     public sealed record TelemetryResponse(string RecordedAt, string TerminalTime,
         double MainVoltage, double BackupVoltage, int SignalStrength, double PositiveCumulative,
         double ReverseCumulative, double InstantaneousFlow, double RemainingAmount,

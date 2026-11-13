@@ -134,6 +134,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
 
             modelBuilder.Entity<Tenant>(entity =>
             {
+                entity.HasIndex(x => x.Code).IsUnique();
                 entity.HasIndex(x => x.ParentId);
                 entity.HasOne(x => x.Parent).WithMany(x => x.Children)
                     .HasForeignKey(x => x.ParentId).OnDelete(DeleteBehavior.Restrict);

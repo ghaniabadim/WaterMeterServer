@@ -357,7 +357,14 @@ public sealed class MeterApiTests
                 });
                 seed.DeviceAlarmSnapshots.Add(new DeviceAlarmSnapshot
                 {
-                    DeviceId = deviceId, UpdatedAt = recordedAt, LowBattery = true, Backflow = true
+                    DeviceId = deviceId, UpdatedAt = recordedAt, LowBattery = true, Backflow = true,
+                    PumpOff = true, ExternalPowerConnected = true
+                });
+                seed.DeviceSettingSnapshots.Add(new DeviceSettingSnapshot
+                {
+                    DeviceId = deviceId, CommandId = 0x70DA, RawValue = [0x01],
+                    ValueType = "enum", ValueJson = "{\"code\":1,\"label\":\"Lock Open (Valve Closed)\"}",
+                    ObservedAt = recordedAt
                 });
                 seed.AlarmStatusLogs.Add(new AlarmStatusLog
                 {
@@ -395,7 +402,7 @@ public sealed class MeterApiTests
                      {
                          "modelCode=electromagnetic-generic-v03", "simOperator=irancell",
                          "lastReadingFrom=2026-10-26T10:00:00Z", "lastReadingTo=2026-10-26T11:00:00Z",
-                         "minimumAlertCount=2", "maximumAlertCount=2"
+                         "minimumAlertCount=3", "maximumAlertCount=3"
                      })
             {
                 using var singleFilter = await admin.GetAsync($"/api/v1/meters?search={meterSerial}&{filter}");
@@ -408,7 +415,7 @@ public sealed class MeterApiTests
             using (var filteredList = await admin.GetAsync(
                        $"/api/v1/meters?search={meterSerial}&modelCode=electromagnetic-generic-v03" +
                        "&simOperator=irancell&lastReadingFrom=2026-10-26T10:00:00Z" +
-                       "&lastReadingTo=2026-10-26T11:00:00Z&minimumAlertCount=2&maximumAlertCount=2"))
+                       "&lastReadingTo=2026-10-26T11:00:00Z&minimumAlertCount=3&maximumAlertCount=3"))
             {
                 Assert.Equal(HttpStatusCode.OK, filteredList.StatusCode);
                 using var json = JsonDocument.Parse(await filteredList.Content.ReadAsStringAsync());
@@ -437,6 +444,12 @@ public sealed class MeterApiTests
                     .GetProperty("recordedAt").GetString());
                 Assert.Contains("LowBattery", json.RootElement.GetProperty("activeAlarms")
                     .EnumerateArray().Select(item => item.GetString()));
+                Assert.True(json.RootElement.GetProperty("pumpOff").GetBoolean());
+                Assert.True(json.RootElement.GetProperty("externalPowerConnected").GetBoolean());
+                var valveState = json.RootElement.GetProperty("valveState");
+                Assert.Equal(1, valveState.GetProperty("code").GetInt32());
+                Assert.Equal("Lock Open (Valve Closed)", valveState.GetProperty("label").GetString());
+                Assert.Equal(recordedAt.ToString(), valveState.GetProperty("observedAt").GetString());
             }
             using (var telemetry = await admin.GetAsync(
                        $"/api/v1/meters/{meterSerial}/telemetry?from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
@@ -509,7 +522,7 @@ public sealed class MeterApiTests
                 Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
                 Assert.Equal(1, json.RootElement.GetProperty("totalMeters").GetInt32());
                 Assert.Equal(1, json.RootElement.GetProperty("recentlySeenMeters").GetInt32());
-                Assert.Equal(2, json.RootElement.GetProperty("activeAlarmCount").GetInt32());
+                Assert.Equal(3, json.RootElement.GetProperty("activeAlarmCount").GetInt32());
                 Assert.Equal(1, json.RootElement.GetProperty("consumption").GetArrayLength());
                 Assert.Equal(0.5, json.RootElement.GetProperty("consumption")[0]
                     .GetProperty("positiveUsage").GetDouble());

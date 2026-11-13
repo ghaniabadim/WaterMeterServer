@@ -995,7 +995,7 @@ paths:
       - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
-      summary: وضعیت جاری، آخرین telemetry، freeze و هشدارهای فعال
+      summary: وضعیت جاری کنتور، شیر/پمپ/برق، آخرین telemetry، freeze و هشدارهای فعال
       operationId: getMeterMonitoring
       responses:
         '200':
@@ -1862,6 +1862,9 @@ components:
         serialNumber: { type: string }
         status: { type: integer, format: int32 }
         lastSeenAt: { type: string, format: date-time, nullable: true }
+        pumpOff: { type: boolean, nullable: true, description: null یعنی هنوز snapshot وضعیت هشدار نداریم }
+        externalPowerConnected: { type: boolean, nullable: true, description: null یعنی هنوز snapshot وضعیت هشدار نداریم }
+        valveState: { allOf: [{ $ref: '#/components/schemas/ValveState' }], nullable: true, description: آخرین وضعیت خوانده‌شدهٔ 0x70DA؛ null یعنی هنوز از کنتور خوانده نشده است }
         mainVoltage: { type: number, nullable: true }
         backupVoltage: { type: number, nullable: true }
         signalStrength: { type: integer, nullable: true }
@@ -1874,6 +1877,13 @@ components:
         latestDailyFrozen: { allOf: [{ $ref: '#/components/schemas/FrozenSnapshot' }], nullable: true }
         activeAlarms: { type: array, items: { type: string } }
         alarmSnapshotAt: { type: string, format: date-time, nullable: true }
+    ValveState:
+      type: object
+      required: [code, label, observedAt]
+      properties:
+        code: { type: integer, enum: [0, 1, 2] }
+        label: { type: string, enum: ["Exit Lock", "Lock Open (Valve Closed)", "Lock Closed (Valve Open)"] }
+        observedAt: { type: string, format: date-time }
     TelemetryRecord:
       type: object
       properties:
