@@ -24,9 +24,12 @@ public sealed class SubscriberOperatingUnitApiTests
             .UseNpgsql(connectionString, db => db.UseNodaTime()).Options;
         string suffix = Guid.NewGuid().ToString("N");
         string tenantCode = $"api-hierarchy-{suffix}";
+        string childTenantCode = $"api-child-{suffix}";
+        string foreignTenantCode = $"api-foreign-{suffix}";
         string userName = $"api-h-{suffix[..12]}";
         const string userPassword = "Hierarchy-Updated-Password-1!";
-        long tenantId = 0, rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
+        long tenantId = 0, childTenantId = 0, foreignTenantId = 0;
+        long rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
         long subscriberId = 0, siblingSubscriberId = 0, userId = 0, registeredUserId = 0;
         string registeredUsername = $"reg-{suffix[..12]}";
         const string registeredPassword = "Registration-Password-1!";
@@ -42,6 +45,20 @@ public sealed class SubscriberOperatingUnitApiTests
             db.Tenants.Add(tenant);
             await db.SaveChangesAsync();
             tenantId = tenant.Id;
+            var childTenant = new Tenant
+            {
+                Name = "API child tenant", Code = childTenantCode, ParentId = tenantId,
+                Status = TenantStatus.Active, TimeZone = "UTC", CreatedAt = DateTime.UtcNow
+            };
+            var foreignTenant = new Tenant
+            {
+                Name = "API unrelated tenant", Code = foreignTenantCode,
+                Status = TenantStatus.Active, TimeZone = "UTC", CreatedAt = DateTime.UtcNow
+            };
+            db.Tenants.AddRange(childTenant, foreignTenant);
+            await db.SaveChangesAsync();
+            childTenantId = childTenant.Id;
+            foreignTenantId = foreignTenant.Id;
         }
 
         using var admin = new HttpClient { BaseAddress = new Uri(httpBase) };
@@ -116,7 +133,8 @@ public sealed class SubscriberOperatingUnitApiTests
             using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
             {
                 username = userName, role = "technician",
-                tenantCode, operatingUnitIds = new[] { childId }, fullName = "کاربر آزمایشی",
+                tenantCode, tenantCodes = new[] { tenantCode },
+                operatingUnitIds = new[] { childId }, fullName = "کاربر آزمایشی",
                 mobilePhone = "09121112222", nationalId = "1234567890", province = "تهران",
                 city = "تهران", address = "نشانی آزمایشی", isActive = true
             });
@@ -190,6 +208,22 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(childId, allowed);
                 Assert.Contains(leafId, allowed);
                 Assert.DoesNotContain(siblingId, allowed);
+                Assert.Contains(json.RootElement.GetProperty("availableTenants").EnumerateArray(),
+                    item => item.GetProperty("code").GetString() == childTenantCode);
+            }
+            using (var childContextRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+            {
+                childContextRequest.Headers.Add("X-Tenant-Code", childTenantCode);
+                using var childContext = await userClient.SendAsync(childContextRequest);
+                Assert.Equal(HttpStatusCode.OK, childContext.StatusCode);
+                using var json = JsonDocument.Parse(await childContext.Content.ReadAsStringAsync());
+                Assert.Equal(childTenantCode, json.RootElement.GetProperty("tenant").GetProperty("code").GetString());
+            }
+            using (var foreignContextRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+            {
+                foreignContextRequest.Headers.Add("X-Tenant-Code", foreignTenantCode);
+                using var foreignContext = await userClient.SendAsync(foreignContextRequest);
+                Assert.Equal(HttpStatusCode.Forbidden, foreignContext.StatusCode);
             }
             using (var profileUpdate = await userClient.PutAsJsonAsync("/api/v1/auth/profile", new
             {
@@ -340,6 +374,8 @@ public sealed class SubscriberOperatingUnitApiTests
                 await cleanup.OperatingUnits.Where(item => leaves.Contains(item.Id)).ExecuteDeleteAsync();
                 remaining.ExceptWith(leaves);
             }
+            await cleanup.Tenants.Where(item => item.Id == childTenantId || item.Id == foreignTenantId)
+                .ExecuteDeleteAsync();
             await cleanup.Tenants.Where(item => item.Id == tenantId).ExecuteDeleteAsync();
         }
     }

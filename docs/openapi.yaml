@@ -6,6 +6,7 @@ info:
     قرارداد API سرور مدیریت کنتور آب.
     ابتدا از `/api/v1/auth/login` توکن بگیرید؛ گذرواژه در جدول کاربران به‌صورت hash ذخیره و token فقط به‌صورت hash در دیتابیس نگهداری می‌شود. مدیر اولیه با credentialهای `Auth__InitialUsername/Password` در نخستین ورود ساخته می‌شود. مدیر سیستم می‌تواند کاربران و دسترسی tenant را مدیریت کند. برای سازگاری، `X-Api-Key` و مسیرهای `/api` نیز پذیرفته می‌شوند.
     این عملیات با پیشوند `/api/v1` نیز در دسترس است؛ مسیرهای درج‌شده در این فایل alias سازگاری `/api` هستند.
+    برای کاربر چندسازمانی، `X-Tenant-Code` را در هر درخواست مشخص کنید؛ انتخاب فقط میان عضویت‌های کاربر و زیرمجموعه‌های Tenantهای عضو مجاز است. بدون این header، Tenant اصلی کاربر انتخاب می‌شود.
 servers:
   - url: http://localhost:5080
     description: محیط محلی
@@ -1312,6 +1313,9 @@ components:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/TenantSummary'
+        availableTenants:
+          type: array
+          items: { $ref: '#/components/schemas/TenantSummary' }
         operatingUnits:
           type: array
           items: { $ref: '#/components/schemas/CurrentOperatingUnit' }
@@ -1331,6 +1335,7 @@ components:
         id: { type: integer, format: int64 }
         code: { type: string }
         name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
     OperatingUnit:
       type: object
       required: [id, tenantId, name, createdAt, updatedAt]
@@ -1504,6 +1509,10 @@ components:
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت؛ اختصاص Tenant والد، فرزندان فعال آن را نیز در دسترس قرار می‌دهد.
+          items: { type: string }
     CreateApiUser:
       type: object
       required: [username, role, fullName, mobilePhone]
@@ -1521,6 +1530,10 @@ components:
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت کاربر.
+          items: { type: string }
     UpdateApiUser:
       type: object
       required: [role, isActive]
@@ -1537,6 +1550,10 @@ components:
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت کاربر.
+          items: { type: string }
     UpdateOwnProfile:
       type: object
       required: [fullName, mobilePhone, nationalId, province, city, address]

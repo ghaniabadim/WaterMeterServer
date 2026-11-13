@@ -47,6 +47,7 @@ public static class UserEndpoints
                     FullName = request.FullName!.Trim(), MobilePhone = request.MobilePhone!.Trim(),
                     IsActive = false, IsPendingReview = true, IsArchived = false,
                     MustChangePassword = false,
+                    TenantAssignments = [new ApiUserTenant { TenantId = tenantId.Value }],
                     CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
                 };
                 user.PasswordHash = auth.HashPassword(user, request.Password!);
@@ -96,6 +97,30 @@ public static class UserEndpoints
                     .Select(unit => new CurrentOperatingUnitResponse(
                         unit.Id, unit.Name, unit.ParentId, unit.Tenant.Code))
                     .ToListAsync(ct);
+                var tenantRows = await db.Tenants.AsNoTracking()
+                    .Where(tenant => tenant.Status == TenantStatus.Active)
+                    .Select(tenant => new { tenant.Id, tenant.Code, tenant.Name, tenant.ParentId })
+                    .ToListAsync(ct);
+                var availableTenantIds = scope.IsSystemAdministrator
+                    ? tenantRows.Select(tenant => tenant.Id).ToHashSet()
+                    : (await db.ApiUserTenants.AsNoTracking()
+                        .Where(item => item.ApiUserId == session.UserId)
+                        .Select(item => item.TenantId).ToListAsync(ct)).ToHashSet();
+                if (!scope.IsSystemAdministrator && availableTenantIds.Count == 0 && session.User.TenantId is long legacyTenantId)
+                    availableTenantIds.Add(legacyTenantId);
+                bool addedTenant;
+                do
+                {
+                    addedTenant = false;
+                    foreach (var tenant in tenantRows)
+                        if (tenant.ParentId is long parentId && availableTenantIds.Contains(parentId) &&
+                            availableTenantIds.Add(tenant.Id)) addedTenant = true;
+                } while (addedTenant);
+                var availableTenants = tenantRows.Where(tenant => availableTenantIds.Contains(tenant.Id))
+                    .OrderBy(tenant => tenant.Name)
+                    .Select(tenant => new CurrentTenantResponse(tenant.Id, tenant.Code, tenant.Name, tenant.ParentId))
+                    .ToArray();
+                var activeTenant = tenantRows.SingleOrDefault(tenant => tenant.Id == scope.TenantId);
 
                 return Results.Ok(new CurrentUserResponse(
                     session.User.Id,
@@ -108,12 +133,14 @@ public static class UserEndpoints
                     session.User.Province,
                     session.User.City,
                     session.User.Address,
-                    session.User.Tenant is null
+                    activeTenant is null
                         ? null
                         : new CurrentTenantResponse(
-                            session.User.Tenant.Id,
-                            session.User.Tenant.Code,
-                            session.User.Tenant.Name),
+                            activeTenant.Id,
+                            activeTenant.Code,
+                            activeTenant.Name,
+                            activeTenant.ParentId),
+                    availableTenants,
                     session.ExpiresAt,
                     operatingUnits,
                     scope.ActiveOperatingUnitId));
@@ -235,7 +262,11 @@ public static class UserEndpoints
                 }
                 int total = await usersQuery.CountAsync(ct);
                 var users = await usersQuery
+                    .AsSplitQuery()
                     .Include(user => user.OperatingUnitAssignments)
+                    .ThenInclude(assignment => assignment.OperatingUnit)
+                    .Include(user => user.TenantAssignments)
+                    .ThenInclude(assignment => assignment.Tenant)
                     .Include(user => user.RoleDefinition)
                     .OrderBy(user => user.NormalizedUsername)
                     .Skip(pageOffset)
@@ -245,6 +276,7 @@ public static class UserEndpoints
                         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
                         user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
                         user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+                        user.TenantAssignments.Select(assignment => assignment.Tenant.Code).ToArray(),
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -276,8 +308,11 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
                 if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
                     return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+                var tenantIds = await ResolveTenantIdsAsync(db, role, request.TenantCode, request.TenantCodes, ct);
+                if (tenantIds is null)
+                    return Results.BadRequest(new { message = "فهرست tenantها باید فعال، یکتا و شامل tenant اصلی باشد." });
                 var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
-                    db, role, tenantId, request.OperatingUnitIds, ct);
+                    db, role, tenantIds, request.OperatingUnitIds, ct);
                 if (operatingUnitIds is null)
                     return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
 
@@ -297,6 +332,10 @@ public static class UserEndpoints
                     Address = Normalize(request.Address),
                     IsActive = request.IsActive,
                     MustChangePassword = true,
+                    TenantAssignments = tenantIds.Select(assignedTenantId => new ApiUserTenant
+                    {
+                        TenantId = assignedTenantId
+                    }).ToList(),
                     OperatingUnitAssignments = operatingUnitIds.Select(id => new ApiUserOperatingUnit
                     {
                         OperatingUnitId = id
@@ -319,6 +358,8 @@ public static class UserEndpoints
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "user.create", username,
                         new { userId = user.Id, role = roleDefinition.Code, tenantId }, ct);
+                await db.ApiUserTenants.Where(item => item.ApiUserId == user.Id)
+                    .Include(item => item.Tenant).LoadAsync(ct);
                 return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user));
             });
 
@@ -337,6 +378,7 @@ public static class UserEndpoints
                 await using var transaction = await db.Database.BeginTransactionAsync(
                     IsolationLevel.Serializable, ct);
                 var user = await db.ApiUsers.Include(item => item.Tenant)
+                    .Include(item => item.TenantAssignments).ThenInclude(item => item.Tenant)
                     .Include(item => item.RoleDefinition)
                     .SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (user is null) return Results.NotFound();
@@ -349,8 +391,16 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "برای نقش tenant باید کد tenant فعال و یکتا باشد." });
                 if (role == ApiRole.SystemAdministrator && !string.IsNullOrWhiteSpace(request.TenantCode))
                     return Results.BadRequest(new { message = "مدیر سیستم نباید به tenant محدود شود." });
+                string[]? tenantCodes = request.TenantCodes ?? (role == ApiRole.SystemAdministrator
+                    ? null
+                    : user.TenantAssignments.Where(item => item.Tenant.Status == TenantStatus.Active)
+                        .Select(item => item.Tenant.Code).Append(request.TenantCode ?? string.Empty)
+                        .Where(code => !string.IsNullOrWhiteSpace(code)).Distinct(StringComparer.Ordinal).ToArray());
+                var tenantIds = await ResolveTenantIdsAsync(db, role, request.TenantCode, tenantCodes, ct);
+                if (tenantIds is null)
+                    return Results.BadRequest(new { message = "فهرست tenantها باید فعال، یکتا و شامل tenant اصلی باشد." });
                 var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
-                    db, role, tenantId, request.OperatingUnitIds, ct);
+                    db, role, tenantIds, request.OperatingUnitIds, ct);
                 if (operatingUnitIds is null)
                     return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
 
@@ -373,6 +423,17 @@ public static class UserEndpoints
                 user.UpdatedAt = DateTime.UtcNow;
                 await db.ApiUserOperatingUnits.Where(assignment => assignment.ApiUserId == id)
                     .ExecuteDeleteAsync(ct);
+                var desiredTenantIds = tenantIds.ToHashSet();
+                var removedTenantAssignments = user.TenantAssignments
+                    .Where(assignment => !desiredTenantIds.Contains(assignment.TenantId)).ToArray();
+                db.ApiUserTenants.RemoveRange(removedTenantAssignments);
+                foreach (long assignedTenantId in desiredTenantIds.Except(
+                             user.TenantAssignments.Select(assignment => assignment.TenantId)))
+                    user.TenantAssignments.Add(new ApiUserTenant
+                    {
+                        ApiUserId = id,
+                        TenantId = assignedTenantId
+                    });
                 user.OperatingUnitAssignments = operatingUnitIds.Select(unitId => new ApiUserOperatingUnit
                 {
                     ApiUserId = id,
@@ -387,6 +448,8 @@ public static class UserEndpoints
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "user.update", user.Username,
                     new { userId = user.Id, role = roleDefinition.Code, tenantId, user.IsActive, sessionsRevoked = true }, ct);
+                await db.ApiUserTenants.Where(item => item.ApiUserId == user.Id)
+                    .Include(item => item.Tenant).LoadAsync(ct);
                 return Results.Ok(ToResponse(user));
             });
 
@@ -427,7 +490,7 @@ public static class UserEndpoints
                 if (!await db.Tenants.AnyAsync(tenant => tenant.Id == user.TenantId &&
                         tenant.Status == TenantStatus.Active, ct))
                     return Results.Conflict(new { message = "Tenant ثبت‌نام دیگر فعال نیست." });
-                var unitIds = await ResolveOperatingUnitIdsAsync(db, roleValue, user.TenantId,
+                var unitIds = await ResolveOperatingUnitIdsAsync(db, roleValue, [user.TenantId!.Value],
                     request.OperatingUnitIds ?? Array.Empty<long>(), ct);
                 if (unitIds is null) return Results.BadRequest(new { message = "واحدهای بهره‌برداری نامعتبرند." });
                 user.Role = roleValue;
@@ -590,20 +653,50 @@ public static class UserEndpoints
         return ids.Count == 1 ? ids[0] : null;
     }
 
+    private static async Task<long[]?> ResolveTenantIdsAsync(
+        WaterMeterDbContext db, ApiRole role, string? primaryTenantCode, string[]? requestedCodes,
+        CancellationToken ct)
+    {
+        var codes = (requestedCodes ?? (string.IsNullOrWhiteSpace(primaryTenantCode)
+            ? Array.Empty<string>() : [primaryTenantCode]))
+            .Where(code => !string.IsNullOrWhiteSpace(code)).Select(code => code.Trim())
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (role == ApiRole.SystemAdministrator)
+            return codes.Length == 0 && string.IsNullOrWhiteSpace(primaryTenantCode) ? Array.Empty<long>() : null;
+        if (string.IsNullOrWhiteSpace(primaryTenantCode) || codes.Length == 0 ||
+            !codes.Contains(primaryTenantCode.Trim(), StringComparer.Ordinal)) return null;
+        var tenants = await db.Tenants.AsNoTracking().Where(tenant => codes.Contains(tenant.Code) &&
+                tenant.Status == TenantStatus.Active)
+            .Select(tenant => new { tenant.Id, tenant.Code }).ToListAsync(ct);
+        return tenants.Count == codes.Length && tenants.Select(tenant => tenant.Code).Distinct().Count() == codes.Length
+            ? tenants.Select(tenant => tenant.Id).ToArray() : null;
+    }
+
     private static async Task<long[]?> ResolveOperatingUnitIdsAsync(
-        WaterMeterDbContext db, ApiRole role, long? tenantId, long[]? requestedIds, CancellationToken ct)
+        WaterMeterDbContext db, ApiRole role, long[]? tenantIds, long[]? requestedIds, CancellationToken ct)
     {
         var ids = (requestedIds ?? Array.Empty<long>()).Distinct().ToArray();
         if (requestedIds is not null && ids.Length != requestedIds.Length)
             return null;
         if (role == ApiRole.SystemAdministrator)
             return ids.Length == 0 ? ids : null;
-        if (tenantId is not long scopedTenantId || ids.Any(id => id <= 0))
+        if (tenantIds is null || tenantIds.Length == 0 || ids.Any(id => id <= 0))
             return null;
         if (ids.Length == 0)
             return ids;
+        var allTenants = await db.Tenants.AsNoTracking().Where(tenant => tenant.Status == TenantStatus.Active)
+            .Select(tenant => new { tenant.Id, tenant.ParentId }).ToListAsync(ct);
+        var accessibleTenantIds = tenantIds.ToHashSet();
+        bool expanded;
+        do
+        {
+            expanded = false;
+            foreach (var tenant in allTenants)
+                if (tenant.ParentId is long parentId && accessibleTenantIds.Contains(parentId) &&
+                    accessibleTenantIds.Add(tenant.Id)) expanded = true;
+        } while (expanded);
         var activeIds = await db.OperatingUnits.AsNoTracking()
-            .Where(unit => ids.Contains(unit.Id) && unit.TenantId == scopedTenantId && !unit.IsArchived)
+            .Where(unit => ids.Contains(unit.Id) && accessibleTenantIds.Contains(unit.TenantId) && !unit.IsArchived)
             .Select(unit => unit.Id)
             .ToListAsync(ct);
         return activeIds.Count == ids.Length ? ids.Order().ToArray() : null;
@@ -639,16 +732,19 @@ public static class UserEndpoints
         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
         user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
         user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+        user.TenantAssignments.Select(assignment => assignment.Tenant?.Code).Where(code => code is not null)
+            .Select(code => code!).OrderBy(code => code).ToArray(),
         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
 
     public sealed record CreateUserRequest(
         string? Username, string? Role, string? TenantCode, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
-        string? Province = null, string? City = null, string? Address = null, bool IsActive = true);
+        string? Province = null, string? City = null, string? Address = null, bool IsActive = true,
+        string[]? TenantCodes = null);
     public sealed record UpdateUserRequest(
         string? Role, string? TenantCode, bool IsActive, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
-        string? Province = null, string? City = null, string? Address = null);
+        string? Province = null, string? City = null, string? Address = null, string[]? TenantCodes = null);
     public sealed record ChangeUserPasswordRequest(string? Password);
     public sealed record PublicRegistrationRequest(string? Username, string? Password,
         string? FullName, string? MobilePhone, string? TenantCode);
@@ -661,13 +757,14 @@ public static class UserEndpoints
     private sealed record CurrentUserResponse(
         long Id, string Username, string Role, bool MustChangePassword, string? FullName, string? NationalId,
         string? MobilePhone, string? Province, string? City, string? Address,
-        CurrentTenantResponse? Tenant, DateTime ExpiresAt,
+        CurrentTenantResponse? Tenant, IReadOnlyList<CurrentTenantResponse> AvailableTenants, DateTime ExpiresAt,
         IReadOnlyList<CurrentOperatingUnitResponse> OperatingUnits, long? ActiveOperatingUnitId);
-    private sealed record CurrentTenantResponse(long Id, string Code, string Name);
+    private sealed record CurrentTenantResponse(long Id, string Code, string Name, long? ParentId);
     private sealed record CurrentOperatingUnitResponse(long Id, string Name, long? ParentId, string TenantCode);
     private sealed record UserResponse(
         long Id, string Username, string Role, string? TenantCode, string? FullName,
         string? NationalId, string? MobilePhone, string? Province, string? City, string? Address,
         bool IsActive, bool IsPendingReview, bool IsArchived, bool MustChangePassword,
-        DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, long[] OperatingUnitIds);
+        DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, string[] TenantCodes,
+        long[] OperatingUnitIds);
 }

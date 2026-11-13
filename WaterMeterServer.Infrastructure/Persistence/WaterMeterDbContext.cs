@@ -25,6 +25,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
         public DbSet<RoleDefinition> RoleDefinitions { get; set; }
         public DbSet<ApiUserSession> ApiUserSessions { get; set; }
         public DbSet<ApiUserOperatingUnit> ApiUserOperatingUnits { get; set; }
+        public DbSet<ApiUserTenant> ApiUserTenants { get; set; }
         public DbSet<OperatingUnit> OperatingUnits { get; set; }
         public DbSet<Subscriber> Subscribers { get; set; }
         public DbSet<Subscription> Subscriptions { get; set; }
@@ -129,6 +130,24 @@ namespace WaterMeterServer.Infrastructure.Persistence
                     .WithMany(x => x.ApiUsers)
                     .HasForeignKey(x => x.RoleDefinitionId)
                     .OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<Tenant>(entity =>
+            {
+                entity.HasIndex(x => x.ParentId);
+                entity.HasOne(x => x.Parent).WithMany(x => x.Children)
+                    .HasForeignKey(x => x.ParentId).OnDelete(DeleteBehavior.Restrict);
+            });
+
+            modelBuilder.Entity<ApiUserTenant>(entity =>
+            {
+                entity.ToTable("api_user_tenants");
+                entity.HasKey(x => new { x.ApiUserId, x.TenantId });
+                entity.HasIndex(x => x.TenantId);
+                entity.HasOne(x => x.ApiUser).WithMany(x => x.TenantAssignments)
+                    .HasForeignKey(x => x.ApiUserId).OnDelete(DeleteBehavior.Cascade);
+                entity.HasOne(x => x.Tenant).WithMany()
+                    .HasForeignKey(x => x.TenantId).OnDelete(DeleteBehavior.Restrict);
             });
 
             modelBuilder.Entity<ApiUserSession>(entity =>

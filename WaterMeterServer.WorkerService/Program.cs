@@ -385,8 +385,19 @@ namespace WorkerService
                     activeOperatingUnitId = parsedUnitId;
                 }
 
+                string? selectedTenantCode = null;
+                if (context.Request.Headers.TryGetValue("X-Tenant-Code", out var tenantHeader))
+                {
+                    selectedTenantCode = tenantHeader.ToString().Trim();
+                    if (selectedTenantCode.Length is 0 or > 128)
+                    {
+                        context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                        return;
+                    }
+                }
+
                 var resolvedScope = await ApiAccessContext.ResolveAsync(
-                    db, credentialScope, context.RequestAborted, activeOperatingUnitId);
+                    db, credentialScope, context.RequestAborted, activeOperatingUnitId, selectedTenantCode);
                 if (resolvedScope is null)
                 {
                     if (IsSensitiveApiMutation(context))

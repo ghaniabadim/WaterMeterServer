@@ -13,6 +13,9 @@
         public string Name { get; set; } = null!;
         public string Code { get; set; } = null!; // کد اشتراک یا کد شناسایی مالک
         public TenantStatus Status { get; set; }
+        public long? ParentId { get; set; }
+        public Tenant? Parent { get; set; }
+        public ICollection<Tenant> Children { get; set; } = new List<Tenant>();
         public string TimeZone { get; set; } = "Asia/Tehran";
         public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 

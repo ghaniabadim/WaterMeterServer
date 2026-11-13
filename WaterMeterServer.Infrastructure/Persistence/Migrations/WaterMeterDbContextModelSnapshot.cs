@@ -193,6 +193,16 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.ToTable("api_user_operating_units", (string)null);
                 });
 
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserTenant", b =>
+                {
+                    b.Property<long>("ApiUserId").HasColumnType("bigint");
+                    b.Property<long>("TenantId").HasColumnType("bigint");
+                    b.Property<DateTime>("AssignedAt").HasColumnType("timestamp with time zone");
+                    b.HasKey("ApiUserId", "TenantId");
+                    b.HasIndex("TenantId");
+                    b.ToTable("api_user_tenants", (string)null);
+                });
+
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserSession", b =>
                 {
                     b.Property<long>("Id")
@@ -1415,6 +1425,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
 
+                    b.Property<long?>("ParentId").HasColumnType("bigint");
+
                     b.Property<string>("Code")
                         .IsRequired()
                         .HasColumnType("text");
@@ -1434,6 +1446,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("ParentId");
 
                     b.ToTable("Tenants");
                 });
@@ -1524,6 +1538,18 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Navigation("ApiUser");
 
                     b.Navigation("OperatingUnit");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserTenant", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.ApiUser", "ApiUser")
+                        .WithMany("TenantAssignments").HasForeignKey("ApiUserId")
+                        .OnDelete(DeleteBehavior.Cascade).IsRequired();
+                    b.HasOne("WaterMeterServer.Domain.Entities.Tenant", "Tenant")
+                        .WithMany().HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict).IsRequired();
+                    b.Navigation("ApiUser");
+                    b.Navigation("Tenant");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.ApiUserSession", b =>
@@ -1810,6 +1836,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                 {
                     b.Navigation("OperatingUnitAssignments");
 
+                    b.Navigation("TenantAssignments");
+
                     b.Navigation("Sessions");
                 });
 
@@ -1859,6 +1887,15 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.Subscription", b =>
                 {
                     b.Navigation("Devices");
+                });
+
+            modelBuilder.Entity("WaterMeterServer.Domain.Entities.Tenant", b =>
+                {
+                    b.HasOne("WaterMeterServer.Domain.Entities.Tenant", "Parent")
+                        .WithMany("Children").HasForeignKey("ParentId")
+                        .OnDelete(DeleteBehavior.Restrict);
+                    b.Navigation("Parent");
+                    b.Navigation("Children");
                 });
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.Tenant", b =>

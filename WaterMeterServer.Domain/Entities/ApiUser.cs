@@ -28,4 +28,5 @@ public sealed class ApiUser
     public DateTime? LastLoginAt { get; set; }
     public ICollection<ApiUserSession> Sessions { get; set; } = new List<ApiUserSession>();
     public ICollection<ApiUserOperatingUnit> OperatingUnitAssignments { get; set; } = new List<ApiUserOperatingUnit>();
+    public ICollection<ApiUserTenant> TenantAssignments { get; set; } = new List<ApiUserTenant>();
 }

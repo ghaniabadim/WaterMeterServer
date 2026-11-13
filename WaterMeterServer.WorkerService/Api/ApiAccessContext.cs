@@ -160,7 +160,8 @@ public static class ApiAccessContext
         WaterMeterDbContext db,
         ApiCredentialScope credentialScope,
         CancellationToken cancellationToken,
-        long? activeOperatingUnitId = null)
+        long? activeOperatingUnitId = null,
+        string? requestedTenantCode = null)
     {
         if (credentialScope.Role == ApiRole.SystemAdministrator)
         {
@@ -178,29 +179,51 @@ public static class ApiAccessContext
                     credentialScope.UserId, null, adminUnit.Id, credentialScope.RoleCode, credentialScope.Permissions);
         }
 
-        var tenantIds = await db.Tenants.AsNoTracking()
-            .Where(tenant => tenant.Code == credentialScope.TenantCode && tenant.Status == TenantStatus.Active)
-            .OrderBy(tenant => tenant.Id)
-            .Select(tenant => tenant.Id)
-            .Take(2)
+        var tenants = await db.Tenants.AsNoTracking()
+            .Where(tenant => tenant.Status == TenantStatus.Active)
+            .Select(tenant => new { tenant.Id, tenant.Code, tenant.ParentId })
             .ToListAsync(cancellationToken);
-
-        // A duplicate code is an invalid identity mapping; fail closed instead of combining tenant data.
-        if (tenantIds.Count != 1)
-            return null;
-
-        var tenantId = tenantIds[0];
+        var selectedCode = string.IsNullOrWhiteSpace(requestedTenantCode)
+            ? credentialScope.TenantCode
+            : requestedTenantCode.Trim();
+        var selectedTenants = tenants.Where(tenant => tenant.Code == selectedCode).Take(2).ToArray();
+        if (selectedTenants.Length != 1) return null;
+        var tenantId = selectedTenants[0].Id;
+        var accessibleTenantIds = new HashSet<long> { tenantId };
+        if (credentialScope.UserId is null &&
+            !string.Equals(selectedCode, credentialScope.TenantCode, StringComparison.Ordinal)) return null;
+        if (credentialScope.UserId is long scopedUserId)
+        {
+            var memberships = await db.ApiUserTenants.AsNoTracking()
+                .Where(item => item.ApiUserId == scopedUserId)
+                .Select(item => item.TenantId).ToListAsync(cancellationToken);
+            // Legacy/bootstrap identities without a membership row continue to use their original tenant.
+            if (memberships.Count == 0 && credentialScope.TenantCode is not null)
+                memberships = tenants.Where(tenant => tenant.Code == credentialScope.TenantCode)
+                    .Select(tenant => tenant.Id).ToList();
+            accessibleTenantIds = memberships.ToHashSet();
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var tenant in tenants)
+                    if (tenant.ParentId is long parentId && accessibleTenantIds.Contains(parentId) &&
+                        accessibleTenantIds.Add(tenant.Id)) changed = true;
+            } while (changed);
+            if (!accessibleTenantIds.Contains(tenantId)) return null;
+        }
         long[]? allowedOperatingUnitIds = null;
         if (credentialScope.UserId is long userId)
         {
             var units = await db.OperatingUnits.AsNoTracking()
-                .Where(unit => unit.TenantId == tenantId && !unit.IsArchived)
+                .Where(unit => accessibleTenantIds.Contains(unit.TenantId) && !unit.IsArchived)
                 .Select(unit => new { unit.Id, unit.ParentId })
                 .ToListAsync(cancellationToken);
             var allIds = units.Select(unit => unit.Id).ToHashSet();
             var accessible = await db.ApiUserOperatingUnits.AsNoTracking()
                 .Where(assignment => assignment.ApiUserId == userId &&
-                    assignment.OperatingUnit.TenantId == tenantId && !assignment.OperatingUnit.IsArchived)
+                    accessibleTenantIds.Contains(assignment.OperatingUnit.TenantId) &&
+                    !assignment.OperatingUnit.IsArchived)
                 .Select(assignment => assignment.OperatingUnitId)
                 .ToListAsync(cancellationToken);
             var allowed = accessible.Where(allIds.Contains).ToHashSet();
