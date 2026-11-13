@@ -336,9 +336,8 @@ namespace WorkerService
                     context.Request.Path.Value?.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) == true ||
                     context.Request.Path.Value?.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) == true;
                 if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
-                    !(credentialScope.Permissions?.Contains("data.write", StringComparer.OrdinalIgnoreCase) == true) &&
                     !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
-                    !isOwnAuthenticationAction)
+                    !isOwnAuthenticationAction && !HasMutationPermission(context, credentialScope.Permissions))
                 {
                     if (IsSensitiveApiMutation(context))
                         await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
@@ -376,6 +375,28 @@ namespace WorkerService
                 }
 
                 ApiAccessContext.Set(context, resolvedScope);
+                var requestPath = context.Request.Path.Value ?? string.Empty;
+                bool readsOwnIdentity = requestPath.EndsWith("/auth/me", StringComparison.OrdinalIgnoreCase);
+                bool readsRoleCatalog = requestPath.EndsWith("/roles", StringComparison.OrdinalIgnoreCase) ||
+                    requestPath.EndsWith("/permissions", StringComparison.OrdinalIgnoreCase);
+                if ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
+                    !readsOwnIdentity && !readsRoleCatalog && !resolvedScope.HasPermission("data.read"))
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+                if (!HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
+                    !isOwnAuthenticationAction && !HasMutationPermission(context, resolvedScope.Permissions))
+                {
+                    if (IsSensitiveApiMutation(context))
+                        await ApiAccessContext.AuditSensitiveAuthorizationFailureAsync(
+                            context,
+                            context.RequestServices.GetRequiredService<SystemEventLogger>(),
+                            credentialScope,
+                            "permission_missing");
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
                 await next();
                 if (IsSensitiveApiMutation(context) &&
                     context.Response.StatusCode is StatusCodes.Status400BadRequest or
@@ -466,6 +487,10 @@ namespace WorkerService
                   path.EndsWith("/requests", StringComparison.OrdinalIgnoreCase) ||
                   path.EndsWith("/firmware", StringComparison.OrdinalIgnoreCase)));
         }
+
+        private static bool HasMutationPermission(HttpContext context, IReadOnlySet<string>? permissions)
+            => WaterMeterServer.Domain.Models.ApiPermissionPolicy.AllowsMutation(
+                context.Request.Path.Value, permissions);
 
         private static async Task<int> CheckHealthAsync()
         {

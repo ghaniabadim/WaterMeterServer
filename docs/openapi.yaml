@@ -154,6 +154,25 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: مجوز roles.manage لازم است }
         '409': { description: کد نقش تکراری است }
+  /api/permissions:
+    get:
+      tags: [Roles]
+      summary: فهرست مجوزهای قابل انتساب به نقش
+      responses:
+        '200':
+          description: کاتالوگ ثابت مجوزهای شناخته‌شده توسط API
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [code, name]
+                  properties:
+                    code: { type: string, enum: [data.read, data.write, users.manage, roles.manage, meters.manage, subscribers.manage, operating-units.manage, commands.read, commands.write, firmware.manage, audit.read] }
+                    name: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
   /api/roles/{id}:
     parameters:
       - name: id

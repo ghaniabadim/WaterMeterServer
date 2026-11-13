@@ -130,6 +130,11 @@ public static class CommandRequestEndpoints
                 ProtocolConstants.FunCodeReadData or
                 ProtocolConstants.FunCodeWriteData or 0x07 or 0x08))
                 return Results.BadRequest(new { message = "FunctionCode فقط 4، 5، 7 یا 8 است." });
+            var requiredPermission = request.FunctionCode == ProtocolConstants.FunCodeWriteData
+                ? "commands.write"
+                : "commands.read";
+            if (!accessScope.HasPermission(requiredPermission))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             if (request.FunctionCode is 0x07 or 0x08 && request.Commands.Count != 1)
                 return Results.BadRequest(new { message = "برای خواندن رکورد (FunctionCode 7/8) در هر درخواست فقط یک فرمان مجاز است." });
 

@@ -18,11 +18,13 @@ public sealed record ApiAccessScope(
     IReadOnlySet<string>? Permissions = null)
 {
     public bool IsSystemAdministrator => Role == ApiRole.SystemAdministrator;
-    public bool CanWrite => HasPermission("data.write") || Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator;
+    public bool CanWrite => HasPermission("data.write") ||
+        (RoleCode is null && Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator);
     public bool HasPermission(string permission) =>
         Permissions?.Contains(permission, StringComparer.OrdinalIgnoreCase) == true ||
-        (permission == "data.read" && Enum.IsDefined(Role)) ||
-        (permission == "data.write" && Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator) ||
-        (permission == "users.manage" && Role == ApiRole.SystemAdministrator) ||
-        (permission == "roles.manage" && Role == ApiRole.SystemAdministrator);
+        (RoleCode is null && permission == "data.read" && Enum.IsDefined(Role)) ||
+        (RoleCode is null && permission == "data.write" && Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator) ||
+        (RoleCode is null && permission is "users.manage" or "roles.manage" && Role == ApiRole.SystemAdministrator) ||
+        (RoleCode is null && Role == ApiRole.SystemAdministrator && permission is "meters.manage" or "subscribers.manage" or
+            "operating-units.manage" or "commands.read" or "commands.write" or "firmware.manage" or "audit.read");
 }

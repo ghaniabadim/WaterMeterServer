@@ -272,7 +272,7 @@ public static class UserEndpoints
     }
 
     private static bool IsSystemAdministrator(HttpContext http) =>
-        ApiAccessContext.Get(http).HasPermission("users.manage");
+        ApiAccessContext.Get(http) is { IsSystemAdministrator: true } scope && scope.HasPermission("users.manage");
 
     private static bool TryGetBearer(HttpContext http, out string token)
     {

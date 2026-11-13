@@ -23,7 +23,7 @@ public static class AuditEventEndpoints
                 CancellationToken cancellationToken) =>
             {
                 ApiAccessScope scope = ApiAccessContext.Get(http);
-                if (scope.Role != ApiRole.SystemAdministrator)
+                if (!scope.IsSystemAdministrator || !scope.HasPermission("audit.read"))
                 {
                     await ApiAccessContext.AuditRestrictedReadDeniedAsync(http, logger, scope);
                     return Results.StatusCode(StatusCodes.Status403Forbidden);

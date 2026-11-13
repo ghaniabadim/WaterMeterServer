@@ -41,6 +41,9 @@ public sealed class PostgresMigrationIntegrationTests
         Assert.Contains("users.manage", roles.Single(x => x.Code == "admin").Permissions);
         Assert.Contains("roles.manage", roles.Single(x => x.Code == "admin").Permissions);
         Assert.Contains("data.write", roles.Single(x => x.Code == "support").Permissions);
+        Assert.Contains("commands.write", roles.Single(x => x.Code == "support").Permissions);
+        Assert.Contains("firmware.manage", roles.Single(x => x.Code == "support").Permissions);
+        Assert.Contains("commands.read", roles.Single(x => x.Code == "technician").Permissions);
         Assert.DoesNotContain("data.write", roles.Single(x => x.Code == "customer").Permissions);
         Assert.Equal(await db.ApiUsers.CountAsync(),
             await db.ApiUsers.CountAsync(x => x.RoleDefinitionId != null));

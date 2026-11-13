@@ -98,6 +98,9 @@ public static class SmartCommandEndpoints
             var operation = request.Operation?.Trim();
             if (operation is not ("read" or "write" or "readByStartTime" or "readByRecords"))
                 return Results.BadRequest(new { message = "عملیات نامعتبر است. از کاتالوگ API استفاده کنید." });
+            var requiredPermission = operation == "write" ? "commands.write" : "commands.read";
+            if (!accessScope.HasPermission(requiredPermission))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
 
             var definition = ResolveObject(request.ObjectName, request.ObjectId);
             if (definition is null)
@@ -190,6 +193,8 @@ public static class SmartCommandEndpoints
             IFirmwareStorageService storage, IConfiguration config, CancellationToken ct) =>
         {
             var accessScope = ApiAccessContext.Get(http.HttpContext);
+            if (!accessScope.HasPermission("firmware.manage"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
             var device = await ApiAccessContext.WithinScope(db.Devices, accessScope)
                 .SingleOrDefaultAsync(x => x.SerialNumber == serialNumber, ct);
             if (device is null)
