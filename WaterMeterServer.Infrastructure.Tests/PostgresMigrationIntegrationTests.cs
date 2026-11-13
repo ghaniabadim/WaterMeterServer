@@ -303,6 +303,49 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Unique_tenant_code_migration_stops_on_duplicates_and_succeeds_after_resolution()
+    {
+        const string beforeUniqueTenantCode = "20261114150000_RebuildUsageBucketsInTenantTimeZone";
+        var schema = $"migration_unique_tenant_{Guid.NewGuid():N}";
+        var duplicateCode = $"duplicate-{Guid.NewGuid():N}";
+        await CreateSchemaAsync(schema);
+
+        try
+        {
+            await using var db = new WaterMeterDbContext(CreateSchemaOptions(schema));
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync(beforeUniqueTenantCode);
+
+            db.Tenants.AddRange(
+                new Tenant { Name = "Duplicate tenant one", Code = duplicateCode, Status = TenantStatus.Active },
+                new Tenant { Name = "Duplicate tenant two", Code = duplicateCode, Status = TenantStatus.Active });
+            await db.SaveChangesAsync();
+
+            var migrationFailure = await Assert.ThrowsAsync<PostgresException>(() => migrator.MigrateAsync());
+            Assert.Contains("duplicate codes exist", migrationFailure.Message);
+            Assert.DoesNotContain("20261114170000_AddUniqueTenantCode",
+                await db.Database.GetAppliedMigrationsAsync());
+
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                DELETE FROM "Tenants"
+                WHERE "Id" = (
+                    SELECT MAX("Id") FROM "Tenants" WHERE "Code" = {duplicateCode});
+                """);
+
+            await migrator.MigrateAsync();
+            Assert.Contains("20261114170000_AddUniqueTenantCode",
+                await db.Database.GetAppliedMigrationsAsync());
+            await db.Database.OpenConnectionAsync();
+            Assert.Equal(1L, await ScalarLong(db.Database.GetDbConnection(),
+                "SELECT count(*) FROM pg_indexes WHERE schemaname=current_schema() AND indexname='IX_Tenants_Code' AND indexdef LIKE '%UNIQUE%'"));
+        }
+        finally
+        {
+            await DropSchemaAsync(schema);
+        }
+    }
+
+    [Fact]
     public async Task Telemetry_round_trips_exactly_inside_rollbackable_test_transaction()
     {
         await using var db = new WaterMeterDbContext(CreateOptions());
