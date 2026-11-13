@@ -142,12 +142,15 @@ namespace WorkerService
             builder.Services.AddRateLimiter(options =>
             {
                 options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                int loginPermitLimit = builder.Configuration.GetValue<int?>("Api:LoginRateLimitPermitLimit") ?? 10;
+                if (loginPermitLimit is < 1 or > 1000)
+                    throw new InvalidOperationException("Api:LoginRateLimitPermitLimit must be between 1 and 1000.");
                 options.AddPolicy("api-login", context =>
                     RateLimitPartition.GetFixedWindowLimiter(
                         context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
                         _ => new FixedWindowRateLimiterOptions
                         {
-                            PermitLimit = 10,
+                            PermitLimit = loginPermitLimit,
                             Window = TimeSpan.FromMinutes(5),
                             QueueLimit = 0,
                             AutoReplenishment = true
@@ -272,7 +275,9 @@ namespace WorkerService
                 }
 
                 if (context.Request.Path.StartsWithSegments("/api/auth/login") ||
-                    context.Request.Path.StartsWithSegments("/api/v1/auth/login"))
+                    context.Request.Path.StartsWithSegments("/api/v1/auth/login") ||
+                    context.Request.Path.StartsWithSegments("/api/auth/register") ||
+                    context.Request.Path.StartsWithSegments("/api/v1/auth/register"))
                 {
                     await next();
                     return;
@@ -297,7 +302,8 @@ namespace WorkerService
                             .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
                                 item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow,
                                 context.RequestAborted);
-                        if (session is not null && session.User.IsActive && Enum.IsDefined(session.User.Role) &&
+                        if (session is not null && session.User.IsActive && !session.User.IsPendingReview &&
+                            !session.User.IsArchived && Enum.IsDefined(session.User.Role) &&
                             (session.User.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ||
                              session.User.Tenant is not null))
                             credentialScope = ApiCredentialScope.Create(
@@ -481,6 +487,7 @@ namespace WorkerService
             var path = context.Request.Path.Value;
             if (path is null) return false;
             return path.Contains("/users", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/auth/register", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("/auth/profile", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) ||
@@ -493,6 +500,14 @@ namespace WorkerService
         private static bool HasMutationPermission(HttpContext context, IReadOnlySet<string>? permissions)
             => WaterMeterServer.Domain.Models.ApiPermissionPolicy.AllowsMutation(
                 context.Request.Path.Value, permissions);
+
+        private static string GetBootstrapRoleCode(WaterMeterServer.Domain.Models.ApiRole role) => role switch
+        {
+            WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator => "admin",
+            WaterMeterServer.Domain.Models.ApiRole.TenantOperator => "technician",
+            WaterMeterServer.Domain.Models.ApiRole.TenantReader => "customer",
+            _ => throw new ArgumentOutOfRangeException(nameof(role))
+        };
 
         private static async Task<int> CheckHealthAsync()
         {
@@ -561,12 +576,17 @@ namespace WorkerService
 
                 if (bootstrapScope is not null)
                 {
+                    var bootstrapRoleDefinition = await db.RoleDefinitions.SingleOrDefaultAsync(
+                        role => role.Code == GetBootstrapRoleCode(authentication.BootstrapScope.Role),
+                        context.RequestAborted);
                     user = new WaterMeterServer.Domain.Entities.ApiUser
                     {
                         Username = request.Username.Trim(),
                         NormalizedUsername = normalizedUsername,
                         PasswordHash = string.Empty,
                         Role = bootstrapScope.Role,
+                        RoleDefinitionId = bootstrapRoleDefinition?.Id,
+                        RoleDefinition = bootstrapRoleDefinition,
                         TenantId = bootstrapScope.TenantId,
                         Tenant = bootstrapScope.TenantId is long tenantId
                             ? await db.Tenants.SingleOrDefaultAsync(
@@ -596,7 +616,20 @@ namespace WorkerService
                 }
             }
 
-            if (user is null || !user.IsActive || string.IsNullOrEmpty(request.Password))
+            if (user is not null && user.RoleDefinitionId is null &&
+                authentication.ValidateBootstrapCredentials(request.Username, request.Password))
+            {
+                var bootstrapRoleDefinition = await db.RoleDefinitions.SingleOrDefaultAsync(
+                    role => role.Code == GetBootstrapRoleCode(authentication.BootstrapScope.Role),
+                    context.RequestAborted);
+                if (bootstrapRoleDefinition is not null)
+                {
+                    user.RoleDefinitionId = bootstrapRoleDefinition.Id;
+                    user.RoleDefinition = bootstrapRoleDefinition;
+                }
+            }
+
+            if (user is null || !user.IsActive || user.IsPendingReview || user.IsArchived || string.IsNullOrEmpty(request.Password))
             {
                 await ApiAccessContext.AuditAuthenticationEventAsync(
                     context, eventLogger, "denied", scope: null);

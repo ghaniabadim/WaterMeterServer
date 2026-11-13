@@ -22,6 +22,10 @@ namespace WaterMeterServer.Domain.Entities
         public string? HardwareVersion { get; set; }
         public string? CommunicationIccid { get; set; }
         public string? CommunicationModuleCode { get; set; }
+        public string? SimPhoneNumber { get; set; }
+        public string? SimOperator { get; set; }
+        public double? MaximumAllowedFlowRate { get; set; }
+        public bool IsArchived { get; set; }
         public long DeviceModelId { get; set; } = 1;
         public DeviceModel DeviceModel { get; set; } = null!;
         public Instant? LastFirmwareUpdateAt { get; set; }

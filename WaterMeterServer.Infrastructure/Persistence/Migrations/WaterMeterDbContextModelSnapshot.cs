@@ -103,6 +103,14 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<bool>("IsArchived")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
+                    b.Property<bool>("IsPendingReview")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("FullName")
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
@@ -153,6 +161,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("NormalizedUsername")
                         .IsUnique();
+
+                    b.HasIndex("IsArchived", "IsPendingReview", "IsActive");
 
                     b.HasIndex("TenantId");
 
@@ -384,6 +394,21 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.Device", b =>
                 {
+                    b.Property<string>("SimOperator")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("SimPhoneNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<double?>("MaximumAllowedFlowRate")
+                        .HasColumnType("double precision");
+
+                    b.Property<bool>("IsArchived")
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -485,6 +510,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("SerialNumber")
                         .IsUnique();
+
+                    b.HasIndex("IsArchived");
 
                     b.HasIndex("SubscriptionId");
 
@@ -1095,6 +1122,14 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("WaterMeterServer.Domain.Entities.OperatingUnit", b =>
                 {
+                    b.Property<string>("City")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Province")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bigint");
@@ -1142,6 +1177,8 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasIndex("ParentId");
 
                     b.HasIndex("TenantId", "ParentId", "IsArchived");
+
+                    b.HasIndex("TenantId", "Province", "City", "IsArchived");
 
                     b.ToTable("operating_units", (string)null);
                 });

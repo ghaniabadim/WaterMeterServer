@@ -17,6 +17,54 @@ public static class UserEndpoints
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
+            api.MapPost("/auth/register", async (
+                HttpContext http, PublicRegistrationRequest request, WaterMeterDbContext db,
+                ApiAuthentication auth, CancellationToken ct) =>
+            {
+                if (!TryValidateIdentity(request.Username, request.Password, "customer", out _, out var error))
+                    return Results.BadRequest(new { message = error });
+                if (!TryValidateProfile(request.FullName, null, request.MobilePhone, null, null, null,
+                        requireFullName: true, requireMobilePhone: true, out var profileError))
+                    return Results.BadRequest(new { message = profileError });
+                string username = request.Username!.Trim();
+                string normalized = ApiAuthentication.NormalizeUsername(username);
+                if (await db.ApiUsers.AnyAsync(user => user.NormalizedUsername == normalized, ct))
+                    return Results.Conflict(new { message = "نام کاربری قبلاً ثبت شده است." });
+                var roleDefinition = await ResolveRoleDefinitionAsync(db, "customer", ApiRole.TenantReader, ct);
+                if (roleDefinition is null)
+                    return Results.Problem("کاتالوگ نقش‌ها برای ثبت‌نام آماده نیست.", statusCode: 503);
+                long? tenantId = await ResolveTenantIdAsync(db, ApiRole.TenantReader, request.TenantCode, ct);
+                if (tenantId is null)
+                    return Results.BadRequest(new { message = "کد tenant فعال و معتبر الزامی است." });
+                var user = new ApiUser
+                {
+                    Username = username, NormalizedUsername = normalized,
+                    PasswordHash = string.Empty, Role = ApiRole.TenantReader,
+                    RoleDefinitionId = roleDefinition.Id, TenantId = tenantId,
+                    FullName = request.FullName!.Trim(), MobilePhone = request.MobilePhone!.Trim(),
+                    IsActive = false, IsPendingReview = true, IsArchived = false,
+                    CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
+                };
+                user.PasswordHash = auth.HashPassword(user, request.Password!);
+                db.ApiUsers.Add(user);
+                try { await db.SaveChangesAsync(ct); }
+                catch (DbUpdateException exception) when (IsUniqueViolation(exception))
+                { return Results.Conflict(new { message = "نام کاربری قبلاً ثبت شده است." }); }
+                db.SystemEventLogs.Add(new SystemEventLog
+                {
+                    Level = WaterMeterServer.Domain.Entities.LogLevel.Info,
+                    Category = "ApiAudit",
+                    Message = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        action = "user.register", userId = user.Id, pendingReview = true,
+                        clientIp = http.Connection.RemoteIpAddress?.ToString(), traceId = http.TraceIdentifier
+                    }),
+                    Timestamp = DateTime.UtcNow
+                });
+                await db.SaveChangesAsync(ct);
+                return Results.Accepted($"/api/v1/users/{user.Id}", new { user.Id, status = "pendingReview" });
+            }).RequireRateLimiting("api-login");
+
             api.MapGet("/auth/me", async (
                 HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
             {
@@ -30,7 +78,7 @@ public static class UserEndpoints
                     .ThenInclude(user => user.RoleDefinition)
                     .SingleOrDefaultAsync(item => item.TokenHash == tokenHash &&
                         item.RevokedAt == null && item.ExpiresAt > DateTime.UtcNow, ct);
-                if (session is null || !session.User.IsActive)
+                if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived)
                     return Results.Unauthorized();
 
                 var scope = ApiAccessContext.Get(http);
@@ -80,7 +128,7 @@ public static class UserEndpoints
                 var session = await db.ApiUserSessions.Include(item => item.User)
                     .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null &&
                         item.ExpiresAt > DateTime.UtcNow, ct);
-                if (session is null || !session.User.IsActive) return Results.Unauthorized();
+                if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived) return Results.Unauthorized();
 
                 var user = session.User;
                 user.FullName = request.FullName!.Trim();
@@ -126,7 +174,7 @@ public static class UserEndpoints
                 var session = await db.ApiUserSessions.Include(item => item.User)
                     .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null &&
                         item.ExpiresAt > DateTime.UtcNow, ct);
-                if (session is null || !session.User.IsActive ||
+                if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived ||
                     auth.VerifyPassword(session.User, request.CurrentPassword) == Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed)
                     return Results.Unauthorized();
 
@@ -142,7 +190,9 @@ public static class UserEndpoints
             });
 
             api.MapGet("/users", async (
-                HttpContext http, WaterMeterDbContext db, int? limit, int? offset, CancellationToken ct) =>
+                HttpContext http, WaterMeterDbContext db, int? limit, int? offset,
+                string? search, string? role, bool? isActive, bool? pendingReview, bool? archived,
+                CancellationToken ct) =>
             {
                 if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 int pageSize = limit ?? 100;
@@ -150,6 +200,21 @@ public static class UserEndpoints
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
                 var usersQuery = db.ApiUsers.AsNoTracking();
+                usersQuery = usersQuery.Where(user => user.IsArchived == (archived ?? false));
+                if (isActive is bool active) usersQuery = usersQuery.Where(user => user.IsActive == active);
+                if (pendingReview is bool pending) usersQuery = usersQuery.Where(user => user.IsPendingReview == pending);
+                if (!string.IsNullOrWhiteSpace(role))
+                {
+                    string normalizedRole = role.Trim().ToLowerInvariant();
+                    usersQuery = usersQuery.Where(user => user.RoleDefinition != null && user.RoleDefinition.Code == normalizedRole);
+                }
+                if (!string.IsNullOrWhiteSpace(search))
+                {
+                    string term = search.Trim().ToLowerInvariant();
+                    usersQuery = usersQuery.Where(user => user.Username.ToLower().Contains(term) ||
+                        (user.FullName != null && user.FullName.ToLower().Contains(term)) ||
+                        (user.MobilePhone != null && user.MobilePhone.Contains(term)));
+                }
                 int total = await usersQuery.CountAsync(ct);
                 var users = await usersQuery
                     .Include(user => user.OperatingUnitAssignments)
@@ -160,7 +225,7 @@ public static class UserEndpoints
                     .Select(user => new UserResponse(
                         user.Id, user.Username, user.RoleDefinition == null ? user.Role.ToString() : user.RoleDefinition.Code, user.Tenant == null ? null : user.Tenant.Code,
                         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
-                        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+                        user.IsActive, user.IsPendingReview, user.IsArchived, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -304,6 +369,66 @@ public static class UserEndpoints
                 return Results.Ok(ToResponse(user));
             });
 
+            api.MapPost("/users/{id:long}/review", async (
+                HttpContext http, long id, ReviewUserRequest request, WaterMeterDbContext db,
+                CancellationToken ct) =>
+            {
+                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                bool approve = string.Equals(request.Decision, "approve", StringComparison.OrdinalIgnoreCase);
+                bool reject = string.Equals(request.Decision, "reject", StringComparison.OrdinalIgnoreCase);
+                if (!approve && !reject)
+                    return Results.BadRequest(new { message = "Decision باید approve یا reject باشد." });
+                var user = await db.ApiUsers.Include(item => item.RoleDefinition).Include(item => item.Tenant)
+                    .Include(item => item.OperatingUnitAssignments)
+                    .SingleOrDefaultAsync(item => item.Id == id, ct);
+                if (user is null) return Results.NotFound();
+                if (!user.IsPendingReview || user.IsArchived)
+                    return Results.Conflict(new { message = "این کاربر در انتظار بررسی نیست یا آرشیو شده است." });
+                if (reject)
+                {
+                    user.IsPendingReview = false;
+                    user.IsActive = false;
+                    user.UpdatedAt = DateTime.UtcNow;
+                    await db.SaveChangesAsync(ct);
+                    await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "user.reject", user.Username,
+                        new { userId = id }, ct);
+                    return Results.Ok(ToResponse(user));
+                }
+                if (string.IsNullOrWhiteSpace(request.Role) || request.Role.Equals("admin", StringComparison.OrdinalIgnoreCase))
+                    return Results.BadRequest(new { message = "برای تأیید، نقش غیرمدیر سامانه را انتخاب کنید." });
+                ApiRole requestedLegacyRole = Enum.TryParse<ApiRole>(request.Role, true, out var parsedRole) &&
+                    Enum.IsDefined(parsedRole) ? parsedRole : ApiRole.TenantReader;
+                var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, requestedLegacyRole, ct);
+                if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                var roleValue = ToLegacyRole(roleDefinition.Code, requestedLegacyRole);
+                if (roleValue == ApiRole.SystemAdministrator)
+                    return Results.BadRequest(new { message = "ثبت‌نام عمومی را نمی‌توان به مدیر سامانه ارتقا داد." });
+                if (!await db.Tenants.AnyAsync(tenant => tenant.Id == user.TenantId &&
+                        tenant.Status == TenantStatus.Active, ct))
+                    return Results.Conflict(new { message = "Tenant ثبت‌نام دیگر فعال نیست." });
+                var unitIds = await ResolveOperatingUnitIdsAsync(db, roleValue, user.TenantId,
+                    request.OperatingUnitIds ?? Array.Empty<long>(), ct);
+                if (unitIds is null) return Results.BadRequest(new { message = "واحدهای بهره‌برداری نامعتبرند." });
+                user.Role = roleValue;
+                user.RoleDefinitionId = roleDefinition.Id;
+                user.IsPendingReview = false;
+                user.IsActive = true;
+                user.UpdatedAt = DateTime.UtcNow;
+                await db.ApiUserOperatingUnits.Where(item => item.ApiUserId == id).ExecuteDeleteAsync(ct);
+                user.OperatingUnitAssignments = unitIds.Select(unitId => new ApiUserOperatingUnit
+                    { ApiUserId = id, OperatingUnitId = unitId }).ToList();
+                db.ApiUserOperatingUnits.AddRange(user.OperatingUnitAssignments);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "user.approve", user.Username,
+                    new { userId = id, role = roleDefinition.Code, operatingUnitCount = unitIds.Length }, ct);
+                return Results.Ok(ToResponse(user));
+            });
+
+            api.MapDelete("/users/{id:long}", (HttpContext http, long id, WaterMeterDbContext db,
+                CancellationToken ct) => SetUserArchivedAsync(http, id, true, db, ct));
+            api.MapPost("/users/{id:long}/restore", (HttpContext http, long id, WaterMeterDbContext db,
+                CancellationToken ct) => SetUserArchivedAsync(http, id, false, db, ct));
+
             api.MapPost("/users/{id:long}/password", async (
                 HttpContext http, long id, ChangeUserPasswordRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
@@ -335,6 +460,29 @@ public static class UserEndpoints
 
     private static bool IsSystemAdministrator(HttpContext http) =>
         ApiAccessContext.Get(http) is { IsSystemAdministrator: true } scope && scope.HasPermission("users.manage");
+
+    private static async Task<IResult> SetUserArchivedAsync(HttpContext http, long id, bool archived,
+        WaterMeterDbContext db, CancellationToken ct)
+    {
+        if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        var user = await db.ApiUsers.SingleOrDefaultAsync(item => item.Id == id, ct);
+        if (user is null) return Results.NotFound();
+        if (user.IsArchived == archived) return Results.Ok(new { user.Id, user.IsArchived, user.IsActive });
+        if (archived && user.IsActive && user.Role == ApiRole.SystemAdministrator &&
+            await db.ApiUsers.CountAsync(item => item.IsActive && !item.IsArchived &&
+                item.Role == ApiRole.SystemAdministrator, ct) <= 1)
+            return Results.Conflict(new { message = "آخرین مدیر سامانه را نمی‌توان آرشیو کرد." });
+        user.IsArchived = archived;
+        user.UpdatedAt = DateTime.UtcNow;
+        if (archived)
+            await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
+                .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
+        await db.SaveChangesAsync(ct);
+        await ApiAccessContext.AuditSensitiveOperationAsync(db, http,
+            archived ? "user.archive" : "user.restore", user.Username,
+            new { userId = id, user.IsArchived, user.IsActive }, ct);
+        return Results.Ok(new { user.Id, user.IsArchived, user.IsActive });
+    }
 
     private static bool TryGetBearer(HttpContext http, out string token)
     {
@@ -388,6 +536,7 @@ public static class UserEndpoints
     {
         "admin" => ApiRole.SystemAdministrator,
         "customer" => ApiRole.TenantReader,
+        "support" or "technician" or "manager-l1" or "manager-l2" => ApiRole.TenantOperator,
         _ => fallback == ApiRole.SystemAdministrator ? ApiRole.TenantOperator : fallback
     };
 
@@ -450,7 +599,7 @@ public static class UserEndpoints
     private static UserResponse ToResponse(ApiUser user) => new(
         user.Id, user.Username, user.RoleDefinition?.Code ?? user.Role.ToString(), user.Tenant?.Code,
         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
-        user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+        user.IsActive, user.IsPendingReview, user.IsArchived, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
 
     public sealed record CreateUserRequest(
@@ -462,6 +611,9 @@ public static class UserEndpoints
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
         string? Province = null, string? City = null, string? Address = null);
     public sealed record ChangeUserPasswordRequest(string? Password);
+    public sealed record PublicRegistrationRequest(string? Username, string? Password,
+        string? FullName, string? MobilePhone, string? TenantCode);
+    public sealed record ReviewUserRequest(string? Decision, string? Role, long[]? OperatingUnitIds);
     public sealed record ChangeOwnPasswordRequest(string? CurrentPassword, string? NewPassword);
     public sealed record UpdateOwnProfileRequest(string? FullName, string? NationalId,
         string? MobilePhone, string? Province, string? City, string? Address);
@@ -476,6 +628,7 @@ public static class UserEndpoints
     private sealed record CurrentOperatingUnitResponse(long Id, string Name, long? ParentId, string TenantCode);
     private sealed record UserResponse(
         long Id, string Username, string Role, string? TenantCode, string? FullName,
-        string? NationalId, string? MobilePhone, string? Province, string? City, string? Address, bool IsActive,
+        string? NationalId, string? MobilePhone, string? Province, string? City, string? Address,
+        bool IsActive, bool IsPendingReview, bool IsArchived,
         DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, long[] OperatingUnitIds);
 }

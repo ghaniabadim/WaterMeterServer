@@ -39,8 +39,8 @@ public static class SmartCommandEndpoints
             if (serialNumber is not null)
             {
                 var serial = serialNumber.Trim();
-                if (serial.Length is < 1 or > 34 || !serial.All(char.IsAsciiDigit))
-                    return Results.BadRequest(new { message = "serialNumber باید ۱ تا ۳۴ رقم باشد." });
+                if (serial.Length != 12 || !serial.All(char.IsAsciiDigit))
+                    return Results.BadRequest(new { message = "serialNumber باید دقیقاً ۱۲ رقم باشد." });
 
                 var scope = ApiAccessContext.Get(http);
                 var meter = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope)

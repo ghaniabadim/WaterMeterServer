@@ -233,7 +233,7 @@ public static class ApiAccessContext
 
     public static IQueryable<Device> WithinScope(IQueryable<Device> devices, ApiAccessScope scope)
     {
-        IQueryable<Device> query = devices;
+        IQueryable<Device> query = devices.Where(device => !device.IsArchived);
         if (!scope.IsSystemAdministrator)
         {
             if (scope.TenantId is not long tenantId)

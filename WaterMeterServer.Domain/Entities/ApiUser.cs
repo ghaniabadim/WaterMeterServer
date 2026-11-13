@@ -20,6 +20,8 @@ public sealed class ApiUser
     public long? TenantId { get; set; }
     public Tenant? Tenant { get; set; }
     public bool IsActive { get; set; } = true;
+    public bool IsPendingReview { get; set; }
+    public bool IsArchived { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public DateTime UpdatedAt { get; set; } = DateTime.UtcNow;
     public DateTime? LastLoginAt { get; set; }

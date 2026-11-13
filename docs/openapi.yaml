@@ -55,6 +55,21 @@ paths:
       responses:
         '204': { description: نشست لغو شد }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/register:
+    post:
+      tags: [Authentication]
+      summary: ثبت‌نام عمومی؛ حساب تا بررسی مدیر غیرفعال می‌ماند
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublicRegistration' }
+      responses:
+        '202': { description: درخواست ثبت شد و منتظر بررسی است }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: نام کاربری تکراری است }
+        '429': { description: محدودیت نرخ درخواست }
   /api/auth/me:
     get:
       tags: [Authentication]
@@ -110,6 +125,21 @@ paths:
         - name: offset
           in: query
           schema: { type: integer, minimum: 0, default: 0 }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: role
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: isActive
+          in: query
+          schema: { type: boolean }
+        - name: pendingReview
+          in: query
+          schema: { type: boolean }
+        - name: archived
+          in: query
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: کاربران بدون اطلاعات گذرواژه؛ تعداد کل در X-Total-Count
@@ -252,6 +282,47 @@ paths:
         '403': { description: فقط مدیر سیستم مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد }
+    delete:
+      tags: [Users]
+      summary: آرشیو نرم کاربر
+      responses:
+        '200': { description: کاربر آرشیو شد و نشست‌هایش لغو شدند }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: آخرین مدیر سامانه را نمی‌توان آرشیو کرد }
+  /api/users/{id}/review:
+    post:
+      tags: [Users]
+      summary: تأیید یا رد ثبت‌نام عمومی
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewApiUser' }
+      responses:
+        '200': { description: تصمیم بررسی ثبت شد }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: حساب در انتظار بررسی نیست }
+  /api/users/{id}/restore:
+    post:
+      tags: [Users]
+      summary: بازیابی کاربر آرشیوشده
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200': { description: کاربر بازیابی شد }
+        '403': { description: فقط مدیر سیستم مجاز است }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/users/{id}/password:
     parameters:
       - name: id
@@ -463,13 +534,36 @@ paths:
           in: query
           description: در صورت حذف، ریشه‌های محدودهٔ کاربر برگردانده می‌شوند
           schema: { type: integer, format: int64, minimum: 1 }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: province
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: city
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: archived
+          in: query
+          description: فهرست آرشیو فقط برای مدیر سیستم
+          schema: { type: boolean, default: false }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [name, meterCount, recentlySeen, createdAt], default: name }
+        - name: sortOrder
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - name: recentWithinMinutes
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
-          description: واحدهای فعال در محدودهٔ کاربر
+          description: واحدهای در محدودهٔ کاربر به همراه شمار کنتورها و شمار کنتورهای دیده‌شدهٔ اخیر
           content:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/OperatingUnit' } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: فهرست آرشیو فقط برای مدیر سیستم است }
         '404': { $ref: '#/components/responses/NotFound' }
     post:
       tags: [OperatingUnits]
@@ -533,6 +627,20 @@ paths:
         '403': { description: نقش اجازهٔ بایگانی ندارد }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: واحد فرزند یا مشترک، اشتراک یا کنتور وابسته دارد }
+  /api/operating-units/{id}/restore:
+    post:
+      tags: [OperatingUnits]
+      summary: بازیابی واحد آرشیوشده
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200': { description: واحد بازیابی شد }
+        '403': { description: مدیر سیستم با مجوز operating-units.manage لازم است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: ابتدا واحد والد را بازیابی کنید }
   /api/dashboard:
     get:
       tags: [Meters]
@@ -556,6 +664,10 @@ paths:
           in: query
           description: در صورت حذف، مقدار Dashboard:RecentlySeenWithinMinutes از تنظیمات سرور به کار می‌رود.
           schema: { type: integer, minimum: 1, maximum: 10080 }
+        - name: operatingUnitId
+          in: query
+          description: شناسهٔ منطقهٔ انتخاب‌شده؛ داده‌های فرزندان قابل‌دسترسی آن نیز تجمیع می‌شوند.
+          schema: { type: integer, format: int64, minimum: 1 }
       responses:
         '200':
           description: داشبورد محدود به Tenant و واحدهای مجاز کاربر
@@ -564,6 +676,7 @@ paths:
               schema: { $ref: '#/components/schemas/Dashboard' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: منطقه خارج از محدودهٔ دسترسی کاربر است }
   /api/meter-models:
     get:
       tags: [DeviceModels]
@@ -612,6 +725,30 @@ paths:
         - name: communicationModuleCode
           in: query
           schema: { type: string, enum: [2g, 4g, nb-iot] }
+        - name: modelCode
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: simOperator
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: lastReadingFrom
+          in: query
+          description: آخرین قرائت در یا پس از این زمان UTC
+          schema: { type: string, format: date-time }
+        - name: lastReadingTo
+          in: query
+          description: انتهای غیرشامل بازهٔ آخرین قرائت UTC
+          schema: { type: string, format: date-time }
+        - name: minimumAlertCount
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 14 }
+        - name: maximumAlertCount
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 14 }
+        - name: archived
+          in: query
+          description: فهرست آرشیو فقط برای مدیر سیستم
+          schema: { type: boolean, default: false }
         - name: recentlySeen
           in: query
           description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
@@ -620,9 +757,13 @@ paths:
           in: query
           description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
           schema: { type: integer, minimum: 1, maximum: 10080 }
+        - name: operatingUnitId
+          in: query
+          description: شناسهٔ منطقهٔ انتخاب‌شده؛ داده‌های فرزندان قابل‌دسترسی آن نیز تجمیع می‌شوند.
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: sortBy
           in: query
-          schema: { type: string, enum: [serialNumber, status, lastSeenAt], default: serialNumber }
+          schema: { type: string, enum: [serialNumber, status, lastSeenAt, modelCode, simOperator, alertCount], default: serialNumber }
         - name: sortDirection
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -695,6 +836,23 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: کاربر فقط‌خواندنی است }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Meters]
+      summary: آرشیو نرم کنتور
+      responses:
+        '204': { description: کنتور آرشیو شد }
+        '403': { description: مجوز meters.manage لازم است }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/meters/{serialNumber}/restore:
+    post:
+      tags: [Meters]
+      summary: بازیابی کنتور آرشیوشده
+      parameters:
+        - $ref: '#/components/parameters/SerialNumber'
+      responses:
+        '204': { description: کنتور بازیابی شد }
+        '403': { description: مدیر سیستم با مجوز meters.manage لازم است }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/assignment:
     parameters:
@@ -1000,7 +1158,7 @@ paths:
           in: query
           required: false
           description: در صورت ارسال، فقط عملیات و modeهای ثبت‌شده برای مدل همین کنتور برگردانده می‌شوند؛ کنتور خارج از محدودهٔ کاربر 404 می‌دهد.
-          schema: { type: string, pattern: '^[0-9]{1,34}$' }
+          schema: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
       responses:
         '200':
           description: کاتالوگ کامل یا محدودشده به capabilityهای مدل کنتور
@@ -1102,7 +1260,7 @@ components:
       name: serialNumber
       in: path
       required: true
-      schema: { type: string, minLength: 1 }
+      schema: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
   responses:
     Unauthorized:
       description: کلید API نامعتبر یا ارسال نشده است
@@ -1172,8 +1330,14 @@ components:
         parentId: { type: integer, format: int64, nullable: true }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072, description: GeoJSON Polygon معتبر }
+        meterCount: { type: integer, nullable: true, minimum: 0 }
+        recentlySeenMeterCount: { type: integer, nullable: true, minimum: 0 }
+        recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080 }
+        isArchived: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
     CreateOperatingUnit:
@@ -1185,6 +1349,8 @@ components:
         tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
     UpdateOperatingUnit:
@@ -1195,6 +1361,8 @@ components:
         parentId: { type: integer, format: int64, nullable: true }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
     Subscriber:
@@ -1302,7 +1470,7 @@ components:
         message: { type: string }
     ApiUser:
       type: object
-      required: [id, username, role, isActive, createdAt, updatedAt]
+      required: [id, username, role, isActive, isPendingReview, isArchived, createdAt, updatedAt]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
@@ -1315,6 +1483,8 @@ components:
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean }
+        isPendingReview: { type: boolean }
+        isArchived: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         lastLoginAt: { type: string, format: date-time, nullable: true }
@@ -1369,6 +1539,24 @@ components:
       required: [password]
       properties:
         password: { type: string, format: password, minLength: 12, maxLength: 256 }
+    PublicRegistration:
+      type: object
+      required: [username, password, fullName, mobilePhone, tenantCode]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 64 }
+        password: { type: string, format: password, minLength: 12, maxLength: 256 }
+        fullName: { type: string, minLength: 1, maxLength: 200 }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
+        tenantCode: { type: string, minLength: 1 }
+    ReviewApiUser:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [approve, reject] }
+        role: { type: string, description: نقش در حالت approve؛ admin مجاز نیست }
+        operatingUnitIds:
+          type: array
+          items: { type: integer, format: int64 }
     RoleDefinition:
       type: object
       required: [id, code, name, isProtected, permissions]
@@ -1397,10 +1585,10 @@ components:
         newPassword: { type: string, format: password, minLength: 12, maxLength: 256 }
     Meter:
       type: object
-      required: [id, serialNumber, status, hasPendingCommands, model]
+      required: [id, serialNumber, status, hasPendingCommands, isArchived, model]
       properties:
         id: { type: integer, format: int64 }
-        serialNumber: { type: string, minLength: 1, maxLength: 34 }
+        serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
         status: { type: integer, format: int32 }
         lastSeenAt: { type: string, format: date-time, nullable: true }
         hasPendingCommands: { type: boolean }
@@ -1422,6 +1610,10 @@ components:
         installationAddress: { type: string, nullable: true, maxLength: 500 }
         communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32, description: شمارهٔ تلفن سیم‌کارت؛ مستقل از ICCID }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد؛ واحد مترمکعب بر ساعت }
+        isArchived: { type: boolean }
         model: { $ref: '#/components/schemas/DeviceModel' }
     CommunicationModule:
       type: object
@@ -1457,12 +1649,15 @@ components:
       type: object
       required: [serialNumber]
       properties:
-        serialNumber: { type: string, pattern: '^[0-9]{1,34}$' }
+        serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
         communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     UpdateMeter:
       type: object
       required: [modelCode, status]
@@ -1471,6 +1666,9 @@ components:
         status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
         communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     MeterAssignment:
       type: object
       required: [subscriptionId, operatingUnitId, installationLatitude, installationLongitude, installationAddress]
@@ -1575,8 +1773,9 @@ components:
         description: { type: string, nullable: true }
     Dashboard:
       type: object
-      required: [totalMeters, recentlySeenMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
+      required: [operatingUnitId, totalMeters, recentlySeenMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
       properties:
+        operatingUnitId: { type: integer, format: int64, nullable: true }
         totalMeters: { type: integer, minimum: 0 }
         recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the effective interval; this does not prove a live TCP session }
         recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }

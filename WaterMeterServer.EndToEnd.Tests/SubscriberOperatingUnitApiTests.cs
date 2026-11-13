@@ -17,8 +17,7 @@ public sealed class SubscriberOperatingUnitApiTests
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         var httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
-        var adminUsername = RequiredEnvironment("TEST_WORKER_USERNAME");
-        var adminPassword = RequiredEnvironment("TEST_WORKER_PASSWORD");
+        var adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
         ValidateTestTargets(connectionString, httpBase);
 
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
@@ -27,8 +26,10 @@ public sealed class SubscriberOperatingUnitApiTests
         string tenantCode = $"api-hierarchy-{suffix}";
         string userName = $"api-hierarchy-{suffix}";
         const string userPassword = "test-hierarchy-user-password-1";
-        long tenantId = 0, rootId = 0, childId = 0, leafId = 0, siblingId = 0;
-        long subscriberId = 0, siblingSubscriberId = 0, userId = 0;
+        long tenantId = 0, rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
+        long subscriberId = 0, siblingSubscriberId = 0, userId = 0, registeredUserId = 0;
+        string registeredUsername = $"api-register-{suffix}";
+        const string registeredPassword = "test-public-registration-password-1";
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -46,12 +47,7 @@ public sealed class SubscriberOperatingUnitApiTests
         using var admin = new HttpClient { BaseAddress = new Uri(httpBase) };
         try
         {
-            using var login = await admin.PostAsJsonAsync("/api/v1/auth/login",
-                new { username = adminUsername, password = adminPassword });
-            Assert.Equal(HttpStatusCode.OK, login.StatusCode);
-            using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
-            admin.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
-                loginJson.RootElement.GetProperty("accessToken").GetString());
+            admin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
 
             var polygon = new
             {
@@ -61,7 +57,8 @@ public sealed class SubscriberOperatingUnitApiTests
             };
             using (var createRoot = await admin.PostAsJsonAsync("/api/v1/operating-units", new
             {
-                tenantCode, name = "ریشه", boundaryGeoJson = JsonSerializer.Serialize(polygon)
+                tenantCode, name = $"ریشه-{suffix}", province = "تهران", city = "تهران",
+                boundaryGeoJson = JsonSerializer.Serialize(polygon)
             }))
             {
                 Assert.Equal(HttpStatusCode.Created, createRoot.StatusCode);
@@ -71,6 +68,30 @@ public sealed class SubscriberOperatingUnitApiTests
             childId = await CreateUnitAsync(admin, tenantCode, "ناحیهٔ یک", rootId);
             siblingId = await CreateUnitAsync(admin, tenantCode, "ناحیهٔ دو", rootId);
             leafId = await CreateUnitAsync(admin, tenantCode, "زیرواحد", childId);
+            archiveUnitId = await CreateUnitAsync(admin, tenantCode, $"آرشیو-{suffix}", rootId);
+
+            using (var filteredUnits = await admin.GetAsync(
+                       $"/api/v1/operating-units?search={Uri.EscapeDataString(suffix)}&province=تهران&city=تهران"))
+            {
+                Assert.Equal(HttpStatusCode.OK, filteredUnits.StatusCode);
+                using var body = JsonDocument.Parse(await filteredUnits.Content.ReadAsStringAsync());
+                Assert.Single(body.RootElement.EnumerateArray());
+                Assert.Equal("تهران", body.RootElement[0].GetProperty("province").GetString());
+                Assert.Equal("تهران", body.RootElement[0].GetProperty("city").GetString());
+                Assert.Equal(0, body.RootElement[0].GetProperty("meterCount").GetInt32());
+            }
+            using (var archiveUnit = await admin.DeleteAsync($"/api/v1/operating-units/{archiveUnitId}"))
+                Assert.Equal(HttpStatusCode.NoContent, archiveUnit.StatusCode);
+            using (var archivedUnits = await admin.GetAsync(
+                       $"/api/v1/operating-units?archived=true&search={Uri.EscapeDataString(suffix)}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, archivedUnits.StatusCode);
+                using var body = JsonDocument.Parse(await archivedUnits.Content.ReadAsStringAsync());
+                Assert.Contains(body.RootElement.EnumerateArray(), item =>
+                    item.GetProperty("id").GetInt64() == archiveUnitId && item.GetProperty("isArchived").GetBoolean());
+            }
+            using (var restoreUnit = await admin.PostAsync($"/api/v1/operating-units/{archiveUnitId}/restore", null))
+                Assert.Equal(HttpStatusCode.OK, restoreUnit.StatusCode);
 
             using (var invalidPolygon = await admin.PutAsJsonAsync($"/api/v1/operating-units/{childId}", new
             {
@@ -89,12 +110,12 @@ public sealed class SubscriberOperatingUnitApiTests
             {
                 Assert.Equal(HttpStatusCode.OK, list.StatusCode);
                 using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
-                Assert.Equal(2, json.RootElement.GetArrayLength());
+                Assert.Equal(3, json.RootElement.GetArrayLength());
             }
 
             using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
             {
-                username = userName, password = userPassword, role = "TenantOperator",
+                username = userName, password = userPassword, role = "technician",
                 tenantCode, operatingUnitIds = new[] { childId }, fullName = "کاربر آزمایشی",
                 mobilePhone = "09121112222", nationalId = "1234567890", province = "تهران",
                 city = "تهران", address = "نشانی آزمایشی"
@@ -166,6 +187,49 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.DoesNotContain(siblingId, visible);
             }
 
+            using var registrationClient = new HttpClient { BaseAddress = new Uri(httpBase) };
+            using (var registration = await registrationClient.PostAsJsonAsync("/api/v1/auth/register", new
+            {
+                username = registeredUsername, password = registeredPassword,
+                fullName = "ثبت‌نام آزمایشی", mobilePhone = "09124445555", tenantCode
+            }))
+            {
+                Assert.Equal(HttpStatusCode.Accepted, registration.StatusCode);
+                using var body = JsonDocument.Parse(await registration.Content.ReadAsStringAsync());
+                registeredUserId = body.RootElement.GetProperty("id").GetInt64();
+            }
+            using (var deniedPendingLogin = await registrationClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = registeredUsername, password = registeredPassword }))
+                Assert.Equal(HttpStatusCode.Unauthorized, deniedPendingLogin.StatusCode);
+            using (var pendingUsers = await admin.GetAsync(
+                $"/api/v1/users?pendingReview=true&search={Uri.EscapeDataString(registeredUsername)}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, pendingUsers.StatusCode);
+                Assert.Equal("1", pendingUsers.Headers.GetValues("X-Total-Count").Single());
+                using var body = JsonDocument.Parse(await pendingUsers.Content.ReadAsStringAsync());
+                Assert.False(body.RootElement[0].GetProperty("isActive").GetBoolean());
+                Assert.True(body.RootElement[0].GetProperty("isPendingReview").GetBoolean());
+                Assert.False(body.RootElement[0].GetProperty("isArchived").GetBoolean());
+            }
+            using (var review = await admin.PostAsJsonAsync($"/api/v1/users/{registeredUserId}/review", new
+            {
+                decision = "approve", role = "technician", operatingUnitIds = new[] { childId }
+            }))
+                Assert.Equal(HttpStatusCode.OK, review.StatusCode);
+            using (var approvedLogin = await registrationClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = registeredUsername, password = registeredPassword }))
+                Assert.Equal(HttpStatusCode.OK, approvedLogin.StatusCode);
+            using (var archiveUser = await admin.DeleteAsync($"/api/v1/users/{registeredUserId}"))
+                Assert.Equal(HttpStatusCode.OK, archiveUser.StatusCode);
+            using (var deniedArchivedLogin = await registrationClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = registeredUsername, password = registeredPassword }))
+                Assert.Equal(HttpStatusCode.Unauthorized, deniedArchivedLogin.StatusCode);
+            using (var restoreUser = await admin.PostAsync($"/api/v1/users/{registeredUserId}/restore", null))
+                Assert.Equal(HttpStatusCode.OK, restoreUser.StatusCode);
+            using (var restoredLogin = await registrationClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = registeredUsername, password = registeredPassword }))
+                Assert.Equal(HttpStatusCode.OK, restoredLogin.StatusCode);
+
             using (var archive = await admin.DeleteAsync($"/api/v1/subscribers/{subscriberId}"))
                 Assert.Equal(HttpStatusCode.NoContent, archive.StatusCode);
             using (var archived = await admin.GetAsync($"/api/v1/subscribers?archived=true&search={Uri.EscapeDataString("حساب-یک")}"))
@@ -187,7 +251,9 @@ public sealed class SubscriberOperatingUnitApiTests
         {
             await using var cleanup = new WaterMeterDbContext(options);
             await cleanup.ApiUserSessions.Where(item => item.User.Username == userName).ExecuteDeleteAsync();
+            await cleanup.ApiUserSessions.Where(item => item.User.Username == registeredUsername).ExecuteDeleteAsync();
             await cleanup.ApiUsers.Where(item => item.Username == userName).ExecuteDeleteAsync();
+            await cleanup.ApiUsers.Where(item => item.Username == registeredUsername).ExecuteDeleteAsync();
             await cleanup.Subscriptions.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             await cleanup.Subscribers.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             var unitIds = await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId)

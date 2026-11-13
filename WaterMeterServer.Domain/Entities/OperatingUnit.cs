@@ -10,6 +10,8 @@ public sealed class OperatingUnit
     public OperatingUnit? Parent { get; set; }
     public ICollection<OperatingUnit> Children { get; set; } = new List<OperatingUnit>();
     public string? OfficeAddress { get; set; }
+    public string? Province { get; set; }
+    public string? City { get; set; }
     public string? Phone { get; set; }
     public long? ContactUserId { get; set; }
     public ApiUser? ContactUser { get; set; }

@@ -37,7 +37,7 @@ public static class MeterEndpoints
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateSerial(request.SerialNumber, out var serial))
-                    return Results.BadRequest(new { message = "شمارهٔ سریال باید ۱ تا ۳۴ رقم باشد." });
+                    return Results.BadRequest(new { message = "شمارهٔ سریال باید دقیقاً ۱۲ رقم باشد." });
                 if (await db.Devices.AnyAsync(device => device.SerialNumber == serial, ct))
                     return Results.Conflict(new { message = "این کنتور قبلاً ثبت شده است." });
 
@@ -68,6 +68,9 @@ public static class MeterEndpoints
                         model.IsProtocolSupported && model.TechnologyCode == "electromagnetic", ct);
                 if (deviceModel is null)
                     return Results.BadRequest(new { message = "مدل فعال کنتور پیدا نشد." });
+                if (!TryValidateMeterManagementFields(request.SimPhoneNumber, request.SimOperator,
+                        request.MaximumAllowedFlowRate, out var simPhone, out var operatorName, out var fieldError))
+                    return Results.BadRequest(new { message = fieldError });
 
                 OperatingUnit? unit = null;
                 if (request.OperatingUnitId is long unitId)
@@ -92,7 +95,10 @@ public static class MeterEndpoints
                     DeviceModelId = deviceModel.Id,
                     DeviceModel = deviceModel,
                     CommunicationModuleCode = NormalizeModuleCode(request.CommunicationModuleCode),
-                    CommunicationIccid = NormalizeIccid(request.CommunicationIccid)
+                    CommunicationIccid = NormalizeIccid(request.CommunicationIccid),
+                    SimPhoneNumber = simPhone,
+                    SimOperator = operatorName,
+                    MaximumAllowedFlowRate = request.MaximumAllowedFlowRate
                 };
                 if (!TryValidateCommunication(device.CommunicationModuleCode, device.CommunicationIccid, out var communicationError))
                     return Results.BadRequest(new { message = communicationError });
@@ -117,6 +123,8 @@ public static class MeterEndpoints
                 IConfiguration configuration,
                 string? search, short? status, long? operatingUnitId, long? subscriberId,
                 string? communicationModuleCode, bool? recentlySeen, int? recentWithinMinutes,
+                string? modelCode, string? simOperator, string? lastReadingFrom, string? lastReadingTo,
+                int? minimumAlertCount, int? maximumAlertCount, bool? archived,
                 string? sortBy, string? sortDirection, int? limit, int? offset,
                 CancellationToken ct) =>
             {
@@ -132,10 +140,14 @@ public static class MeterEndpoints
                     return Results.BadRequest(new { message = "recentWithinMinutes برای فیلتر اتصال باید ۱ تا ۱۰۰۸۰ باشد." });
                 string sort = string.IsNullOrWhiteSpace(sortBy) ? "serialNumber" : sortBy.Trim();
                 string direction = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim();
-                if (sort is not ("serialNumber" or "status" or "lastSeenAt") ||
+                if (sort is not ("serialNumber" or "status" or "lastSeenAt" or "modelCode" or "simOperator" or "alertCount") ||
                     direction is not ("asc" or "desc"))
                     return Results.BadRequest(new { message = "sortBy یا sortDirection معتبر نیست." });
-                var query = ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope);
+                bool includeArchived = archived ?? false;
+                if (includeArchived && !scope.IsSystemAdministrator) return Results.Forbid();
+                var query = includeArchived
+                    ? db.Devices.AsNoTracking().Where(device => device.IsArchived)
+                    : ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope);
                 if (!string.IsNullOrWhiteSpace(search))
                 {
                     var value = search.Trim();
@@ -156,6 +168,52 @@ public static class MeterEndpoints
                         return Results.BadRequest(new { message = "نوع ماژول ارتباطی پشتیبانی نمی‌شود." });
                     query = query.Where(device => device.CommunicationModuleCode == moduleCode);
                 }
+                if (!string.IsNullOrWhiteSpace(modelCode))
+                {
+                    string requestedModel = modelCode.Trim();
+                    if (requestedModel.Length > 64)
+                        return Results.BadRequest(new { message = "modelCode حداکثر ۶۴ نویسه باشد." });
+                    query = query.Where(device => device.DeviceModel.Code == requestedModel);
+                }
+                if (!string.IsNullOrWhiteSpace(simOperator))
+                {
+                    string requestedOperator = simOperator.Trim();
+                    if (requestedOperator.Length > 64)
+                        return Results.BadRequest(new { message = "simOperator حداکثر ۶۴ نویسه باشد." });
+                    query = query.Where(device => device.SimOperator == requestedOperator);
+                }
+                if (minimumAlertCount is < 0 or > 14 || maximumAlertCount is < 0 or > 14 ||
+                    minimumAlertCount is int minCount && maximumAlertCount is int maxCount && minCount > maxCount)
+                    return Results.BadRequest(new { message = "محدودهٔ alertCount باید ۰ تا ۱۴ و minimum حداکثر maximum باشد." });
+                if (!TryParseOptionalInstant(lastReadingFrom, out var readingFrom) ||
+                    !TryParseOptionalInstant(lastReadingTo, out var readingTo) ||
+                    readingFrom is not null && readingTo is not null && readingFrom >= readingTo)
+                    return Results.BadRequest(new { message = "بازهٔ آخرین قرائت باید ISO 8601 معتبر و from پیش از to باشد." });
+                if (readingFrom is NodaTime.Instant fromInstant)
+                    query = query.Where(device => db.TelemetryRecords.Any(reading =>
+                        reading.DeviceId == device.Id && reading.RecordedAt >= fromInstant));
+                if (readingTo is NodaTime.Instant toInstant)
+                    query = query.Where(device => db.TelemetryRecords.Any(reading => reading.DeviceId == device.Id) &&
+                        !db.TelemetryRecords.Any(reading => reading.DeviceId == device.Id &&
+                            reading.RecordedAt >= toInstant));
+                if (minimumAlertCount is int minimum && minimum > 0)
+                    query = query.Where(device => db.DeviceAlarmSnapshots.Any(alarm => alarm.DeviceId == device.Id &&
+                        ((alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                         (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                         (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                         (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                         (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                         (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                         (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)) >= minimum));
+                if (maximumAlertCount is int maximum)
+                    query = query.Where(device => !db.DeviceAlarmSnapshots.Any(alarm => alarm.DeviceId == device.Id &&
+                        ((alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                         (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                         (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                         (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                         (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                         (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                         (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)) > maximum));
                 var now = NodaTime.SystemClock.Instance.GetCurrentInstant();
                 if (recentlySeen is bool requestedRecentlySeen)
                 {
@@ -172,6 +230,26 @@ public static class MeterEndpoints
                 var total = await query.CountAsync(ct);
                 IOrderedQueryable<Device> ordered = (sort, direction) switch
                 {
+                    ("modelCode", "asc") => query.OrderBy(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
+                    ("modelCode", "desc") => query.OrderByDescending(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
+                    ("simOperator", "asc") => query.OrderBy(device => device.SimOperator).ThenBy(device => device.SerialNumber),
+                    ("simOperator", "desc") => query.OrderByDescending(device => device.SimOperator).ThenBy(device => device.SerialNumber),
+                    ("alertCount", "asc") => query.OrderBy(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
+                        .Select(alarm => (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                            (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                            (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                            (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                            (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                            (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                            (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)).FirstOrDefault()).ThenBy(device => device.SerialNumber),
+                    ("alertCount", "desc") => query.OrderByDescending(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
+                        .Select(alarm => (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                            (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                            (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                            (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                            (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                            (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                            (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)).FirstOrDefault()).ThenBy(device => device.SerialNumber),
                     ("status", "asc") => query.OrderBy(device => device.Status).ThenBy(device => device.SerialNumber),
                     ("status", "desc") => query.OrderByDescending(device => device.Status).ThenBy(device => device.SerialNumber),
                     ("lastSeenAt", "asc") => query.OrderBy(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
@@ -224,16 +302,52 @@ public static class MeterEndpoints
                 var iccid = NormalizeIccid(request.CommunicationIccid);
                 if (!TryValidateCommunication(moduleCode, iccid, out var communicationError))
                     return Results.BadRequest(new { message = communicationError });
+                if (!TryValidateMeterManagementFields(request.SimPhoneNumber, request.SimOperator,
+                        request.MaximumAllowedFlowRate, out var simPhone, out var operatorName, out var fieldError))
+                    return Results.BadRequest(new { message = fieldError });
 
                 meter.DeviceModelId = model.Id;
                 meter.DeviceModel = model;
                 meter.Status = request.Status;
                 meter.CommunicationModuleCode = moduleCode;
                 meter.CommunicationIccid = iccid;
+                meter.SimPhoneNumber = simPhone;
+                meter.SimOperator = operatorName;
+                meter.MaximumAllowedFlowRate = request.MaximumAllowedFlowRate;
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.update", serialNumber,
                     new { meter.DeviceModelId, meter.Status, meter.CommunicationModuleCode }, ct);
                 return Results.Ok(ToResponse(meter));
+            });
+
+            api.MapDelete("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.Forbid();
+                var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
+                    .SingleOrDefaultAsync(device => device.SerialNumber == serialNumber, ct);
+                if (meter is null) return Results.NotFound();
+                meter.IsArchived = true;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.archive", serialNumber,
+                    new { meter.Id, meter.TenantId }, ct);
+                return Results.NoContent();
+            });
+
+            api.MapPost("/meters/{serialNumber}/restore", async (HttpContext http, string serialNumber,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.IsSystemAdministrator || !scope.HasPermission("meters.manage")) return Results.Forbid();
+                var meter = await db.Devices.SingleOrDefaultAsync(device =>
+                    device.SerialNumber == serialNumber && device.IsArchived, ct);
+                if (meter is null) return Results.NotFound();
+                meter.IsArchived = false;
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.restore", serialNumber,
+                    new { meter.Id, meter.TenantId }, ct);
+                return Results.NoContent();
             });
 
             api.MapPut("/meters/{serialNumber}/assignment", async (HttpContext http, string serialNumber,
@@ -355,6 +469,37 @@ public static class MeterEndpoints
         return true;
     }
 
+    private static bool TryValidateMeterManagementFields(string? simPhoneNumber, string? simOperator,
+        double? maximumAllowedFlowRate, out string? normalizedPhone, out string? normalizedOperator,
+        out string? error)
+    {
+        normalizedPhone = string.IsNullOrWhiteSpace(simPhoneNumber) ? null : simPhoneNumber.Trim();
+        normalizedOperator = string.IsNullOrWhiteSpace(simOperator) ? null : simOperator.Trim();
+        error = null;
+        if (normalizedPhone is { } phone)
+        {
+            string digits = phone.StartsWith('+') ? phone[1..] : phone;
+            if (phone.Length > 32 || digits.Length == 0 || !digits.All(char.IsAsciiDigit))
+                error = "شمارهٔ تلفن سیم‌کارت باید فقط رقم باشد (با + اختیاری) و حداکثر ۳۲ نویسه داشته باشد.";
+        }
+        if (error is null && normalizedOperator?.Length > 64)
+            error = "نام اپراتور حداکثر ۶۴ نویسه باشد.";
+        if (error is null && maximumAllowedFlowRate is double flow &&
+            (!double.IsFinite(flow) || flow <= 0 || flow > 1_000_000_000))
+            error = "حداکثر دبی مجاز باید عددی مثبت و حداکثر ۱٬۰۰۰٬۰۰۰٬۰۰۰ مترمکعب بر ساعت باشد.";
+        return error is null;
+    }
+
+    private static bool TryParseOptionalInstant(string? value, out NodaTime.Instant? instant)
+    {
+        instant = null;
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        var parsed = InstantPattern.ExtendedIso.Parse(value);
+        if (!parsed.Success) return false;
+        instant = parsed.Value;
+        return true;
+    }
+
     private static MeterResponse ToResponse(Device device, int? recentWithinMinutes = null,
         NodaTime.Instant? evaluatedAt = null) => new(device.Id, device.SerialNumber,
         device.Status, device.LastSeenAt is NodaTime.Instant seenAt ? InstantPattern.ExtendedIso.Format(seenAt) : null,
@@ -370,7 +515,8 @@ public static class MeterEndpoints
         device.LastSignalStrength, ToActiveAlarmCodes(device.AlarmSnapshot),
         device.InstallationLatitude,
         device.InstallationLongitude, device.InstallationAddress,
-        device.CommunicationModuleCode, device.CommunicationIccid,
+        device.CommunicationModuleCode, device.CommunicationIccid, device.SimPhoneNumber,
+        device.SimOperator, device.MaximumAllowedFlowRate, device.IsArchived,
         new DeviceModelResponse(device.DeviceModel.Code, device.DeviceModel.Name,
             device.DeviceModel.TechnologyCode, device.DeviceModel.ProtocolProfileCode,
             device.DeviceModel.IsProtocolSupported,
@@ -400,14 +546,17 @@ public static class MeterEndpoints
     private static bool TryValidateSerial(string? value, out string serial)
     {
         serial = value?.Trim() ?? string.Empty;
-        return serial.Length is >= 1 and <= 34 && serial.All(char.IsAsciiDigit);
+        return serial.Length == 12 && serial.All(char.IsAsciiDigit);
     }
 
     public sealed record CreateMeterRequest(string? SerialNumber, string? TenantCode,
         long? OperatingUnitId, string? ModelCode = null, string? CommunicationModuleCode = null,
-        string? CommunicationIccid = null);
+        string? CommunicationIccid = null, string? SimPhoneNumber = null,
+        string? SimOperator = null, double? MaximumAllowedFlowRate = null);
     public sealed record UpdateMeterRequest(string ModelCode, short Status,
-        string? CommunicationModuleCode, string? CommunicationIccid);
+        string? CommunicationModuleCode, string? CommunicationIccid,
+        string? SimPhoneNumber = null, string? SimOperator = null,
+        double? MaximumAllowedFlowRate = null);
     public sealed record CommunicationModuleResponse(string Code, string Name, bool RequiresSimIccid);
     public sealed record MeterAssignmentRequest(long? SubscriptionId, long? OperatingUnitId,
         double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
@@ -419,7 +568,8 @@ public static class MeterEndpoints
         double? PositiveCumulative, double? ReverseCumulative, double? InstantaneousFlow,
         int? SignalStrength, string[] ActiveAlarmCodes, double? InstallationLatitude,
         double? InstallationLongitude, string? InstallationAddress,
-        string? CommunicationModuleCode, string? CommunicationIccid, DeviceModelResponse Model);
+        string? CommunicationModuleCode, string? CommunicationIccid, string? SimPhoneNumber,
+        string? SimOperator, double? MaximumAllowedFlowRate, bool IsArchived, DeviceModelResponse Model);
     public sealed record DeviceModelResponse(string Code, string Name, string TechnologyCode,
         string ProtocolProfileCode, bool IsProtocolSupported, string[] Capabilities);
 }

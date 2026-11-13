@@ -19,8 +19,7 @@ public sealed class MeterApiTests
     {
         string connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
         string httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
-        string adminUsername = RequiredEnvironment("TEST_WORKER_USERNAME");
-        string adminPassword = RequiredEnvironment("TEST_WORKER_PASSWORD");
+        string adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
         ValidateTestTargets(connectionString, httpBase);
         var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
             .UseNpgsql(connectionString, db => db.UseNodaTime()).Options;
@@ -31,8 +30,8 @@ public sealed class MeterApiTests
         string limitedModelCode = $"limited-electromagnetic-{suffix}";
         string readerName = $"meter-reader-{suffix}";
         string readerPassword = "test-meter-reader-password-1";
-        string meterSerial = $"9987{Random.Shared.NextInt64(100000000)}";
-        string foreignSerial = $"9986{Random.Shared.NextInt64(100000000)}";
+        string meterSerial = $"9987{Random.Shared.NextInt64(0, 100_000_000):D8}";
+        string foreignSerial = $"9986{Random.Shared.NextInt64(0, 100_000_000):D8}";
         long tenantId = 0, foreignTenantId = 0, unitId = 0, subscriptionId = 0, userId = 0, deviceId = 0;
         string subscriberName = $"Meter API subscriber {suffix}";
         string accountNumber = $"AC{suffix[..12]}";
@@ -103,9 +102,9 @@ public sealed class MeterApiTests
         }
 
         using var admin = new HttpClient { BaseAddress = new Uri(httpBase) };
+        admin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
         try
         {
-            await LoginAsync(admin, adminUsername, adminPassword);
             using (var models = await admin.GetAsync("/api/v1/meter-models"))
             {
                 Assert.Equal(HttpStatusCode.OK, models.StatusCode);
@@ -134,11 +133,16 @@ public sealed class MeterApiTests
             }
             using (var unknownModel = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
-                serialNumber = $"9985{Random.Shared.NextInt64(100000000)}",
+                serialNumber = $"9985{Random.Shared.NextInt64(0, 100_000_000):D8}",
                 tenantCode,
                 modelCode = unsupportedModelCode
             }))
                 Assert.Equal(HttpStatusCode.BadRequest, unknownModel.StatusCode);
+            using (var invalidSerial = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = "12345678901", tenantCode
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidSerial.StatusCode);
 
             using (var commandCatalog = await admin.GetAsync("/api/v1/command-catalog"))
             {
@@ -172,7 +176,8 @@ public sealed class MeterApiTests
             using (var create = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
                 serialNumber = meterSerial, tenantCode, operatingUnitId = unitId,
-                communicationModuleCode = "4g", communicationIccid = "8986001234567890123"
+                communicationModuleCode = "4g", communicationIccid = "8986001234567890123",
+                simPhoneNumber = "+989121234567", simOperator = "mci", maximumAllowedFlowRate = 25.5
             }))
             {
                 Assert.Equal(HttpStatusCode.Created, create.StatusCode);
@@ -181,6 +186,9 @@ public sealed class MeterApiTests
                 Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
                 Assert.Equal("4g", json.RootElement.GetProperty("communicationModuleCode").GetString());
                 Assert.Equal("8986001234567890123", json.RootElement.GetProperty("communicationIccid").GetString());
+                Assert.Equal("+989121234567", json.RootElement.GetProperty("simPhoneNumber").GetString());
+                Assert.Equal("mci", json.RootElement.GetProperty("simOperator").GetString());
+                Assert.Equal(25.5, json.RootElement.GetProperty("maximumAllowedFlowRate").GetDouble());
                 var model = json.RootElement.GetProperty("model");
                 Assert.Equal("electromagnetic-generic-v03", model.GetProperty("code").GetString());
                 Assert.Equal("electromagnetic", model.GetProperty("technologyCode").GetString());
@@ -191,7 +199,7 @@ public sealed class MeterApiTests
 
             using (var missingIccid = await admin.PostAsJsonAsync("/api/v1/meters", new
             {
-                serialNumber = $"9986{Random.Shared.NextInt64(100000000)}", tenantCode,
+                serialNumber = $"9986{Random.Shared.NextInt64(0, 100_000_000):D8}", tenantCode,
                 communicationModuleCode = "nb-iot"
             }))
                 Assert.Equal(HttpStatusCode.BadRequest, missingIccid.StatusCode);
@@ -199,7 +207,8 @@ public sealed class MeterApiTests
             using (var update = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
             {
                 modelCode = "electromagnetic-generic-v03", status = 2,
-                communicationModuleCode = "2g", communicationIccid = "8986009876543210987"
+                communicationModuleCode = "2g", communicationIccid = "8986009876543210987",
+                simPhoneNumber = "09121112222", simOperator = "irancell", maximumAllowedFlowRate = 30
             }))
             {
                 Assert.Equal(HttpStatusCode.OK, update.StatusCode);
@@ -207,6 +216,9 @@ public sealed class MeterApiTests
                 Assert.Equal(2, json.RootElement.GetProperty("status").GetInt16());
                 Assert.Equal("2g", json.RootElement.GetProperty("communicationModuleCode").GetString());
                 Assert.Equal("8986009876543210987", json.RootElement.GetProperty("communicationIccid").GetString());
+                Assert.Equal("09121112222", json.RootElement.GetProperty("simPhoneNumber").GetString());
+                Assert.Equal("irancell", json.RootElement.GetProperty("simOperator").GetString());
+                Assert.Equal(30, json.RootElement.GetProperty("maximumAllowedFlowRate").GetDouble());
             }
             using (var invalidModule = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
             {
@@ -257,7 +269,6 @@ public sealed class MeterApiTests
                 Assert.Equal("electromagnetic-generic-v03", json.RootElement.GetProperty("items")[0]
                     .GetProperty("model").GetProperty("code").GetString());
             }
-
             using (var invalidAssignment = await admin.PutAsJsonAsync(
                        $"/api/v1/meters/{meterSerial}/assignment", new
                        {
@@ -366,8 +377,45 @@ public sealed class MeterApiTests
                 await seed.SaveChangesAsync();
             }
 
+            await using (var verifyReading = new WaterMeterDbContext(options))
+            {
+                var from = Instant.FromUtc(2026, 10, 26, 10, 0);
+                var latest = await verifyReading.TelemetryRecords.Where(item => item.DeviceId == deviceId)
+                    .Select(item => (Instant?)item.RecordedAt).MaxAsync();
+                Assert.Equal(recordedAt, latest);
+                var matchingDevices = await verifyReading.Devices.Where(item => item.Id == deviceId)
+                    .Where(item => verifyReading.TelemetryRecords.Where(reading => reading.DeviceId == item.Id)
+                        .Select(reading => (Instant?)reading.RecordedAt).Max() >= from)
+                    .CountAsync();
+                Assert.Equal(1, matchingDevices);
+            }
+
+            foreach (var filter in new[]
+                     {
+                         "modelCode=electromagnetic-generic-v03", "simOperator=irancell",
+                         "lastReadingFrom=2026-10-26T10:00:00Z", "lastReadingTo=2026-10-26T11:00:00Z",
+                         "minimumAlertCount=2", "maximumAlertCount=2"
+                     })
+            {
+                using var singleFilter = await admin.GetAsync($"/api/v1/meters?search={meterSerial}&{filter}");
+                Assert.Equal(HttpStatusCode.OK, singleFilter.StatusCode);
+                var responseBody = await singleFilter.Content.ReadAsStringAsync();
+                using var json = JsonDocument.Parse(responseBody);
+                Assert.True(json.RootElement.GetProperty("total").GetInt32() == 1,
+                    $"Meter filter {filter} returned {responseBody}");
+            }
+            using (var filteredList = await admin.GetAsync(
+                       $"/api/v1/meters?search={meterSerial}&modelCode=electromagnetic-generic-v03" +
+                       "&simOperator=irancell&lastReadingFrom=2026-10-26T10:00:00Z" +
+                       "&lastReadingTo=2026-10-26T11:00:00Z&minimumAlertCount=2&maximumAlertCount=2"))
+            {
+                Assert.Equal(HttpStatusCode.OK, filteredList.StatusCode);
+                using var json = JsonDocument.Parse(await filteredList.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+            }
+
             using (var searchableList = await admin.GetAsync(
-                       $"/api/v1/meters?search={Uri.EscapeDataString(subscriberName)}&recentlySeen=true"))
+                       $"/api/v1/meters?search={Uri.EscapeDataString(subscriberName)}&recentlySeen=true&recentWithinMinutes=60"))
             {
                 Assert.Equal(HttpStatusCode.OK, searchableList.StatusCode);
                 using var json = JsonDocument.Parse(await searchableList.Content.ReadAsStringAsync());
@@ -424,7 +472,7 @@ public sealed class MeterApiTests
 
             using (var createReader = await admin.PostAsJsonAsync("/api/v1/users", new
             {
-                username = readerName, password = readerPassword, role = "TenantReader",
+                username = readerName, password = readerPassword, role = "customer",
                 tenantCode, operatingUnitIds = new[] { unitId }
             }))
             {
@@ -437,10 +485,11 @@ public sealed class MeterApiTests
             await LoginAsync(reader, readerName, readerPassword);
             using (var dashboard = await reader.GetAsync(
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
-                       "&granularity=daily&recentWithinMinutes=10080"))
+                       $"&granularity=daily&recentWithinMinutes=10080&operatingUnitId={unitId}"))
             {
                 Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
                 using var json = JsonDocument.Parse(await dashboard.Content.ReadAsStringAsync());
+                Assert.Equal(unitId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
                 Assert.Equal(1, json.RootElement.GetProperty("totalMeters").GetInt32());
                 Assert.Equal(1, json.RootElement.GetProperty("recentlySeenMeters").GetInt32());
                 Assert.Equal(2, json.RootElement.GetProperty("activeAlarmCount").GetInt32());
@@ -458,6 +507,10 @@ public sealed class MeterApiTests
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
                        "&granularity=daily&recentWithinMinutes=0"))
                 Assert.Equal(HttpStatusCode.BadRequest, invalidDashboard.StatusCode);
+            using (var foreignUnitDashboard = await reader.GetAsync(
+                       "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
+                       "&granularity=daily&recentWithinMinutes=10080&operatingUnitId=999999999"))
+                Assert.Equal(HttpStatusCode.Forbidden, foreignUnitDashboard.StatusCode);
             using (var configuredDashboard = await reader.GetAsync(
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
                        "&granularity=daily"))
@@ -522,6 +575,21 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await foreignList.Content.ReadAsStringAsync());
                 Assert.Equal(0, json.RootElement.GetProperty("total").GetInt32());
             }
+            using (var archive = await admin.DeleteAsync($"/api/v1/meters/{meterSerial}"))
+                Assert.Equal(HttpStatusCode.NoContent, archive.StatusCode);
+            using (var archived = await admin.GetAsync($"/api/v1/meters?archived=true&search={meterSerial}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
+                using var json = JsonDocument.Parse(await archived.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.True(json.RootElement.GetProperty("items")[0].GetProperty("isArchived").GetBoolean());
+            }
+            using (var hiddenMeter = await admin.GetAsync($"/api/v1/meters/{meterSerial}"))
+                Assert.Equal(HttpStatusCode.NotFound, hiddenMeter.StatusCode);
+            using (var restore = await admin.PostAsync($"/api/v1/meters/{meterSerial}/restore", null))
+                Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
+            using (var restoredMeter = await admin.GetAsync($"/api/v1/meters/{meterSerial}"))
+                Assert.Equal(HttpStatusCode.OK, restoredMeter.StatusCode);
         }
         finally
         {

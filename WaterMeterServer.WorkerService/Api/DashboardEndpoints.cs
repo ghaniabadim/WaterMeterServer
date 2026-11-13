@@ -16,7 +16,7 @@ public static class DashboardEndpoints
         {
             api.MapGet("/dashboard", async (HttpContext http, WaterMeterDbContext db,
                 IConfiguration configuration, string? from, string? to, string? granularity,
-                int? recentWithinMinutes,
+                int? recentWithinMinutes, long? operatingUnitId,
                 CancellationToken ct) =>
             {
                 if (!TryParseRange(from, to, out var start, out var end, out var error))
@@ -45,6 +45,33 @@ public static class DashboardEndpoints
 
                 var scope = ApiAccessContext.Get(http);
                 var meters = ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope);
+                long? effectiveOperatingUnitId = operatingUnitId ?? scope.ActiveOperatingUnitId;
+                if (operatingUnitId is long selectedUnitId)
+                {
+                    var accessibleUnits = await ApiAccessContext.WithinScope(
+                            db.OperatingUnits.AsNoTracking(), scope)
+                        .Select(unit => new { unit.Id, unit.ParentId, unit.TenantId })
+                        .ToListAsync(ct);
+                    var selectedUnit = accessibleUnits.SingleOrDefault(unit => unit.Id == selectedUnitId);
+                    if (selectedUnit is null ||
+                        !ApiAccessContext.CanAccessOperatingUnit(scope, selectedUnitId))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+                    var allowedUnitIds = accessibleUnits.Select(unit => unit.Id).ToHashSet();
+                    var selectedUnitIds = new HashSet<long> { selectedUnitId };
+                    bool expanded;
+                    do
+                    {
+                        expanded = false;
+                        foreach (var unit in accessibleUnits)
+                            if (unit.ParentId is long parentId && selectedUnitIds.Contains(parentId) &&
+                                unit.TenantId == selectedUnit.TenantId &&
+                                allowedUnitIds.Contains(unit.Id) && selectedUnitIds.Add(unit.Id))
+                                expanded = true;
+                    } while (expanded);
+                    meters = meters.Where(meter => meter.OperatingUnitId.HasValue &&
+                        selectedUnitIds.Contains(meter.OperatingUnitId.Value));
+                }
                 var meterIds = meters.Select(item => item.Id);
                 var now = SystemClock.Instance.GetCurrentInstant();
                 var recentCutoff = now - Duration.FromMinutes(recentMinutes);
@@ -98,7 +125,11 @@ public static class DashboardEndpoints
                     .Select(item => new RecentAlarm(item.Device.SerialNumber, Format(item.Timestamp),
                         item.Code, item.IsActive))
                     .ToListAsync(ct);
-                var recentOperations = await ApiAccessContext.WithinScope(db.DeviceCommandLogs.AsNoTracking(), scope)
+                var recentOperationsQuery = ApiAccessContext.WithinScope(db.DeviceCommandLogs.AsNoTracking(), scope);
+                if (operatingUnitId is not null)
+                    recentOperationsQuery = recentOperationsQuery.Where(item => item.Device.OperatingUnitId.HasValue &&
+                        meterIds.Contains(item.DeviceId));
+                var recentOperations = await recentOperationsQuery
                     .OrderByDescending(item => item.CreatedAt).ThenByDescending(item => item.Id)
                     .Take(10)
                     .Select(item => new RecentOperation(item.Id, item.Device.SerialNumber,
@@ -106,7 +137,7 @@ public static class DashboardEndpoints
                         item.RespondedAt == null ? null : Format(item.RespondedAt.Value)))
                     .ToListAsync(ct);
 
-                return Results.Ok(new DashboardResponse(totalMeters, recentlySeenMeters, recentMinutes,
+                return Results.Ok(new DashboardResponse(effectiveOperatingUnitId, totalMeters, recentlySeenMeters, recentMinutes,
                     activeAlarmCount, resolution, Format(start), Format(end), consumption, recentAlarms, recentOperations));
             });
         }
@@ -143,7 +174,7 @@ public static class DashboardEndpoints
 
     private static string Format(Instant value) => InstantPattern.ExtendedIso.Format(value);
 
-    public sealed record DashboardResponse(int TotalMeters, int RecentlySeenMeters, int RecentWithinMinutes,
+    public sealed record DashboardResponse(long? OperatingUnitId, int TotalMeters, int RecentlySeenMeters, int RecentWithinMinutes,
         int ActiveAlarmCount, string Granularity, string From, string To,
         IReadOnlyList<ConsumptionPoint> Consumption, IReadOnlyList<RecentAlarm> RecentAlarms,
         IReadOnlyList<RecentOperation> RecentOperations);

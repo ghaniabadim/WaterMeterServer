@@ -19,6 +19,8 @@ public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode, long? 
     public static ApiCredentialScope Create(ApiRole role, string? tenantCode, long? userId = null,
         string? roleCode = null, IReadOnlySet<string>? permissions = null)
     {
+        if (permissions is null && string.IsNullOrWhiteSpace(roleCode))
+            permissions = ApiPermissionPolicy.LegacyPermissions(role);
         var scope = new ApiCredentialScope(
             role,
             string.IsNullOrWhiteSpace(tenantCode) ? null : tenantCode.Trim(),

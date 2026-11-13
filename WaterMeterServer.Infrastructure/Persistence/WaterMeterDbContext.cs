@@ -113,6 +113,9 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Province).HasMaxLength(100);
                 entity.Property(x => x.City).HasMaxLength(100);
                 entity.Property(x => x.Address).HasMaxLength(1024);
+                entity.Property(x => x.IsPendingReview).HasDefaultValue(false);
+                entity.Property(x => x.IsArchived).HasDefaultValue(false);
+                entity.HasIndex(x => new { x.IsArchived, x.IsPendingReview, x.IsActive });
                 entity.Property(x => x.Role).HasConversion<int>();
                 entity.HasIndex(x => x.RoleDefinitionId);
                 entity.HasIndex(x => x.NormalizedUsername).IsUnique();
@@ -161,9 +164,12 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.HasKey(x => x.Id);
                 entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
                 entity.Property(x => x.OfficeAddress).HasMaxLength(512);
+                entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.City).HasMaxLength(100);
                 entity.Property(x => x.Phone).HasMaxLength(32);
                 entity.Property(x => x.BoundaryGeoJson).HasColumnType("jsonb");
                 entity.HasIndex(x => new { x.TenantId, x.ParentId, x.IsArchived });
+                entity.HasIndex(x => new { x.TenantId, x.Province, x.City, x.IsArchived });
                 entity.HasOne(x => x.Tenant)
                     .WithMany(x => x.OperatingUnits)
                     .HasForeignKey(x => x.TenantId)
@@ -228,6 +234,10 @@ namespace WaterMeterServer.Infrastructure.Persistence
 
             modelBuilder.Entity<Device>(entity =>
             {
+                entity.Property(x => x.SimPhoneNumber).HasMaxLength(32);
+                entity.Property(x => x.SimOperator).HasMaxLength(64);
+                entity.Property(x => x.IsArchived).HasDefaultValue(false);
+                entity.HasIndex(x => x.IsArchived);
                 entity.HasIndex(x => x.SubscriptionId);
                 entity.HasIndex(x => new { x.TenantId, x.OperatingUnitId });
                 entity.HasOne(x => x.Subscription)

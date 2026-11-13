@@ -378,7 +378,7 @@ public sealed class CommandApiTcpEndToEndTests
                 {
                     username = managedUsername,
                     password = managedPassword,
-                    role = "TenantReader",
+                    role = "customer",
                     tenantCode = "e2e-tenant"
                 });
                 Assert.Equal(HttpStatusCode.Created, createManagedUser.StatusCode);
@@ -391,7 +391,7 @@ public sealed class CommandApiTcpEndToEndTests
                 {
                     username = managedUsername.ToUpperInvariant(),
                     password = managedPassword,
-                    role = "TenantReader",
+                    role = "customer",
                     tenantCode = "e2e-tenant"
                 });
                 Assert.Equal(HttpStatusCode.Conflict, duplicateUser.StatusCode);
@@ -404,7 +404,7 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.OK, managedLogin.StatusCode);
                 using var managedLoginJson = JsonDocument.Parse(await managedLogin.Content.ReadAsStringAsync());
                 var managedToken = managedLoginJson.RootElement.GetProperty("accessToken").GetString();
-                Assert.Equal("TenantReader", managedLoginJson.RootElement.GetProperty("role").GetString());
+                Assert.Equal("customer", managedLoginJson.RootElement.GetProperty("role").GetString());
 
                 using var managedClient = new HttpClient { BaseAddress = new Uri(httpBase) };
                 managedClient.DefaultRequestHeaders.Authorization = new("Bearer", managedToken);
@@ -414,7 +414,7 @@ public sealed class CommandApiTcpEndToEndTests
                     using var currentUserJson = JsonDocument.Parse(await currentUser.Content.ReadAsStringAsync());
                     Assert.Equal(managedUserId, currentUserJson.RootElement.GetProperty("id").GetInt64());
                     Assert.Equal(managedUsername, currentUserJson.RootElement.GetProperty("username").GetString());
-                    Assert.Equal("TenantReader", currentUserJson.RootElement.GetProperty("role").GetString());
+                    Assert.Equal("customer", currentUserJson.RootElement.GetProperty("role").GetString());
                     Assert.Equal("e2e-tenant", currentUserJson.RootElement.GetProperty("tenant").GetProperty("code").GetString());
                     Assert.True(currentUserJson.RootElement.GetProperty("expiresAt").GetDateTime() > DateTime.UtcNow);
                 }
@@ -443,7 +443,7 @@ public sealed class CommandApiTcpEndToEndTests
                 using var deactivateManagedUser = await adminAuditClient.PutAsJsonAsync(
                     $"/api/v1/users/{managedUserId}", new
                     {
-                        role = "TenantReader",
+                        role = "customer",
                         tenantCode = "e2e-tenant",
                         isActive = false
                     });
@@ -509,7 +509,7 @@ public sealed class CommandApiTcpEndToEndTests
                 foreignFirmwareForm.Add(new StringContent("1.0.0"), "currentVersion");
                 using var foreignFirmwareSubmission = await http.PostAsync(
                     $"/api/meters/{otherMeterId}/firmware", foreignFirmwareForm);
-                Assert.Equal(HttpStatusCode.NotFound, foreignFirmwareSubmission.StatusCode);
+                Assert.Equal(HttpStatusCode.Forbidden, foreignFirmwareSubmission.StatusCode);
             }
 
             using (var foreignRawCommand = await http.PostAsJsonAsync($"/api/meters/{otherMeterId}/requests", new
@@ -546,8 +546,8 @@ public sealed class CommandApiTcpEndToEndTests
 
             using (var idempotencyConflict = await http.PostAsJsonAsync($"/api/v1/meters/{meterId}/requests", new
             {
-                functionCode = 0x05,
-                commands = new[] { new { commandId = 0x70DA, payloadBase64 = "AQ==" } }
+                functionCode = 0x04,
+                commands = new[] { new { commandId = 0x0002, payloadBase64 = (string?)null } }
             }))
                 Assert.Equal(HttpStatusCode.Conflict, idempotencyConflict.StatusCode);
 
@@ -699,28 +699,14 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(1, rejectedCommand.AttemptCount);
             }
 
-            using (var smartCommandClient = new HttpClient { BaseAddress = new Uri(httpBase) })
-            {
-                smartCommandClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
-                smartCommandClient.DefaultRequestHeaders.Add("Idempotency-Key", $"smart-{Guid.NewGuid():N}");
-                using var smartSubmission = await smartCommandClient.PostAsJsonAsync(
-                    $"/api/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA });
-                Assert.Equal(HttpStatusCode.Accepted, smartSubmission.StatusCode);
-                using var smartJson = JsonDocument.Parse(await smartSubmission.Content.ReadAsStringAsync());
-                var smartRequestId = smartJson.RootElement.GetProperty("requestId").GetInt64();
-                await using var auditDb = new WaterMeterDbContext(options);
-                var audit = await auditDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
-                    entry.Category == "ApiAudit" && entry.Message.Contains("command.submit") &&
-                    entry.Message.Contains(meterId) &&
-                    entry.Message.Contains($"\"requestId\":{smartRequestId},"));
-                Assert.DoesNotContain("smart-", audit.Message);
-            }
-
             using var firmwareForm = new MultipartFormDataContent();
-            firmwareForm.Add(new ByteArrayContent([0x01, 0x02, 0x03, 0x04]), "file", "../../unsafe.bin");
-            firmwareForm.Add(new StringContent("../release/1.2"), "targetVersion");
+            var firmwareBytes = Enumerable.Range(0, 600).Select(i => (byte)(i % 256)).ToArray();
+            firmwareForm.Add(new ByteArrayContent(firmwareBytes), "file", "../../unsafe.bin");
+            firmwareForm.Add(new StringContent("1.2.0"), "targetVersion");
             firmwareForm.Add(new StringContent("1.0.0"), "currentVersion");
-            using var firmwareSubmission = await http.PostAsync($"/api/meters/{meterId}/firmware", firmwareForm);
+            using var firmwareAdmin = new HttpClient { BaseAddress = new Uri(httpBase) };
+            firmwareAdmin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
+            using var firmwareSubmission = await firmwareAdmin.PostAsync($"/api/meters/{meterId}/firmware", firmwareForm);
             Assert.Equal(HttpStatusCode.Accepted, firmwareSubmission.StatusCode);
             using var firmwareSubmissionJson = JsonDocument.Parse(await firmwareSubmission.Content.ReadAsStringAsync());
             var firmwareRequestId = firmwareSubmissionJson.RootElement.GetProperty("requestId").GetInt64();
@@ -741,7 +727,46 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.StartsWith(root, storedPath, StringComparison.Ordinal);
                 Assert.Equal(Path.GetFileName(storedPath), storedPath[(root.Length)..]);
                 Assert.True(File.Exists(storedPath));
+                Assert.Equal(firmwareBytes, await File.ReadAllBytesAsync(storedPath));
             }
+
+            var firmwareMessages = new List<string>();
+            var firmwareSimulator = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.Success);
+            await new FotaTerminalSimulator(firmwareSimulator, firmwareMessages.Add).RunAsync();
+            Assert.Equal(3, firmwareMessages.Count(message => message.StartsWith("4307 received.", StringComparison.Ordinal)));
+
+            using (var completedFirmwareResponse = await http.GetAsync($"/api/firmware/{firmwareRequestId}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, completedFirmwareResponse.StatusCode);
+                using var completedFirmware = JsonDocument.Parse(await completedFirmwareResponse.Content.ReadAsStringAsync());
+                Assert.Equal("Completed", completedFirmware.RootElement.GetProperty("state").GetString());
+                Assert.Equal(firmwareBytes.Length, completedFirmware.RootElement.GetProperty("currentOffset").GetInt32());
+                Assert.Equal(JsonValueKind.Null, completedFirmware.RootElement.GetProperty("lastErrorMessage").ValueKind);
+            }
+            await using (var completedDb = new WaterMeterDbContext(options))
+            {
+                var device = await completedDb.Devices.AsNoTracking().SingleAsync(item => item.SerialNumber == meterId);
+                Assert.Equal("1.2.0", device.FirmwareVersion);
+            }
+
+            using (var smartCommandClient = new HttpClient { BaseAddress = new Uri(httpBase) })
+            {
+                smartCommandClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
+                smartCommandClient.DefaultRequestHeaders.Add("Idempotency-Key", $"smart-{Guid.NewGuid():N}");
+                using var smartSubmission = await smartCommandClient.PostAsJsonAsync(
+                    $"/api/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA });
+                Assert.Equal(HttpStatusCode.Accepted, smartSubmission.StatusCode);
+                using var smartJson = JsonDocument.Parse(await smartSubmission.Content.ReadAsStringAsync());
+                var smartRequestId = smartJson.RootElement.GetProperty("requestId").GetInt64();
+                await using var auditDb = new WaterMeterDbContext(options);
+                var audit = await auditDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
+                    entry.Category == "ApiAudit" && entry.Message.Contains("command.submit") &&
+                    entry.Message.Contains(meterId) &&
+                    entry.Message.Contains($"\"requestId\":{smartRequestId},"));
+                Assert.DoesNotContain("smart-", audit.Message);
+            }
+
         }
         finally
         {
