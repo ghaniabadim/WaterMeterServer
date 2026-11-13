@@ -1,10 +1,13 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
+using WaterMeterServer.Infrastructure.Persistence;
 
 #nullable disable
 
 namespace WaterMeterServer.Infrastructure.Persistence.Migrations;
 
 [Migration("20261112150000_AddRoleAssignmentsAndPermissions")]
+[DbContext(typeof(WaterMeterDbContext))]
 public partial class AddRoleAssignmentsAndPermissions : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)

@@ -38,6 +38,12 @@ public sealed class PostgresMigrationIntegrationTests
             roles.Select(x => x.Code).ToArray());
         Assert.True(roles.Single(x => x.Code == "admin").IsProtected);
         Assert.All(roles.Where(x => x.Code != "admin"), role => Assert.False(role.IsProtected));
+        Assert.Contains("users.manage", roles.Single(x => x.Code == "admin").Permissions);
+        Assert.Contains("roles.manage", roles.Single(x => x.Code == "admin").Permissions);
+        Assert.Contains("data.write", roles.Single(x => x.Code == "support").Permissions);
+        Assert.DoesNotContain("data.write", roles.Single(x => x.Code == "customer").Permissions);
+        Assert.Equal(await db.ApiUsers.CountAsync(),
+            await db.ApiUsers.CountAsync(x => x.RoleDefinitionId != null));
     }
 
     [Fact]
