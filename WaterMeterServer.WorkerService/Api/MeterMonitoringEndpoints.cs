@@ -195,15 +195,15 @@ public static class MeterMonitoringEndpoints
         }
         if (!string.IsNullOrWhiteSpace(from))
         {
-            var parsed = InstantPattern.ExtendedIso.Parse(from);
-            if (!parsed.Success) { error = "from باید زمان ISO 8601 با منطقهٔ زمانی باشد."; return false; }
-            start = parsed.Value;
+            if (!ApiTimestampParser.TryParseInstant(from, out var parsed))
+            { error = "from باید زمان ISO 8601 با منطقهٔ زمانی باشد."; return false; }
+            start = parsed;
         }
         if (!string.IsNullOrWhiteSpace(to))
         {
-            var parsed = InstantPattern.ExtendedIso.Parse(to);
-            if (!parsed.Success) { error = "to باید زمان ISO 8601 با منطقهٔ زمانی باشد."; return false; }
-            end = parsed.Value;
+            if (!ApiTimestampParser.TryParseInstant(to, out var parsed))
+            { error = "to باید زمان ISO 8601 با منطقهٔ زمانی باشد."; return false; }
+            end = parsed;
         }
         if (start is Instant fromInstant && end is Instant toInstant && fromInstant >= toInstant)
         {

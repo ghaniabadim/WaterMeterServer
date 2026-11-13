@@ -155,15 +155,12 @@ public static class DashboardEndpoints
             error = "پارامترهای from و to الزامی هستند.";
             return false;
         }
-        var parsedStart = InstantPattern.ExtendedIso.Parse(from);
-        var parsedEnd = InstantPattern.ExtendedIso.Parse(to);
-        if (!parsedStart.Success || !parsedEnd.Success)
+        if (!ApiTimestampParser.TryParseInstant(from, out start) ||
+            !ApiTimestampParser.TryParseInstant(to, out end))
         {
             error = "from و to باید زمان ISO 8601 با منطقهٔ زمانی باشند.";
             return false;
         }
-        start = parsedStart.Value;
-        end = parsedEnd.Value;
         if (start >= end)
         {
             error = "from باید پیش از to باشد.";

@@ -494,9 +494,8 @@ public static class MeterEndpoints
     {
         instant = null;
         if (string.IsNullOrWhiteSpace(value)) return true;
-        var parsed = InstantPattern.ExtendedIso.Parse(value);
-        if (!parsed.Success) return false;
-        instant = parsed.Value;
+        if (!ApiTimestampParser.TryParseInstant(value, out var parsed)) return false;
+        instant = parsed;
         return true;
     }
 

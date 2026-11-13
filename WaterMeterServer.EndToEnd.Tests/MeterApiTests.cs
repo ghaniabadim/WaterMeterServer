@@ -454,6 +454,18 @@ public sealed class MeterApiTests
                 Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
                 Assert.Equal(0.5, json.RootElement.GetProperty("items")[0].GetProperty("positiveUsage").GetDouble());
             }
+            using (var offsetUsage = await admin.GetAsync(
+                       $"/api/v1/meters/{meterSerial}/usage?granularity=daily" +
+                       "&from=2026-10-26T03:30:00%2B03:30&to=2026-10-27T03:30:00%2B03:30"))
+            {
+                var responseBody = await offsetUsage.Content.ReadAsStringAsync();
+                Assert.True(offsetUsage.StatusCode == HttpStatusCode.OK,
+                    $"Offset timestamp range was rejected: {responseBody}");
+                using var json = JsonDocument.Parse(responseBody);
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal("2026-10-26", json.RootElement.GetProperty("items")[0]
+                    .GetProperty("period").GetString());
+            }
             using (var alarms = await admin.GetAsync($"/api/v1/meters/{meterSerial}/alarms"))
             {
                 Assert.Equal(HttpStatusCode.OK, alarms.StatusCode);
