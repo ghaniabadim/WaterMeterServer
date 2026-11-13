@@ -50,6 +50,8 @@ paths:
         '429':
           description: بیش از ۱۰ تلاش ورود در پنجرهٔ ۵ دقیقه‌ای
   /api/auth/logout:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Authentication]
       summary: لغو token نشست جاری
@@ -72,6 +74,8 @@ paths:
         '409': { description: نام کاربری تکراری است }
         '429': { description: محدودیت نرخ درخواست }
   /api/auth/me:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Authentication]
       summary: دریافت هویت و محدودهٔ Tenant کاربر جاری
@@ -86,6 +90,8 @@ paths:
               schema: { $ref: '#/components/schemas/CurrentUser' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/auth/profile:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     put:
       tags: [Authentication]
       summary: به‌روزرسانی اطلاعات شخصی کاربر جاری
@@ -108,6 +114,8 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
   /api/auth/password:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Authentication]
       summary: تغییر گذرواژهٔ کاربر جاری؛ در ورود نخست اجباری است
@@ -121,6 +129,8 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/users:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Users]
       summary: فهرست صفحه‌بندی‌شدهٔ کاربران (فقط مدیر سیستم)
@@ -179,6 +189,8 @@ paths:
         '403': { description: فقط مدیر سیستم مجاز است }
         '409': { description: نام کاربری از قبل وجود دارد }
   /api/roles:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Roles]
       summary: فهرست نقش‌های قابل مدیریت
@@ -211,6 +223,8 @@ paths:
         '403': { description: مجوز roles.manage لازم است }
         '409': { description: کد نقش تکراری است }
   /api/permissions:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Roles]
       summary: فهرست مجوزهای قابل انتساب به نقش
@@ -235,6 +249,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     put:
       tags: [Roles]
       summary: ویرایش نقش و مجوزها
@@ -269,6 +284,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     put:
       tags: [Users]
       summary: تغییر نقش، tenant یا وضعیت فعال‌بودن (فقط مدیر سیستم)
@@ -297,6 +313,8 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: آخرین مدیر سامانه را نمی‌توان آرشیو کرد }
   /api/users/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Users]
       summary: تأیید یا رد ثبت‌نام عمومی
@@ -317,6 +335,8 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: حساب در انتظار بررسی نیست }
   /api/users/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Users]
       summary: بازیابی کاربر آرشیوشده
@@ -335,6 +355,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Users]
       summary: بازنشانی گذرواژهٔ کاربر (فقط مدیر سیستم)
@@ -350,6 +371,8 @@ paths:
         '403': { description: فقط مدیر سیستم مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/subscribers:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Subscribers]
       summary: فهرست مشترکین در محدودهٔ دسترسی
@@ -415,6 +438,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Subscribers]
       summary: جزئیات مشترک و اشتراک‌ها
@@ -460,6 +484,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Subscribers]
       summary: بازیابی مشترک بایگانی‌شده و اشتراک‌هایش
@@ -474,6 +499,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Subscribers]
       summary: افزودن اشتراک به مشترک
@@ -503,6 +529,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     put:
       tags: [Subscribers]
       summary: ویرایش شماره و وضعیت اشتراک
@@ -532,6 +559,8 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: اشتراک هنوز به کنتور متصل است }
   /api/operating-units:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [OperatingUnits]
       summary: فهرست ریشه‌ها یا فرزندان یک واحد بهره‌برداری
@@ -595,6 +624,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [OperatingUnits]
       summary: جزئیات واحد بهره‌برداری
@@ -634,6 +664,8 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: واحد فرزند یا مشترک، اشتراک یا کنتور وابسته دارد }
   /api/operating-units/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [OperatingUnits]
       summary: بازیابی واحد آرشیوشده
@@ -648,6 +680,8 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: ابتدا واحد والد را بازیابی کنید }
   /api/dashboard:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
@@ -686,6 +720,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: منطقه خارج از محدودهٔ دسترسی کاربر است }
   /api/meter-models:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [DeviceModels]
       summary: فهرست مدل‌های فعال کنتور و قابلیت‌های ثبت‌شده
@@ -700,6 +736,8 @@ paths:
                 items: { $ref: '#/components/schemas/DeviceModel' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/communication-modules:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: فهرست ماژول‌های ارتباطی پشتیبانی‌شده برای کنتور الکترومغناطیسی
@@ -713,6 +751,8 @@ paths:
                 items: { $ref: '#/components/schemas/CommunicationModule' }
         '401': { $ref: '#/components/responses/Unauthorized' }
   /api/meters:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: فهرست صفحه‌بندی‌شدهٔ کنتورها
@@ -814,6 +854,7 @@ paths:
   /api/meters/{serialNumber}:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: جزئیات پایهٔ کنتور
@@ -853,6 +894,8 @@ paths:
         '403': { description: مجوز meters.manage لازم است }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/meters/{serialNumber}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Meters]
       summary: بازیابی کنتور آرشیوشده
@@ -865,6 +908,7 @@ paths:
   /api/meters/{serialNumber}/assignment:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     put:
       tags: [Meters]
       summary: تغییر واحد، اشتراک و موقعیت نصب
@@ -887,6 +931,7 @@ paths:
   /api/meters/{serialNumber}/monitoring:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: وضعیت جاری، آخرین telemetry، freeze و هشدارهای فعال
@@ -902,6 +947,7 @@ paths:
   /api/meters/{serialNumber}/telemetry:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: تله‌متری خام صفحه‌بندی‌شده
@@ -933,11 +979,12 @@ paths:
   /api/meters/{serialNumber}/usage:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
-      summary: مصرف تجمیعی کنتور در بازهٔ UTC
+      summary: مصرف تجمیعی کنتور بر اساس timezone سازمان
       operationId: listMeterUsage
-      description: تمام کلیدهای دورهٔ مصرف بر مبنای تقویم میلادی و UTC هستند؛ TimeZone مربوط به Tenant و تقویم شمسی در این endpoint اعمال نمی‌شود. from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را مشخص می‌کنند. برای hourly فقط ساعت‌هایی برگردانده می‌شوند که HourStart داخل بازه باشد. برای daily و monthly هر bucket ذخیره‌شده‌ای که قرائت‌هایش با بازه هم‌پوشانی داشته باشد برمی‌گردد و مقدار کامل bucket گزارش می‌شود؛ مقدار جزئی بر اساس ساعت ابتدا/انتها محاسبه نمی‌شود.
+      description: from/to لحظه‌های ISO 8601 با offset صریح و بازهٔ [from,to) هستند. bucket ساعتی بر مبنای UTC است؛ روز و ماه بر اساس timezone جاری Tenant (تقویم میلادی) ساخته می‌شوند. برای daily/monthly اگر بازه فقط بخشی از bucket را بپوشاند، مقدار کامل bucket بازگردانده می‌شود. برای نمایش تقویم شمسی، کلید روز/ماه میلادی را در UI به شمسی تبدیل کنید.
       parameters:
         - name: granularity
           in: query
@@ -971,6 +1018,7 @@ paths:
   /api/meters/{serialNumber}/alarms:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: هشدارهای فعال و logهای ثبت‌شدهٔ تغییر وضعیت
@@ -995,6 +1043,7 @@ paths:
   /api/meters/{serialNumber}/events:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Meters]
       summary: رویدادهای کنتور
@@ -1018,6 +1067,7 @@ paths:
   /api/meters/{serialNumber}/operations:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Commands]
       summary: تاریخچهٔ صفحه‌بندی‌شدهٔ عملیات همان کنتور
@@ -1050,6 +1100,7 @@ paths:
   /api/meters/{serialNumber}/requests:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Commands]
       summary: تاریخچه ۱۰۰ درخواست اخیر کنتور
@@ -1095,6 +1146,7 @@ paths:
   /api/meters/{serialNumber}/settings:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Commands]
       summary: آخرین تنظیمات خوانده‌شده و تأییدشدهٔ کنتور
@@ -1116,6 +1168,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Commands]
       summary: جزئیات یک درخواست
@@ -1130,6 +1183,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/audit/events:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Audit]
       summary: خواندن رخدادهای audit برای SystemAdministrator
@@ -1159,6 +1214,8 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: دسترسی فقط برای نقش SystemAdministrator مجاز است }
   /api/command-catalog:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Commands]
       summary: کاتالوگ عمومی یا capabilityهای فرمان یک کنتور
@@ -1182,6 +1239,7 @@ paths:
   /api/meters/{serialNumber}/commands:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Commands]
       summary: ایجاد فرمان هوشمند
@@ -1209,6 +1267,7 @@ paths:
   /api/meters/{serialNumber}/firmware:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
     post:
       tags: [Firmware]
       summary: ایجاد درخواست ارتقای firmware
@@ -1242,6 +1301,7 @@ paths:
         in: path
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
     get:
       tags: [Firmware]
       summary: وضعیت ارتقای firmware
@@ -1266,6 +1326,12 @@ components:
       in: header
       name: X-Api-Key
   parameters:
+    TenantContext:
+      name: X-Tenant-Code
+      in: header
+      required: false
+      description: انتخاب Tenant جاری؛ باید یکی از Tenantهای قابل دسترس کاربر باشد. در نبود آن Tenant اصلی کاربر به‌کار می‌رود.
+      schema: { type: string, maxLength: 128 }
     SerialNumber:
       name: serialNumber
       in: path
@@ -1765,7 +1831,7 @@ components:
     UsageRecord:
       type: object
       properties:
-        period: { type: string, description: 'کلید میلادی UTC: hourly به‌شکل RFC3339 مانند 2026-10-26T10:00:00Z؛ daily به‌شکل YYYY-MM-DD؛ monthly به‌شکل YYYY-MM. برای daily/monthly مقدار کل bucket برمی‌گردد، حتی اگر بازه فقط بخشی از bucket را پوشش دهد.' }
+        period: { type: string, description: 'hourly کلید UTC به‌شکل RFC3339 است؛ daily و monthly کلید میلادی در timezone Tenant به‌شکل YYYY-MM-DD و YYYY-MM هستند. daily/monthly کل bucket را برمی‌گردانند.' }
         firstReadingAt: { type: string, format: date-time }
         lastReadingAt: { type: string, format: date-time }
         initialPositiveCumulative: { type: number }
@@ -1819,7 +1885,7 @@ components:
             type: object
             required: [period, positiveUsage, reverseUsage, netUsage]
             properties:
-              period: { type: string, description: 'کلید UTC میلادی؛ hourly به‌شکل RFC3339 مانند 2026-10-26T10:00:00Z، daily به‌شکل YYYY-MM-DD، monthly به‌شکل YYYY-MM. مقدار daily/monthly کل bucket است.' }
+              period: { type: string, description: 'hourly کلید UTC به‌شکل RFC3339 است؛ daily/monthly کلید میلادی در timezone Tenant هستند و مقدار کامل bucket را می‌دهند.' }
               positiveUsage: { type: number, description: مترمکعب }
               reverseUsage: { type: number, description: مترمکعب }
               netUsage: { type: number, description: مترمکعب }

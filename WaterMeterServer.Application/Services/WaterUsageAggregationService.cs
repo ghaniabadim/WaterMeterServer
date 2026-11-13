@@ -18,6 +18,10 @@ namespace WaterMeterServer.Application.Services
             if (validRecords.Length == 0) return;
 
             var deviceIds = validRecords.Select(x => x.DeviceId).Distinct().ToArray();
+            var timeZoneIds = await db.Devices.AsNoTracking()
+                .Where(device => deviceIds.Contains(device.Id))
+                .Select(device => new { device.Id, TimeZoneId = device.Tenant == null ? null : device.Tenant.TimeZone })
+                .ToDictionaryAsync(device => device.Id, device => ResolveTimeZone(device.TimeZoneId), cancellationToken);
             var hourlyGroups = validRecords
                 .GroupBy(x => new HourlyKey(x.DeviceId, TruncateToHour(x.RecordedAt)))
                 .ToArray();
@@ -37,7 +41,7 @@ namespace WaterMeterServer.Application.Services
             }
 
             var dailyGroups = validRecords
-                .GroupBy(x => new DailyKey(x.DeviceId, ToUtcDate(x.RecordedAt)))
+                .GroupBy(x => new DailyKey(x.DeviceId, ToLocalDate(x.RecordedAt, timeZoneIds[x.DeviceId])))
                 .ToArray();
             var usageDates = dailyGroups.Select(x => x.Key.UsageDate).Distinct().ToArray();
             var dailyRows = await db.DailyWaterUsages
@@ -57,7 +61,7 @@ namespace WaterMeterServer.Application.Services
             var monthlyGroups = validRecords
                 .GroupBy(x =>
                 {
-                    var date = x.RecordedAt.InUtc();
+                    var date = x.RecordedAt.InZone(timeZoneIds[x.DeviceId]);
                     return new MonthlyKey(x.DeviceId, date.Year, date.Month);
                 })
                 .ToArray();
@@ -196,6 +200,13 @@ namespace WaterMeterServer.Application.Services
                 utc.Year, utc.Month, utc.Day, utc.Hour, 0, 0, DateTimeKind.Utc));
         }
 
-        private static LocalDate ToUtcDate(Instant value) => value.InUtc().Date;
+        private static LocalDate ToLocalDate(Instant value, DateTimeZone timeZone) => value.InZone(timeZone).Date;
+
+        private static DateTimeZone ResolveTimeZone(string? timeZoneId)
+        {
+            if (string.IsNullOrWhiteSpace(timeZoneId)) return DateTimeZone.Utc;
+            return DateTimeZoneProviders.Tzdb.GetZoneOrNull(timeZoneId)
+                ?? throw new InvalidOperationException($"Tenant timezone '{timeZoneId}' is not a valid IANA time zone.");
+        }
     }
 }

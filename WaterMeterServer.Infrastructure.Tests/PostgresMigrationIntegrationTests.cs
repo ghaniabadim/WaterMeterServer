@@ -240,6 +240,69 @@ public sealed class PostgresMigrationIntegrationTests
     }
 
     [Fact]
+    public async Task Usage_bucket_migration_rebuilds_daily_and_monthly_rows_in_tenant_timezone()
+    {
+        var schema = $"migration_usage_timezone_{Guid.NewGuid():N}";
+        await CreateSchemaAsync(schema);
+        try
+        {
+            await using var db = new WaterMeterDbContext(CreateSchemaOptions(schema));
+            var migrator = db.GetService<IMigrator>();
+            await migrator.MigrateAsync("20261114130000_AddTenantHierarchyAndUserMemberships");
+            var tenant = new Tenant
+            {
+                Name = "Timezone rebuild test", Code = $"timezone-{Guid.NewGuid():N}",
+                Status = TenantStatus.Active, TimeZone = "Asia/Tehran"
+            };
+            var device = new Device { SerialNumber = $"timezone-{Guid.NewGuid():N}", Tenant = tenant };
+            db.Devices.Add(device);
+            await db.SaveChangesAsync();
+
+            var hourStart = Instant.FromUtc(2026, 10, 31, 21, 0); // 00:30 on Nov 1 in Tehran.
+            db.HourlyWaterUsages.Add(new HourlyWaterUsage
+            {
+                DeviceId = device.Id, HourStart = hourStart,
+                FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
+                InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
+                InitialReverseCumulative = 4, FinalReverseCumulative = 5,
+                PositiveUsage = 10, ReverseUsage = 1, NetUsage = 9, SampleCount = 3
+            });
+            db.DailyWaterUsages.Add(new DailyWaterUsage
+            {
+                DeviceId = device.Id, UsageDate = new LocalDate(2026, 10, 31),
+                FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
+                InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
+                InitialReverseCumulative = 4, FinalReverseCumulative = 5,
+                PositiveUsage = 10, ReverseUsage = 1, NetUsage = 9, SampleCount = 3
+            });
+            db.MonthlyWaterUsages.Add(new MonthlyWaterUsage
+            {
+                DeviceId = device.Id, UsageYear = 2026, UsageMonth = 10,
+                FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
+                InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
+                InitialReverseCumulative = 4, FinalReverseCumulative = 5,
+                PositiveUsage = 10, ReverseUsage = 1, NetUsage = 9, SampleCount = 3
+            });
+            await db.SaveChangesAsync();
+
+            await migrator.MigrateAsync();
+            var daily = await db.DailyWaterUsages.SingleAsync(item => item.DeviceId == device.Id);
+            var monthly = await db.MonthlyWaterUsages.SingleAsync(item => item.DeviceId == device.Id);
+            Assert.Equal(new LocalDate(2026, 11, 1), daily.UsageDate);
+            Assert.Equal(2026, monthly.UsageYear);
+            Assert.Equal(11, monthly.UsageMonth);
+            Assert.Equal(9, daily.NetUsage);
+            Assert.Equal(3, daily.SampleCount);
+            Assert.Equal(9, monthly.NetUsage);
+            Assert.Equal(3, monthly.SampleCount);
+        }
+        finally
+        {
+            await DropSchemaAsync(schema);
+        }
+    }
+
+    [Fact]
     public async Task Telemetry_round_trips_exactly_inside_rollbackable_test_transaction()
     {
         await using var db = new WaterMeterDbContext(CreateOptions());
@@ -1246,11 +1309,20 @@ public sealed class PostgresMigrationIntegrationTests
     public async Task Out_of_order_reports_and_skewed_terminal_clock_aggregate_by_server_receive_time()
     {
         var serial = $"out-of-order-{Guid.NewGuid():N}";
-        long deviceId;
+        long deviceId, tenantId;
+        string tenantCode = $"out-of-order-zone-{Guid.NewGuid():N}";
         await using (var seed = new WaterMeterDbContext(CreateOptions()))
         {
             await seed.Database.MigrateAsync();
-            var device = new Device { SerialNumber = serial };
+            var tenant = new Tenant
+            {
+                Name = "Out of order timezone test", Code = tenantCode,
+                Status = TenantStatus.Active, TimeZone = "Asia/Tehran"
+            };
+            seed.Tenants.Add(tenant);
+            await seed.SaveChangesAsync();
+            tenantId = tenant.Id;
+            var device = new Device { SerialNumber = serial, TenantId = tenantId };
             seed.Devices.Add(device);
             await seed.SaveChangesAsync();
             deviceId = device.Id;
@@ -1258,7 +1330,7 @@ public sealed class PostgresMigrationIntegrationTests
 
         try
         {
-            var receivedAt = Instant.FromUtc(2026, 10, 15, 12, 0);
+            var receivedAt = Instant.FromUtc(2026, 10, 31, 22, 0);
             var implausibleTerminalTimes = new[]
             {
                 Instant.FromUtc(2020, 1, 1, 0, 0),
@@ -1311,14 +1383,15 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(3, hourly.ReverseUsage);
             Assert.Equal(3, daily.SampleCount);
             Assert.Equal(3, monthly.SampleCount);
-            Assert.Equal(new LocalDate(2026, 10, 15), daily.UsageDate);
+            Assert.Equal(new LocalDate(2026, 11, 1), daily.UsageDate);
             Assert.Equal(2026, monthly.UsageYear);
-            Assert.Equal(10, monthly.UsageMonth);
+            Assert.Equal(11, monthly.UsageMonth);
         }
         finally
         {
             await using var cleanup = new WaterMeterDbContext(CreateOptions());
             await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            await cleanup.Tenants.Where(x => x.Id == tenantId).ExecuteDeleteAsync();
         }
     }
 
