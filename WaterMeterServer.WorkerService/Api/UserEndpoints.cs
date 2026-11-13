@@ -14,7 +14,7 @@ namespace WorkerService.Api;
 public static class UserEndpoints
 {
     private const string PasswordPolicyMessage =
-        "گذرواژه باید ۸ تا ۲۵۶ نویسه و شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد.";
+        "گذرواژه باید ۱۲ تا ۲۵۶ نویسه و شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد.";
 
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -635,7 +635,7 @@ public static class UserEndpoints
     };
 
     private static bool IsValidPassword(string? password) =>
-        !string.IsNullOrEmpty(password) && password.Length is >= 8 and <= 256 &&
+        !string.IsNullOrEmpty(password) && password.Length is >= 12 and <= 256 &&
         password.Any(char.IsLower) && password.Any(char.IsUpper) &&
         password.Any(char.IsDigit) && password.Any(character => char.IsPunctuation(character) || char.IsSymbol(character));
 

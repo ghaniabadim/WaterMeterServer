@@ -181,10 +181,13 @@ public sealed class SubscriberOperatingUnitApiTests
                 new { newPassword = userPassword }))
                 Assert.Equal(HttpStatusCode.NoContent, forceChange.StatusCode);
             using (var missingCurrentPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { newPassword = "Abcd123!" }))
+                new { newPassword = "Abcd1234!xyz" }))
                 Assert.Equal(HttpStatusCode.Unauthorized, missingCurrentPassword.StatusCode);
+            using (var shortPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { currentPassword = userPassword, newPassword = "Abcd1234!xy" }))
+                Assert.Equal(HttpStatusCode.BadRequest, shortPassword.StatusCode);
             using (var normalPasswordChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { currentPassword = userPassword, newPassword = "Abcd123!" }))
+                new { currentPassword = userPassword, newPassword = "Abcd1234!xyz" }))
                 Assert.Equal(HttpStatusCode.NoContent, normalPasswordChange.StatusCode);
             using (var afterForcedChange = await userClient.GetAsync("/api/v1/auth/me"))
             {
