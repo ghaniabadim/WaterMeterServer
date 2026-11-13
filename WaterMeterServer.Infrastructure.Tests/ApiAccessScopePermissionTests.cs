@@ -78,6 +78,21 @@ public sealed class ApiAccessScopePermissionTests
     }
 
     [Fact]
+    public void Resource_manager_can_write_without_the_legacy_global_write_grant()
+    {
+        var scope = new ApiAccessScope(
+            ApiRole.TenantReader,
+            12,
+            RoleCode: "subscriber-manager",
+            Permissions: new HashSet<string>(["subscribers.manage"], StringComparer.OrdinalIgnoreCase));
+
+        Assert.False(scope.CanWrite);
+        Assert.True(scope.HasPermission("subscribers.manage"));
+        Assert.True(ApiPermissionPolicy.AllowsMutation("/api/v1/subscribers/42", scope.Permissions));
+        Assert.False(ApiPermissionPolicy.AllowsMutation("/api/v1/meters/serial", scope.Permissions));
+    }
+
+    [Fact]
     public void Legacy_data_write_remains_backward_compatible()
     {
         IReadOnlySet<string> permissions = new HashSet<string>(["data.write"], StringComparer.OrdinalIgnoreCase);

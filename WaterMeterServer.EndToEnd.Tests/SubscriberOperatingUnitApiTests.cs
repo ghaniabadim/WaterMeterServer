@@ -122,6 +122,7 @@ public sealed class SubscriberOperatingUnitApiTests
             using (var subscribers = await userClient.GetAsync("/api/v1/subscribers"))
             {
                 Assert.Equal(HttpStatusCode.OK, subscribers.StatusCode);
+                Assert.Equal("1", subscribers.Headers.GetValues("X-Total-Count").Single());
                 using var json = JsonDocument.Parse(await subscribers.Content.ReadAsStringAsync());
                 Assert.Equal(new[] { subscriberId }, json.RootElement.EnumerateArray()
                     .Select(item => item.GetProperty("id").GetInt64()).ToArray());
@@ -143,6 +144,23 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(childId, visible);
                 Assert.DoesNotContain(siblingId, visible);
             }
+
+            using (var archive = await admin.DeleteAsync($"/api/v1/subscribers/{subscriberId}"))
+                Assert.Equal(HttpStatusCode.NoContent, archive.StatusCode);
+            using (var archived = await admin.GetAsync($"/api/v1/subscribers?archived=true&search={Uri.EscapeDataString("حساب-یک")}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, archived.StatusCode);
+                Assert.Equal("1", archived.Headers.GetValues("X-Total-Count").Single());
+                using var json = JsonDocument.Parse(await archived.Content.ReadAsStringAsync());
+                Assert.Equal(subscriberId, json.RootElement[0].GetProperty("id").GetInt64());
+                Assert.Equal("0215550000", json.RootElement[0].GetProperty("landlinePhone").GetString());
+                Assert.Equal("09125550000", json.RootElement[0].GetProperty("mobilePhone").GetString());
+                Assert.Equal("bale", json.RootElement[0].GetProperty("messagingPlatform").GetString());
+            }
+            using (var restore = await admin.PostAsync($"/api/v1/subscribers/{subscriberId}/restore", null))
+                Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
+            using (var activeAgain = await admin.GetAsync($"/api/v1/subscribers/{subscriberId}"))
+                Assert.Equal(HttpStatusCode.OK, activeAgain.StatusCode);
         }
         finally
         {
@@ -182,6 +200,7 @@ public sealed class SubscriberOperatingUnitApiTests
         using var response = await admin.PostAsJsonAsync("/api/v1/subscribers", new
         {
             name = "مشترک آزمایشی", phone = "09120000000", messagingEnabled = true,
+            landlinePhone = "0215550000", mobilePhone = "09125550000", messagingPlatform = "bale",
             province = "تهران", city = "تهران", tenantCode, operatingUnitId,
             subscriptions = new[] { new { accountNumber, isActive = true, operatingUnitId } }
         });

@@ -10,6 +10,9 @@ public sealed class Subscriber
     public string Name { get; set; } = null!;
     public string? NationalId { get; set; }
     public string? Phone { get; set; }
+    public string? LandlinePhone { get; set; }
+    public string? MobilePhone { get; set; }
+    public string? MessagingPlatform { get; set; }
     public bool MessagingEnabled { get; set; }
     public string? Province { get; set; }
     public string? City { get; set; }

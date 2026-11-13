@@ -53,7 +53,7 @@ public static class OperatingUnitEndpoints
                 CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("operating-units.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidate(request.Name, request.OfficeAddress, request.Phone,
                         request.BoundaryGeoJson, out var error))
                     return Results.BadRequest(new { message = error });
@@ -96,7 +96,7 @@ public static class OperatingUnitEndpoints
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("operating-units.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidate(request.Name, request.OfficeAddress, request.Phone,
                         request.BoundaryGeoJson, out var error))
                     return Results.BadRequest(new { message = error });
@@ -135,7 +135,7 @@ public static class OperatingUnitEndpoints
                 HttpContext http, long id, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("operating-units.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var unit = await ApiAccessContext.WithinScope(db.OperatingUnits, scope)
                     .SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (unit is null) return Results.NotFound();

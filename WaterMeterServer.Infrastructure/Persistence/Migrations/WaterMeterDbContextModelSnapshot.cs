@@ -1144,6 +1144,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<bool>("IsArchived")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LandlinePhone")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<bool>("MessagingEnabled")
                         .HasColumnType("boolean");
 
@@ -1152,7 +1156,15 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("character varying(200)");
 
+                    b.Property<string>("MessagingPlatform")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("NationalId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("MobilePhone")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 

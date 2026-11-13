@@ -136,7 +136,8 @@ namespace WorkerService
                 options.AddPolicy("WebClient", policy =>
                     policy.WithOrigins(allowedOrigins)
                         .AllowAnyHeader()
-                        .AllowAnyMethod());
+                        .AllowAnyMethod()
+                        .WithExposedHeaders("X-Total-Count"));
             });
             builder.Services.AddRateLimiter(options =>
             {

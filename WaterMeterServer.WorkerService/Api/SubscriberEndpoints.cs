@@ -15,7 +15,8 @@ public static class SubscriberEndpoints
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
         {
             api.MapGet("/subscribers", async (HttpContext http, WaterMeterDbContext db,
-                string? search, int? limit, int? offset, CancellationToken ct) =>
+                string? search, string? province, string? city, long? operatingUnitId,
+                bool? messagingEnabled, bool? archived, int? limit, int? offset, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
                 int pageSize = limit ?? 100;
@@ -24,7 +25,18 @@ public static class SubscriberEndpoints
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
 
                 var query = ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(), scope)
-                    .Where(subscriber => !subscriber.IsArchived);
+                    .Where(subscriber => archived == true ? subscriber.IsArchived : !subscriber.IsArchived);
+                if (!string.IsNullOrWhiteSpace(province))
+                    query = query.Where(subscriber => subscriber.Province == province.Trim());
+                if (!string.IsNullOrWhiteSpace(city))
+                    query = query.Where(subscriber => subscriber.City == city.Trim());
+                if (operatingUnitId is long requestedUnit)
+                {
+                    if (!ApiAccessContext.CanAccessOperatingUnit(scope, requestedUnit)) return Results.Forbid();
+                    query = query.Where(subscriber => subscriber.OperatingUnitId == requestedUnit);
+                }
+                if (messagingEnabled is bool requestedMessaging)
+                    query = query.Where(subscriber => subscriber.MessagingEnabled == requestedMessaging);
                 if (!string.IsNullOrWhiteSpace(search))
                 {
                     string term = search.Trim();
@@ -33,19 +45,24 @@ public static class SubscriberEndpoints
                     query = query.Where(subscriber => EF.Functions.ILike(subscriber.Name, $"%{term}%") ||
                         subscriber.NationalId != null && EF.Functions.ILike(subscriber.NationalId, $"%{term}%") ||
                         subscriber.Phone != null && EF.Functions.ILike(subscriber.Phone, $"%{term}%") ||
-                        subscriber.Subscriptions.Any(subscription => !subscription.IsArchived &&
+                        subscriber.LandlinePhone != null && EF.Functions.ILike(subscriber.LandlinePhone, $"%{term}%") ||
+                        subscriber.MobilePhone != null && EF.Functions.ILike(subscriber.MobilePhone, $"%{term}%") ||
+                        subscriber.Subscriptions.Any(subscription => (archived == true ? subscription.IsArchived : !subscription.IsArchived) &&
                             EF.Functions.ILike(subscription.AccountNumber, $"%{term}%")));
                 }
+                int total = await query.CountAsync(ct);
                 var result = await query.OrderBy(subscriber => subscriber.Name)
                     .Skip(pageOffset).Take(pageSize)
                     .Select(subscriber => new SubscriberResponse(subscriber.Id, subscriber.Name,
-                        subscriber.NationalId, subscriber.Phone, subscriber.MessagingEnabled,
+                        subscriber.NationalId, subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
+                        subscriber.MessagingPlatform, subscriber.MessagingEnabled,
                         subscriber.Province, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
-                        subscriber.Subscriptions.Where(item => !item.IsArchived)
+                        subscriber.Subscriptions.Where(item => archived == true ? item.IsArchived : !item.IsArchived)
                             .OrderBy(item => item.AccountNumber)
                             .Select(item => new SubscriptionResponse(item.Id, item.AccountNumber,
                                 item.IsActive, item.OperatingUnitId)).ToArray()))
                     .ToListAsync(ct);
+                http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return Results.Ok(result);
             });
 
@@ -56,7 +73,8 @@ public static class SubscriberEndpoints
                         ApiAccessContext.Get(http))
                     .Where(item => item.Id == id && !item.IsArchived)
                     .Select(item => new SubscriberResponse(item.Id, item.Name, item.NationalId,
-                        item.Phone, item.MessagingEnabled, item.Province, item.City, item.Address,
+                        item.Phone, item.LandlinePhone, item.MobilePhone, item.MessagingPlatform,
+                        item.MessagingEnabled, item.Province, item.City, item.Address,
                         item.OperatingUnitId, item.Subscriptions.Where(sub => !sub.IsArchived)
                             .OrderBy(sub => sub.AccountNumber)
                             .Select(sub => new SubscriptionResponse(sub.Id, sub.AccountNumber,
@@ -69,8 +87,9 @@ public static class SubscriberEndpoints
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.Province,
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.LandlinePhone,
+                        request.MobilePhone, request.MessagingPlatform, request.Province,
                         request.City, request.Address, out var error))
                     return Results.BadRequest(new { message = error });
                 long? tenantId = await ResolveTenantIdAsync(db, scope, request.TenantCode, ct);
@@ -90,6 +109,9 @@ public static class SubscriberEndpoints
                     Name = request.Name!.Trim(),
                     NationalId = nationalId,
                     Phone = Normalize(request.Phone),
+                    LandlinePhone = Normalize(request.LandlinePhone),
+                    MobilePhone = Normalize(request.MobilePhone),
+                    MessagingPlatform = Normalize(request.MessagingPlatform),
                     MessagingEnabled = request.MessagingEnabled,
                     Province = Normalize(request.Province),
                     City = Normalize(request.City),
@@ -126,8 +148,9 @@ public static class SubscriberEndpoints
                 UpdateSubscriberRequest request, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.Province,
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!TryValidate(request.Name, request.NationalId, request.Phone, request.LandlinePhone,
+                        request.MobilePhone, request.MessagingPlatform, request.Province,
                         request.City, request.Address, out var error))
                     return Results.BadRequest(new { message = error });
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
@@ -147,6 +170,9 @@ public static class SubscriberEndpoints
                 subscriber.Name = request.Name!.Trim();
                 subscriber.NationalId = nationalId;
                 subscriber.Phone = Normalize(request.Phone);
+                if (request.LandlinePhone is not null) subscriber.LandlinePhone = Normalize(request.LandlinePhone);
+                if (request.MobilePhone is not null) subscriber.MobilePhone = Normalize(request.MobilePhone);
+                if (request.MessagingPlatform is not null) subscriber.MessagingPlatform = Normalize(request.MessagingPlatform);
                 subscriber.MessagingEnabled = request.MessagingEnabled;
                 subscriber.Province = Normalize(request.Province);
                 subscriber.City = Normalize(request.City);
@@ -160,15 +186,35 @@ public static class SubscriberEndpoints
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.update",
                     $"subscriber:{id}", new { subscriber.Id, subscriber.TenantId, subscriber.OperatingUnitId }, ct);
                 return Results.Ok(new { subscriber.Id, subscriber.Name, subscriber.NationalId,
-                    subscriber.Phone, subscriber.MessagingEnabled, subscriber.Province, subscriber.City,
+                    subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
+                    subscriber.MessagingPlatform, subscriber.MessagingEnabled, subscriber.Province, subscriber.City,
                     subscriber.Address, subscriber.OperatingUnitId });
+            });
+
+            api.MapPost("/subscribers/{id:long}/restore", async (HttpContext http, long id,
+                WaterMeterDbContext db, CancellationToken ct) =>
+            {
+                var scope = ApiAccessContext.Get(http);
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
+                    .SingleOrDefaultAsync(item => item.Id == id && item.IsArchived, ct);
+                if (subscriber is null) return Results.NotFound();
+                subscriber.IsArchived = false;
+                subscriber.UpdatedAt = DateTime.UtcNow;
+                await db.Subscriptions.Where(item => item.SubscriberId == id && item.IsArchived)
+                    .ExecuteUpdateAsync(update => update.SetProperty(item => item.IsArchived, false)
+                        .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), ct);
+                await db.SaveChangesAsync(ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.restore",
+                    $"subscriber:{id}", new { subscriber.Id }, ct);
+                return Results.NoContent();
             });
 
             api.MapDelete("/subscribers/{id:long}", async (HttpContext http, long id,
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
                     .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
                 if (subscriber is null) return Results.NotFound();
@@ -190,7 +236,7 @@ public static class SubscriberEndpoints
                 CreateSubscriptionRequest request, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateAccount(request.AccountNumber, out var error))
                     return Results.BadRequest(new { message = error });
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
@@ -224,7 +270,7 @@ public static class SubscriberEndpoints
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateAccount(request.AccountNumber, out var error))
                     return Results.BadRequest(new { message = error });
                 var subscription = await ApiAccessContext.WithinScope(db.Subscriptions, scope)
@@ -249,7 +295,7 @@ public static class SubscriberEndpoints
                 HttpContext http, long id, long subscriptionId, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var subscription = await ApiAccessContext.WithinScope(db.Subscriptions, scope)
                     .SingleOrDefaultAsync(item => item.Id == subscriptionId && item.SubscriberId == id &&
                         !item.IsArchived, ct);
@@ -296,11 +342,13 @@ public static class SubscriberEndpoints
     }
 
     private static bool TryValidate(string? name, string? nationalId, string? phone,
+        string? landlinePhone, string? mobilePhone, string? messagingPlatform,
         string? province, string? city, string? address, out string? error)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200 || nationalId?.Length > 32 ||
-            phone?.Length > 32 || province?.Length > 100 || city?.Length > 100 || address?.Length > 1024)
+            phone?.Length > 32 || landlinePhone?.Length > 32 || mobilePhone?.Length > 32 ||
+            messagingPlatform?.Length > 64 || province?.Length > 100 || city?.Length > 100 || address?.Length > 1024)
         { error = "نام مشترک الزامی است و طول فیلدها نباید از محدودیت قرارداد بیشتر باشد."; return false; }
         return true;
     }
@@ -324,7 +372,8 @@ public static class SubscriberEndpoints
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static SubscriberResponse ToResponse(Subscriber item) => new(item.Id, item.Name,
-        item.NationalId, item.Phone, item.MessagingEnabled, item.Province, item.City,
+        item.NationalId, item.Phone, item.LandlinePhone, item.MobilePhone,
+        item.MessagingPlatform, item.MessagingEnabled, item.Province, item.City,
         item.Address, item.OperatingUnitId, item.Subscriptions.Select(subscription =>
             new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
                 subscription.IsActive, subscription.OperatingUnitId)).ToArray());
@@ -332,13 +381,16 @@ public static class SubscriberEndpoints
     public sealed record SubscriptionInput(string AccountNumber, bool IsActive, long? OperatingUnitId = null);
     public sealed record CreateSubscriberRequest(string? Name, string? NationalId, string? Phone,
         bool MessagingEnabled, string? Province, string? City, string? Address, string? TenantCode,
-        long? OperatingUnitId, List<SubscriptionInput>? Subscriptions);
+        long? OperatingUnitId, List<SubscriptionInput>? Subscriptions, string? LandlinePhone = null,
+        string? MobilePhone = null, string? MessagingPlatform = null);
     public sealed record UpdateSubscriberRequest(string? Name, string? NationalId, string? Phone,
-        bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId);
+        bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId,
+        string? LandlinePhone = null, string? MobilePhone = null, string? MessagingPlatform = null);
     public sealed record CreateSubscriptionRequest(string? AccountNumber, bool IsActive, long? OperatingUnitId = null);
     public sealed record UpdateSubscriptionRequest(string? AccountNumber, bool IsActive);
     public sealed record SubscriberResponse(long Id, string Name, string? NationalId, string? Phone,
-        bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId,
+        string? LandlinePhone, string? MobilePhone, string? MessagingPlatform, bool MessagingEnabled,
+        string? Province, string? City, string? Address, long? OperatingUnitId,
         SubscriptionResponse[] Subscriptions);
     public sealed record SubscriptionResponse(long Id, string AccountNumber, bool IsActive, long? OperatingUnitId);
 }

@@ -130,7 +130,10 @@ paths:
           schema: { type: integer, minimum: 0, default: 0 }
       responses:
         '200':
-          description: کاربران بدون اطلاعات گذرواژه
+          description: کاربران بدون اطلاعات گذرواژه؛ تعداد کل در X-Total-Count
+          headers:
+            X-Total-Count:
+              schema: { type: integer, minimum: 0 }
           content:
             application/json:
               schema:
@@ -157,6 +160,91 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: فقط مدیر سیستم مجاز است }
         '409': { description: نام کاربری از قبل وجود دارد }
+  /api/v1/roles:
+    get:
+      tags: [Roles]
+      summary: فهرست نقش‌های قابل مدیریت
+      responses:
+        '200':
+          description: کاتالوگ نقش‌ها و مجوزهای هر نقش
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RoleDefinition' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
+    post:
+      tags: [Roles]
+      summary: ایجاد نقش
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleRequest' }
+      responses:
+        '201':
+          description: نقش ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleDefinition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
+        '409': { description: کد نقش تکراری است }
+  /api/v1/permissions:
+    get:
+      tags: [Roles]
+      summary: فهرست مجوزهای قابل انتساب به نقش
+      responses:
+        '200':
+          description: کاتالوگ ثابت مجوزهای شناخته‌شده توسط API
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [code, name]
+                  properties:
+                    code: { type: string, enum: [data.read, data.write, users.manage, roles.manage, meters.manage, subscribers.manage, operating-units.manage, commands.read, commands.write, firmware.manage, audit.read] }
+                    name: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
+  /api/v1/roles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    put:
+      tags: [Roles]
+      summary: ویرایش نقش و مجوزها
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleRequest' }
+      responses:
+        '200':
+          description: نقش ویرایش شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleDefinition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: نقش محافظت‌شده یا کد تکراری }
+    delete:
+      tags: [Roles]
+      summary: حذف نقش بدون کاربر وابسته
+      responses:
+        '204': { description: نقش حذف شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز roles.manage لازم است }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: نقش محافظت‌شده یا دارای کاربر وابسته }
   /api/v1/users/{id}:
     parameters:
       - name: id
@@ -217,9 +305,28 @@ paths:
         - name: offset
           in: query
           schema: { type: integer, minimum: 0, default: 0 }
+        - name: province
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: city
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: operatingUnitId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: messagingEnabled
+          in: query
+          schema: { type: boolean }
+        - name: archived
+          in: query
+          description: true فقط بایگانی‌شده‌ها؛ در حالت پیش‌فرض فقط فعال‌ها
+          schema: { type: boolean, default: false }
       responses:
         '200':
-          description: مشترکین فعال به‌همراه اشتراک‌های فعال
+          description: تعداد کل پس از فیلتر در X-Total-Count بازگردانده می‌شود
+          headers:
+            X-Total-Count:
+              schema: { type: integer, minimum: 0 }
           content:
             application/json:
               schema: { type: array, items: { $ref: '#/components/schemas/Subscriber' } }
@@ -288,6 +395,20 @@ paths:
         '403': { description: نقش اجازهٔ بایگانی ندارد }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: مشترک هنوز کنتور مرتبط دارد }
+  /api/v1/subscribers/{id}/restore:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+    post:
+      tags: [Subscribers]
+      summary: بازیابی مشترک بایگانی‌شده و اشتراک‌هایش
+      responses:
+        '204': { description: مشترک و اشتراک‌های بایگانی‌شدهٔ وابسته بازیابی شدند }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: مجوز subscribers.manage یا data.write لازم است }
+        '404': { $ref: '#/components/responses/NotFound' }
   /api/v1/subscribers/{id}/subscriptions:
     parameters:
       - name: id
@@ -1084,6 +1205,9 @@ components:
         name: { type: string }
         nationalId: { type: string, nullable: true }
         phone: { type: string, nullable: true }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true }
         city: { type: string, nullable: true }
@@ -1100,6 +1224,9 @@ components:
         name: { type: string }
         nationalId: { type: string, nullable: true }
         phone: { type: string, nullable: true }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true }
         city: { type: string, nullable: true }
@@ -1112,6 +1239,9 @@ components:
         name: { type: string, minLength: 1, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         phone: { type: string, nullable: true, maxLength: 32 }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true, maxLength: 100 }
         city: { type: string, nullable: true, maxLength: 100 }
@@ -1129,6 +1259,9 @@ components:
         name: { type: string, minLength: 1, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         phone: { type: string, nullable: true, maxLength: 32 }
+        landlinePhone: { type: string, nullable: true, maxLength: 32, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
+        mobilePhone: { type: string, nullable: true, maxLength: 32, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true, maxLength: 100 }
         city: { type: string, nullable: true, maxLength: 100 }
@@ -1199,6 +1332,26 @@ components:
       required: [password]
       properties:
         password: { type: string, format: password, minLength: 12, maxLength: 256 }
+    RoleDefinition:
+      type: object
+      required: [id, code, name, isProtected, permissions]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
+        name: { type: string, maxLength: 160 }
+        isProtected: { type: boolean }
+        permissions:
+          type: array
+          items: { type: string, maxLength: 80 }
+    RoleRequest:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
+        name: { type: string, maxLength: 160 }
+        permissions:
+          type: array
+          items: { type: string, maxLength: 80 }
     ChangeOwnPassword:
       type: object
       required: [currentPassword, newPassword]

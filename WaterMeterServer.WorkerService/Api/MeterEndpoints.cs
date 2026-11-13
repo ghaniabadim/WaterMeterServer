@@ -35,7 +35,7 @@ public static class MeterEndpoints
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateSerial(request.SerialNumber, out var serial))
                     return Results.BadRequest(new { message = "شمارهٔ سریال باید ۱ تا ۳۴ رقم باشد." });
                 if (await db.Devices.AnyAsync(device => device.SerialNumber == serial, ct))
@@ -207,7 +207,7 @@ public static class MeterEndpoints
                 UpdateMeterRequest request, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
                     .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
                     .SingleOrDefaultAsync(item => item.SerialNumber == serialNumber, ct);
@@ -240,7 +240,7 @@ public static class MeterEndpoints
                 MeterAssignmentRequest request, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                if (!scope.CanWrite) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
                     .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
                     .SingleOrDefaultAsync(device => device.SerialNumber == serialNumber, ct);

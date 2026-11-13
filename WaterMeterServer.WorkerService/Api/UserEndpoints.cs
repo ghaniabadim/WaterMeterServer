@@ -111,7 +111,9 @@ public static class UserEndpoints
                 int pageOffset = offset ?? 0;
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
-                var users = await db.ApiUsers.AsNoTracking()
+                var usersQuery = db.ApiUsers.AsNoTracking();
+                int total = await usersQuery.CountAsync(ct);
+                var users = await usersQuery
                     .Include(user => user.OperatingUnitAssignments)
                     .Include(user => user.RoleDefinition)
                     .OrderBy(user => user.NormalizedUsername)
@@ -122,6 +124,7 @@ public static class UserEndpoints
                         user.IsActive, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
+                http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 return Results.Ok(users);
             });
 
