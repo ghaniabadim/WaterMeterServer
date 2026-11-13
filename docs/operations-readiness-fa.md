@@ -13,6 +13,25 @@ EF model در `WaterMeterServer.Infrastructure/Persistence/WaterMeterDbContext.c
 5. `20261014170000_RepairDeviceCommandAttemptSessionId`
 6. `20261014200000_AddCommandIdempotency`
 7. `20261015090000_AddRetentionIndexes`
+8. `20261024120000_AddApiUsersAndSessions`
+9. `20261026160000_AddSubscribersAndOperatingUnits`
+10. `20261027140000_AddCommandRequester`
+11. `20261027160000_AddDeviceModels`
+12. `20261028180000_SeedElectromagneticCapabilities`
+13. `20261028210000_AddDeviceSettingSnapshots`
+14. `20261029170000_AddDeviceCommunicationModuleCode`
+15. `20261112120000_AddRoleDefinitions`
+16. `20261112150000_AddRoleAssignmentsAndPermissions`
+17. `20261113100000_AddCommandAndFirmwarePermissions`
+18. `20261113200000_AddSubscriberContactChannels`
+19. `20261113210000_AddApiUserProfileFields`
+20. `20261113220000_AddApiUserLifecycle`
+21. `20261113230000_AddOperatingUnitLocationFields`
+22. `20261113233000_AddMeterManagementFields`
+23. `20261114110000_RequireInitialPasswordChange`
+24. `20261114130000_AddTenantHierarchyAndUserMemberships`
+25. `20261114150000_RebuildUsageBucketsInTenantTimeZone`
+26. `20261114170000_AddUniqueTenantCode`
 
 Compose تست `Database__ApplyMigrationsOnStartup=true` دارد و روی DB خالی اجرا شده است. Compose عادی و Compose سرور مقدار پیش‌فرض `false` دارند. اگر گزینه روی startup فعال شود، برنامه migrationهای ثبت‌شده را با `MigrateAsync` اجرا می‌کند و safety check migration اولیه را اعمال می‌کند. اجرای موفق روی DB خالی، اثبات upgrade از schema عملیاتی legacy نیست؛ snapshot قابل‌اعتماد از آن schema هنوز در دسترس نیست. پیش از هر upgrade از دیتابیس موجود، baseline و تطبیق schema لازم است.
 

@@ -46,10 +46,10 @@
 
 - SSH پورت ۲۲۲۲ پاسخ می‌دهد؛ در بازبینی خواندنی ساعت ۰۰:۱۱ به وقت تهران، health و readiness کانتینر API روی پورت ۲۵۰۸۰ هر دو ۲۰۰ بودند.
 - کانتینر جاری از image `aria-mdm-api:role-assignment-20261113` با image ID برابر `sha256:db9f9a3ddbba9e678e4003f9905ab564c26d0338fd862f16885a72fb0ad7f0f5` است؛ این با image محلیِ تغییرات فعلی متفاوت است. کانتینر دو volume پایدار spool و firmware دارد و تنها label آن نسخهٔ `24.04` است.
-- دیتابیس `mdm_test` تا `20261112150000_AddRoleAssignmentsAndPermissions` migration دارد؛ migrationهای بعدی این شاخه از جمله `20261114170000_AddUniqueTenantCode` هنوز روی سرور اجرا نشده‌اند. پیش از rollout باید query duplicate codeها بررسی شود؛ خود migration در صورت تکرار متوقف می‌شود.
+- دیتابیس `mdm_test` تا `20261112150000_AddRoleAssignmentsAndPermissions` migration دارد؛ migrationهای بعدی این شاخه از جمله `20261114170000_AddUniqueTenantCode` هنوز روی سرور اجرا نشده‌اند. در بررسی read-only بعدی در ۱۴ نوامبر ۲۰۲۶، یک Tenant و صفر گروه کد تکراری ثبت شد؛ پیش‌بررسی یکتایی فعلاً مانعی نشان نمی‌دهد، اما خود migration نیز در صورت تکرار متوقف می‌شود.
 - تازه‌ترین dump موجود هنگام بررسی: `/opt/backups/aria-mdm-role-assignment-20261112-200856/database.dump`؛ پیش از هر migration باید backup تازهٔ همان لحظه گرفته و صحت فایل بررسی شود.
 - ظرفیت دیسک هنگام بررسی دوباره ۲۳ GiB آزاد بود. این وضعیت لحظه‌ای است و پیش از انتشار باید دوباره بررسی شود.
-- کنترل استقرار هنوز قطعی نیست: کانتینر فعال metadata برچسب Compose نداشت؛ فایل Composeهای یافت‌شده image دیگری را تعریف می‌کنند و روی سرور فقط `docker-compose` نسخهٔ ۱٫۲۹٫۲ شناسایی شد. قبل از rollout باید منبع authoritative سرویس و فرمان بازگشت مشخص شود.
+- کنترل استقرار هنوز قطعی نیست: کانتینر فعال `aria-sanjesh-mdm-test_worker-test_1` از image `aria-mdm-api:role-assignment-20261113` با entrypoint `dotnet WorkerService.dll` اجرا می‌شود، restart policy آن `unless-stopped` است و volumeهای spool و firmware را mount می‌کند؛ اما فقط label نسخهٔ OCI دارد و labelهای Compose ندارد. فایل Compose روی سرور image دیگری تعریف می‌کند و کانتینر فعال با آن قابل تطبیق قطعی نیست. تا تعیین منبع authoritative، فرمان اجرای مجدد و rollback، rollout/migration انجام نمی‌شود.
 
 ## قراردادهای سازگاری فعلی
 
