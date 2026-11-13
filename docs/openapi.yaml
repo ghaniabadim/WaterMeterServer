@@ -69,6 +69,23 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/CurrentUser' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/auth/profile:
+    put:
+      tags: [Authentication]
+      summary: به‌روزرسانی اطلاعات شخصی کاربر جاری
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOwnProfile' }
+      responses:
+        '200':
+          description: اطلاعات شخصی ذخیره شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateOwnProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
   /api/auth/password:
     post:
       tags: [Authentication]
@@ -1106,7 +1123,7 @@ components:
       properties:
         accessToken: { type: string }
         expiresAt: { type: string, format: date-time }
-        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        role: { type: string, description: کد نقش از کاتالوگ نقش‌ها }
         tenantCode: { type: string, nullable: true }
     CurrentUser:
       type: object
@@ -1114,12 +1131,30 @@ components:
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
-        role: { type: string, enum: [TenantReader, TenantOperator, SystemAdministrator] }
+        role: { type: string, description: کد نقش قابل تنظیم }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
         expiresAt: { type: string, format: date-time }
         tenant:
           nullable: true
           allOf:
             - $ref: '#/components/schemas/TenantSummary'
+        operatingUnits:
+          type: array
+          items: { $ref: '#/components/schemas/CurrentOperatingUnit' }
+        activeOperatingUnitId: { type: integer, format: int64, nullable: true }
+    CurrentOperatingUnit:
+      type: object
+      required: [id, name, tenantCode]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
+        tenantCode: { type: string }
     TenantSummary:
       type: object
       required: [id, code, name]
@@ -1271,8 +1306,14 @@ components:
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
-        role: { type: string, enum: [admin, support, technician, manager-l1, manager-l2, customer] }
+        role: { type: string, description: کد نقش از کاتالوگ نقش‌ها }
         tenantCode: { type: string, nullable: true }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -1286,8 +1327,14 @@ components:
       properties:
         username: { type: string, minLength: 3, maxLength: 64, pattern: '^[A-Za-z0-9._@+-]+$' }
         password: { type: string, format: password, minLength: 12, maxLength: 256 }
-        role: { type: string, enum: [admin, support, technician, manager-l1, manager-l2, customer] }
+        role: { type: string, maxLength: 64, description: کد نقش از کاتالوگ نقش‌ها }
         tenantCode: { type: string, nullable: true }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
@@ -1295,12 +1342,28 @@ components:
       type: object
       required: [role, isActive]
       properties:
-        role: { type: string, enum: [admin, support, technician, manager-l1, manager-l2, customer] }
+        role: { type: string, maxLength: 64, description: کد نقش از کاتالوگ نقش‌ها }
         tenantCode: { type: string, nullable: true }
         isActive: { type: boolean }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
+    UpdateOwnProfile:
+      type: object
+      required: [fullName, mobilePhone, nationalId, province, city, address]
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 200 }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
     ChangeUserPassword:
       type: object
       required: [password]

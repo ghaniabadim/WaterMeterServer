@@ -8,6 +8,12 @@ public sealed class ApiUser
     public string Username { get; set; } = null!;
     public string NormalizedUsername { get; set; } = null!;
     public string PasswordHash { get; set; } = null!;
+    public string? FullName { get; set; }
+    public string? NationalId { get; set; }
+    public string? MobilePhone { get; set; }
+    public string? Province { get; set; }
+    public string? City { get; set; }
+    public string? Address { get; set; }
     public ApiRole Role { get; set; }
     public long? RoleDefinitionId { get; set; }
     public RoleDefinition? RoleDefinition { get; set; }

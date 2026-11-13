@@ -33,6 +33,9 @@ public sealed class PostgresMigrationIntegrationTests
     {
         await using var db = new WaterMeterDbContext(CreateOptions());
         await db.Database.MigrateAsync();
+        var appliedMigrations = await db.Database.GetAppliedMigrationsAsync();
+        Assert.Contains("20261113200000_AddSubscriberContactChannels", appliedMigrations);
+        Assert.Contains("20261113210000_AddApiUserProfileFields", appliedMigrations);
         var roles = await db.RoleDefinitions.AsNoTracking().OrderBy(x => x.Code).ToListAsync();
         Assert.Equal(new[] { "admin", "customer", "manager-l1", "manager-l2", "support", "technician" },
             roles.Select(x => x.Code).ToArray());

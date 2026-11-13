@@ -107,6 +107,12 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Username).HasMaxLength(64).IsRequired();
                 entity.Property(x => x.NormalizedUsername).HasMaxLength(64).IsRequired();
                 entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
+                entity.Property(x => x.FullName).HasMaxLength(200);
+                entity.Property(x => x.NationalId).HasMaxLength(32);
+                entity.Property(x => x.MobilePhone).HasMaxLength(32);
+                entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.City).HasMaxLength(100);
+                entity.Property(x => x.Address).HasMaxLength(1024);
                 entity.Property(x => x.Role).HasConversion<int>();
                 entity.HasIndex(x => x.RoleDefinitionId);
                 entity.HasIndex(x => x.NormalizedUsername).IsUnique();

@@ -95,7 +95,9 @@ public sealed class SubscriberOperatingUnitApiTests
             using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
             {
                 username = userName, password = userPassword, role = "TenantOperator",
-                tenantCode, operatingUnitIds = new[] { childId }
+                tenantCode, operatingUnitIds = new[] { childId }, fullName = "کاربر آزمایشی",
+                mobilePhone = "09121112222", nationalId = "1234567890", province = "تهران",
+                city = "تهران", address = "نشانی آزمایشی"
             });
             Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
             using (var json = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
@@ -113,11 +115,30 @@ public sealed class SubscriberOperatingUnitApiTests
             {
                 Assert.Equal(HttpStatusCode.OK, me.StatusCode);
                 using var json = JsonDocument.Parse(await me.Content.ReadAsStringAsync());
+                Assert.Equal("کاربر آزمایشی", json.RootElement.GetProperty("fullName").GetString());
+                Assert.Equal("09121112222", json.RootElement.GetProperty("mobilePhone").GetString());
                 var allowed = json.RootElement.GetProperty("operatingUnits").EnumerateArray()
                     .Select(item => item.GetProperty("id").GetInt64()).ToArray();
                 Assert.Contains(childId, allowed);
                 Assert.Contains(leafId, allowed);
                 Assert.DoesNotContain(siblingId, allowed);
+            }
+            using (var profileUpdate = await userClient.PutAsJsonAsync("/api/v1/auth/profile", new
+            {
+                fullName = "کاربر ویرایش‌شده", mobilePhone = "09123334444",
+                nationalId = "1234567890", province = "البرز", city = "کرج", address = "نشانی جدید"
+            }))
+            {
+                Assert.Equal(HttpStatusCode.OK, profileUpdate.StatusCode);
+                using var json = JsonDocument.Parse(await profileUpdate.Content.ReadAsStringAsync());
+                Assert.Equal("کاربر ویرایش‌شده", json.RootElement.GetProperty("fullName").GetString());
+            }
+            using (var updatedMe = await userClient.GetAsync("/api/v1/auth/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, updatedMe.StatusCode);
+                using var json = JsonDocument.Parse(await updatedMe.Content.ReadAsStringAsync());
+                Assert.Equal("09123334444", json.RootElement.GetProperty("mobilePhone").GetString());
+                Assert.Equal("کرج", json.RootElement.GetProperty("city").GetString());
             }
             using (var subscribers = await userClient.GetAsync("/api/v1/subscribers"))
             {

@@ -481,6 +481,7 @@ namespace WorkerService
             var path = context.Request.Path.Value;
             if (path is null) return false;
             return path.Contains("/users", StringComparison.OrdinalIgnoreCase) ||
+                path.EndsWith("/auth/profile", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) ||
                 path.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) ||
                 (HttpMethods.IsPost(context.Request.Method) &&
