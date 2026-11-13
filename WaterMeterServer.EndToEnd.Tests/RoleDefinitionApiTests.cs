@@ -1,6 +1,12 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using NodaTime;
+using Npgsql;
+using WaterMeterServer.Domain.Entities;
+using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Infrastructure.Persistence;
 
 namespace WaterMeterServer.EndToEnd.Tests;
 
@@ -87,6 +93,130 @@ public sealed class RoleDefinitionApiTests
         {
             if (createdRoleId > 0)
                 using (await client.DeleteAsync($"/api/v1/roles/{createdRoleId}")) { }
+        }
+    }
+
+    [Fact]
+    public async Task Permission_changes_apply_to_an_existing_user_session_on_the_next_request()
+    {
+        var baseUrl = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
+        var adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
+        string suffix = Guid.NewGuid().ToString("N");
+        string roleCode = $"live-{suffix[..12]}";
+        string username = $"roleuser-{suffix[..8]}";
+        string tenantCode = $"role-tenant-{suffix[..12]}";
+        string mobilePhone = $"09{Random.Shared.Next(100_000_000, 999_999_999)}";
+        const string replacementPassword = "Role-Refresh-Password-1!";
+        long roleId = 0;
+        long userId = 0;
+        long tenantId = 0;
+        var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
+        var connection = new NpgsqlConnectionStringBuilder(connectionString);
+        Assert.Contains(connection.Host, new[] { "127.0.0.1", "postgres-test" });
+        Assert.Equal(connection.Host == "127.0.0.1" ? 55432 : 5432, connection.Port);
+        Assert.Equal("mdm_test", connection.Database);
+        Assert.Equal("mdm_test", connection.Username);
+        Assert.Equal("mdm_test_only_password", connection.Password);
+        var dbOptions = new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, options => options.UseNodaTime()).Options;
+
+        await using (var db = new WaterMeterDbContext(dbOptions))
+        {
+            await db.Database.MigrateAsync();
+            var tenant = new Tenant
+            {
+                Name = "Role permission refresh test tenant",
+                Code = tenantCode,
+                Status = TenantStatus.Active,
+                TimeZone = "UTC",
+                CreatedAt = DateTime.UtcNow
+            };
+            db.Tenants.Add(tenant);
+            await db.SaveChangesAsync();
+            tenantId = tenant.Id;
+        }
+
+        using var admin = new HttpClient { BaseAddress = new Uri(baseUrl) };
+        admin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
+        try
+        {
+            using var createRole = await admin.PostAsJsonAsync("/api/v1/roles", new
+            {
+                code = roleCode,
+                name = "Role permission refresh E2E",
+                permissions = new[] { "data.read" }
+            });
+            Assert.Equal(HttpStatusCode.Created, createRole.StatusCode);
+            using (var body = JsonDocument.Parse(await createRole.Content.ReadAsStringAsync()))
+                roleId = body.RootElement.GetProperty("id").GetInt64();
+
+            using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
+            {
+                username,
+                role = roleCode,
+                tenantCode,
+                tenantCodes = new[] { tenantCode },
+                fullName = "Role permission refresh test",
+                mobilePhone,
+                isActive = true
+            });
+            Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
+            using (var body = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
+                userId = body.RootElement.GetProperty("id").GetInt64();
+
+            using var user = new HttpClient { BaseAddress = new Uri(baseUrl) };
+            using (var login = await user.PostAsJsonAsync("/api/v1/auth/login",
+                       new { username, password = mobilePhone }))
+            {
+                Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+                using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
+                Assert.True(body.RootElement.GetProperty("mustChangePassword").GetBoolean());
+                user.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+                    "Bearer", body.RootElement.GetProperty("accessToken").GetString());
+            }
+
+            using (var passwordChange = await user.PostAsJsonAsync("/api/v1/auth/password",
+                       new { newPassword = replacementPassword }))
+                Assert.Equal(HttpStatusCode.NoContent, passwordChange.StatusCode);
+            using (var initiallyAllowed = await user.GetAsync("/api/v1/meters"))
+                Assert.Equal(HttpStatusCode.OK, initiallyAllowed.StatusCode);
+
+            using (var updateRole = await admin.PutAsJsonAsync($"/api/v1/roles/{roleId}", new
+                       { code = roleCode, name = "Role permission refresh E2E", permissions = Array.Empty<string>() }))
+                Assert.Equal(HttpStatusCode.OK, updateRole.StatusCode);
+            using (var deniedAfterUpdate = await user.GetAsync("/api/v1/meters"))
+                Assert.Equal(HttpStatusCode.Forbidden, deniedAfterUpdate.StatusCode);
+        }
+        finally
+        {
+            if (userId > 0)
+            {
+                using var deactivateUser = await admin.PutAsJsonAsync($"/api/v1/users/{userId}", new
+                {
+                    role = "customer",
+                    tenantCode,
+                    tenantCodes = new[] { tenantCode },
+                    operatingUnitIds = Array.Empty<long>(),
+                    isActive = false
+                });
+                Assert.Equal(HttpStatusCode.OK, deactivateUser.StatusCode);
+
+                await using var cleanupDb = new WaterMeterDbContext(dbOptions);
+                await cleanupDb.ApiUserSessions.Where(item => item.UserId == userId).ExecuteDeleteAsync();
+                await cleanupDb.ApiUserOperatingUnits.Where(item => item.ApiUserId == userId).ExecuteDeleteAsync();
+                await cleanupDb.ApiUserTenants.Where(item => item.ApiUserId == userId).ExecuteDeleteAsync();
+                await cleanupDb.ApiUsers.Where(item => item.Id == userId).ExecuteDeleteAsync();
+            }
+            if (roleId > 0)
+            {
+                using var deleteRole = await admin.DeleteAsync($"/api/v1/roles/{roleId}");
+                Assert.Equal(HttpStatusCode.NoContent, deleteRole.StatusCode);
+            }
+            if (tenantId > 0)
+            {
+                await using var cleanupDb = new WaterMeterDbContext(dbOptions);
+                await cleanupDb.Tenants.Where(item => item.Id == tenantId).ExecuteDeleteAsync();
+            }
         }
     }
 
