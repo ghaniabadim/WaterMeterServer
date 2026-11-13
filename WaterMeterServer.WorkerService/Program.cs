@@ -285,6 +285,7 @@ namespace WorkerService
 
                 var auth = context.RequestServices.GetRequiredService<ApiAuthentication>();
                 ApiCredentialScope? credentialScope = null;
+                bool mustChangePassword = false;
                 using var authorizationScope = context.RequestServices.CreateScope();
                 var db = authorizationScope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
                 if (context.Request.Headers.TryGetValue("Authorization", out var authorization) &&
@@ -306,10 +307,13 @@ namespace WorkerService
                             !session.User.IsArchived && Enum.IsDefined(session.User.Role) &&
                             (session.User.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ||
                              session.User.Tenant is not null))
+                        {
+                            mustChangePassword = session.User.MustChangePassword;
                             credentialScope = ApiCredentialScope.Create(
                                 session.User.Role, session.User.Tenant?.Code, session.UserId,
                                 session.User.RoleDefinition?.Code,
                                 session.User.RoleDefinition?.Permissions.ToHashSet(StringComparer.OrdinalIgnoreCase));
+                        }
                     }
                 }
                 if (credentialScope is null && context.Request.Headers.TryGetValue("X-Api-Key", out var supplied))
@@ -342,6 +346,20 @@ namespace WorkerService
                 var isOwnAuthenticationAction =
                     context.Request.Path.Value?.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase) == true ||
                     context.Request.Path.Value?.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase) == true;
+                var currentPath = context.Request.Path.Value ?? string.Empty;
+                bool isPasswordChange = currentPath.EndsWith("/auth/password", StringComparison.OrdinalIgnoreCase);
+                bool isOwnIdentityRead = currentPath.EndsWith("/auth/me", StringComparison.OrdinalIgnoreCase);
+                bool isLogout = currentPath.EndsWith("/auth/logout", StringComparison.OrdinalIgnoreCase);
+                if (mustChangePassword && !isPasswordChange && !isOwnIdentityRead && !isLogout)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    await context.Response.WriteAsJsonAsync(new
+                    {
+                        code = "password_change_required",
+                        message = "برای ادامهٔ کار، ابتدا گذرواژهٔ اولیه را تغییر دهید."
+                    }, context.RequestAborted);
+                    return;
+                }
                 if (credentialScope.Role == WaterMeterServer.Domain.Models.ApiRole.TenantReader &&
                     !HttpMethods.IsGet(context.Request.Method) && !HttpMethods.IsHead(context.Request.Method) &&
                     !isOwnAuthenticationAction && !HasMutationPermission(context, credentialScope.Permissions))
@@ -678,7 +696,8 @@ namespace WorkerService
             await db.SaveChangesAsync(context.RequestAborted);
             var response = new LoginResponse(
                 issued.Token, issued.ExpiresAt, user.RoleDefinition?.Code ?? user.Role.ToString(),
-                user.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ? null : user.Tenant?.Code);
+                user.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator ? null : user.Tenant?.Code,
+                user.MustChangePassword);
             await ApiAccessContext.AuditAuthenticationEventAsync(
                 context,
                 eventLogger,

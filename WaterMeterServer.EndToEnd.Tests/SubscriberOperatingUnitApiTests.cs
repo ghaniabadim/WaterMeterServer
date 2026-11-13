@@ -24,12 +24,12 @@ public sealed class SubscriberOperatingUnitApiTests
             .UseNpgsql(connectionString, db => db.UseNodaTime()).Options;
         string suffix = Guid.NewGuid().ToString("N");
         string tenantCode = $"api-hierarchy-{suffix}";
-        string userName = $"api-hierarchy-{suffix}";
-        const string userPassword = "test-hierarchy-user-password-1";
+        string userName = $"api-h-{suffix[..12]}";
+        const string userPassword = "Hierarchy-Updated-Password-1!";
         long tenantId = 0, rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
         long subscriberId = 0, siblingSubscriberId = 0, userId = 0, registeredUserId = 0;
-        string registeredUsername = $"api-register-{suffix}";
-        const string registeredPassword = "test-public-registration-password-1";
+        string registeredUsername = $"reg-{suffix[..12]}";
+        const string registeredPassword = "Registration-Password-1!";
 
         await using (var db = new WaterMeterDbContext(options))
         {
@@ -115,22 +115,69 @@ public sealed class SubscriberOperatingUnitApiTests
 
             using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
             {
-                username = userName, password = userPassword, role = "technician",
+                username = userName, role = "technician",
                 tenantCode, operatingUnitIds = new[] { childId }, fullName = "کاربر آزمایشی",
                 mobilePhone = "09121112222", nationalId = "1234567890", province = "تهران",
-                city = "تهران", address = "نشانی آزمایشی"
+                city = "تهران", address = "نشانی آزمایشی", isActive = true
             });
             Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
             using (var json = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
+            {
                 userId = json.RootElement.GetProperty("id").GetInt64();
+                Assert.True(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
+                Assert.True(json.RootElement.GetProperty("isActive").GetBoolean());
+            }
 
             using var userClient = new HttpClient { BaseAddress = new Uri(httpBase) };
             using var userLogin = await userClient.PostAsJsonAsync("/api/v1/auth/login",
-                new { username = userName, password = userPassword });
+                new { username = userName, password = "09121112222" });
             Assert.Equal(HttpStatusCode.OK, userLogin.StatusCode);
+            string secondaryToken;
             using (var json = JsonDocument.Parse(await userLogin.Content.ReadAsStringAsync()))
+            {
+                Assert.True(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
                 userClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
                     json.RootElement.GetProperty("accessToken").GetString());
+            }
+            using var secondaryUserClient = new HttpClient { BaseAddress = new Uri(httpBase) };
+            using (var secondaryLogin = await secondaryUserClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = userName, password = "09121112222" }))
+            {
+                Assert.Equal(HttpStatusCode.OK, secondaryLogin.StatusCode);
+                using var json = JsonDocument.Parse(await secondaryLogin.Content.ReadAsStringAsync());
+                secondaryToken = json.RootElement.GetProperty("accessToken").GetString()!;
+            }
+
+            using (var blockedRead = await userClient.GetAsync("/api/v1/subscribers"))
+                Assert.Equal(HttpStatusCode.Forbidden, blockedRead.StatusCode);
+            using (var meBeforeChange = await userClient.GetAsync("/api/v1/auth/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, meBeforeChange.StatusCode);
+                using var json = JsonDocument.Parse(await meBeforeChange.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
+            }
+            using (var weakPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { newPassword = "weakpass" }))
+                Assert.Equal(HttpStatusCode.BadRequest, weakPassword.StatusCode);
+            using (var forceChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { newPassword = userPassword }))
+                Assert.Equal(HttpStatusCode.NoContent, forceChange.StatusCode);
+            using (var missingCurrentPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { newPassword = "Abcd123!" }))
+                Assert.Equal(HttpStatusCode.Unauthorized, missingCurrentPassword.StatusCode);
+            using (var normalPasswordChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { currentPassword = userPassword, newPassword = "Abcd123!" }))
+                Assert.Equal(HttpStatusCode.NoContent, normalPasswordChange.StatusCode);
+            using (var afterForcedChange = await userClient.GetAsync("/api/v1/auth/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, afterForcedChange.StatusCode);
+                using var json = JsonDocument.Parse(await afterForcedChange.Content.ReadAsStringAsync());
+                Assert.False(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
+            }
+            secondaryUserClient.DefaultRequestHeaders.Authorization =
+                new AuthenticationHeaderValue("Bearer", secondaryToken);
+            using (var revokedSecondarySession = await secondaryUserClient.GetAsync("/api/v1/auth/me"))
+                Assert.Equal(HttpStatusCode.Unauthorized, revokedSecondarySession.StatusCode);
 
             using (var me = await userClient.GetAsync("/api/v1/auth/me"))
             {
@@ -149,6 +196,12 @@ public sealed class SubscriberOperatingUnitApiTests
                 fullName = "کاربر ویرایش‌شده", mobilePhone = "09123334444",
                 nationalId = "1234567890", province = "البرز", city = "کرج", address = "نشانی جدید"
             }))
+                Assert.Equal(HttpStatusCode.Conflict, profileUpdate.StatusCode);
+            using (var profileUpdate = await userClient.PutAsJsonAsync("/api/v1/auth/profile", new
+            {
+                fullName = "کاربر ویرایش‌شده", mobilePhone = "09121112222",
+                nationalId = "1234567890", province = "البرز", city = "کرج", address = "نشانی جدید"
+            }))
             {
                 Assert.Equal(HttpStatusCode.OK, profileUpdate.StatusCode);
                 using var json = JsonDocument.Parse(await profileUpdate.Content.ReadAsStringAsync());
@@ -158,7 +211,7 @@ public sealed class SubscriberOperatingUnitApiTests
             {
                 Assert.Equal(HttpStatusCode.OK, updatedMe.StatusCode);
                 using var json = JsonDocument.Parse(await updatedMe.Content.ReadAsStringAsync());
-                Assert.Equal("09123334444", json.RootElement.GetProperty("mobilePhone").GetString());
+                Assert.Equal("09121112222", json.RootElement.GetProperty("mobilePhone").GetString());
                 Assert.Equal("کرج", json.RootElement.GetProperty("city").GetString());
             }
             using (var subscribers = await userClient.GetAsync("/api/v1/subscribers"))
@@ -186,6 +239,25 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(childId, visible);
                 Assert.DoesNotContain(siblingId, visible);
             }
+
+            const string resetPassword = "Administrator-Reset-Password-1!";
+            using (var passwordReset = await admin.PostAsJsonAsync($"/api/v1/users/{userId}/password",
+                new { password = resetPassword }))
+                Assert.Equal(HttpStatusCode.NoContent, passwordReset.StatusCode);
+            using (var revokedAfterReset = await userClient.GetAsync("/api/v1/auth/me"))
+                Assert.Equal(HttpStatusCode.Unauthorized, revokedAfterReset.StatusCode);
+            using var resetUserClient = new HttpClient { BaseAddress = new Uri(httpBase) };
+            using (var resetLogin = await resetUserClient.PostAsJsonAsync("/api/v1/auth/login",
+                new { username = userName, password = resetPassword }))
+            {
+                Assert.Equal(HttpStatusCode.OK, resetLogin.StatusCode);
+                using var json = JsonDocument.Parse(await resetLogin.Content.ReadAsStringAsync());
+                Assert.True(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
+                resetUserClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                    json.RootElement.GetProperty("accessToken").GetString());
+            }
+            using (var resetGate = await resetUserClient.GetAsync("/api/v1/subscribers"))
+                Assert.Equal(HttpStatusCode.Forbidden, resetGate.StatusCode);
 
             using var registrationClient = new HttpClient { BaseAddress = new Uri(httpBase) };
             using (var registration = await registrationClient.PostAsJsonAsync("/api/v1/auth/register", new

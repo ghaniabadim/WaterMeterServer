@@ -28,8 +28,9 @@ public sealed class MeterApiTests
         string foreignTenantCode = $"api-meter-other-{suffix}";
         string unsupportedModelCode = $"future-profile-{suffix}";
         string limitedModelCode = $"limited-electromagnetic-{suffix}";
-        string readerName = $"meter-reader-{suffix}";
-        string readerPassword = "test-meter-reader-password-1";
+        string readerName = "mr-" + suffix[..12];
+        const string readerMobilePhone = "09125554444";
+        string readerPassword = "Meter-Reader-Password-1!";
         string meterSerial = $"9987{Random.Shared.NextInt64(0, 100_000_000):D8}";
         string foreignSerial = $"9986{Random.Shared.NextInt64(0, 100_000_000):D8}";
         long tenantId = 0, foreignTenantId = 0, unitId = 0, subscriptionId = 0, userId = 0, deviceId = 0;
@@ -484,8 +485,9 @@ public sealed class MeterApiTests
 
             using (var createReader = await admin.PostAsJsonAsync("/api/v1/users", new
             {
-                username = readerName, password = readerPassword, role = "customer",
-                tenantCode, operatingUnitIds = new[] { unitId }
+                username = readerName, role = "customer",
+                tenantCode, operatingUnitIds = new[] { unitId },
+                fullName = "Meter API reader", mobilePhone = readerMobilePhone
             }))
             {
                 Assert.Equal(HttpStatusCode.Created, createReader.StatusCode);
@@ -494,7 +496,10 @@ public sealed class MeterApiTests
             }
 
             using var reader = new HttpClient { BaseAddress = new Uri(httpBase) };
-            await LoginAsync(reader, readerName, readerPassword);
+            await LoginAsync(reader, readerName, readerMobilePhone);
+            using (var initialPasswordChange = await reader.PostAsJsonAsync(
+                "/api/v1/auth/password", new { newPassword = readerPassword }))
+                Assert.Equal(HttpStatusCode.NoContent, initialPasswordChange.StatusCode);
             using (var dashboard = await reader.GetAsync(
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
                        $"&granularity=daily&recentWithinMinutes=10080&operatingUnitId={unitId}"))

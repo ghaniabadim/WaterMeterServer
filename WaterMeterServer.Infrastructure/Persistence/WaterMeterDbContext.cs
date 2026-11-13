@@ -115,6 +115,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Address).HasMaxLength(1024);
                 entity.Property(x => x.IsPendingReview).HasDefaultValue(false);
                 entity.Property(x => x.IsArchived).HasDefaultValue(false);
+                entity.Property(x => x.MustChangePassword).HasDefaultValue(false);
                 entity.HasIndex(x => new { x.IsArchived, x.IsPendingReview, x.IsActive });
                 entity.Property(x => x.Role).HasConversion<int>();
                 entity.HasIndex(x => x.RoleDefinitionId);

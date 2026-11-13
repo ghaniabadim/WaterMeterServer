@@ -11,7 +11,8 @@ public sealed record LoginResponse(
     string AccessToken,
     DateTimeOffset ExpiresAt,
     string Role,
-    string? TenantCode);
+    string? TenantCode,
+    bool MustChangePassword);
 
 public sealed record ApiCredentialScope(ApiRole Role, string? TenantCode, long? UserId = null,
     string? RoleCode = null, IReadOnlySet<string>? Permissions = null)

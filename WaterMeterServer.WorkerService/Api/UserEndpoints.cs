@@ -13,6 +13,9 @@ namespace WorkerService.Api;
 
 public static class UserEndpoints
 {
+    private const string PasswordPolicyMessage =
+        "گذرواژه باید ۸ تا ۲۵۶ نویسه و شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد.";
+
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder endpoints)
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
@@ -43,6 +46,7 @@ public static class UserEndpoints
                     RoleDefinitionId = roleDefinition.Id, TenantId = tenantId,
                     FullName = request.FullName!.Trim(), MobilePhone = request.MobilePhone!.Trim(),
                     IsActive = false, IsPendingReview = true, IsArchived = false,
+                    MustChangePassword = false,
                     CreatedAt = DateTime.UtcNow, UpdatedAt = DateTime.UtcNow
                 };
                 user.PasswordHash = auth.HashPassword(user, request.Password!);
@@ -97,6 +101,7 @@ public static class UserEndpoints
                     session.User.Id,
                     session.User.Username,
                     session.User.RoleDefinition?.Code ?? session.User.Role.ToString(),
+                    session.User.MustChangePassword,
                     session.User.FullName,
                     session.User.NationalId,
                     session.User.MobilePhone,
@@ -131,9 +136,15 @@ public static class UserEndpoints
                 if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived) return Results.Unauthorized();
 
                 var user = session.User;
+                string? requestedMobilePhone = Normalize(request.MobilePhone);
+                if (!string.Equals(requestedMobilePhone, user.MobilePhone, StringComparison.Ordinal))
+                    return Results.Conflict(new
+                    {
+                        code = "mobile_verification_required",
+                        message = "تغییر شمارهٔ همراه تا زمان پیکربندی و تأیید کد پیامکی قابل ثبت نیست."
+                    });
                 user.FullName = request.FullName!.Trim();
                 user.NationalId = Normalize(request.NationalId);
-                user.MobilePhone = request.MobilePhone!.Trim();
                 user.Province = Normalize(request.Province);
                 user.City = Normalize(request.City);
                 user.Address = Normalize(request.Address);
@@ -143,7 +154,7 @@ public static class UserEndpoints
                     db, http, "auth.profile_update", $"user:{user.Id}",
                     new { userId = user.Id, personalProfileUpdated = true }, ct);
                 return Results.Ok(new UserProfileResponse(user.FullName, user.NationalId,
-                    user.MobilePhone, user.Province, user.City, user.Address));
+                    user.MobilePhone!, user.Province, user.City, user.Address));
             });
 
             api.MapPost("/auth/logout", async (
@@ -166,26 +177,33 @@ public static class UserEndpoints
                 ApiAuthentication auth, CancellationToken ct) =>
             {
                 if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
-                if (string.IsNullOrEmpty(request.CurrentPassword) ||
-                    string.IsNullOrEmpty(request.NewPassword) || request.NewPassword.Length is < 12 or > 256)
-                    return Results.BadRequest(new { message = "گذرواژهٔ فعلی الزامی است و گذرواژهٔ جدید باید ۱۲ تا ۲۵۶ نویسه باشد." });
+                if (!IsValidPassword(request.NewPassword))
+                    return Results.BadRequest(new { message = PasswordPolicyMessage });
 
                 var tokenHash = ApiAuthentication.HashAccessToken(token);
                 var session = await db.ApiUserSessions.Include(item => item.User)
                     .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null &&
                         item.ExpiresAt > DateTime.UtcNow, ct);
-                if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived ||
-                    auth.VerifyPassword(session.User, request.CurrentPassword) == Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed)
+                if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived)
+                    return Results.Unauthorized();
+                if (!session.User.MustChangePassword &&
+                    (string.IsNullOrEmpty(request.CurrentPassword) ||
+                     auth.VerifyPassword(session.User, request.CurrentPassword) ==
+                     Microsoft.AspNetCore.Identity.PasswordVerificationResult.Failed))
                     return Results.Unauthorized();
 
-                session.User.PasswordHash = auth.HashPassword(session.User, request.NewPassword);
+                await using var transaction = await db.Database.BeginTransactionAsync(ct);
+                session.User.PasswordHash = auth.HashPassword(session.User, request.NewPassword!);
+                session.User.MustChangePassword = false;
                 session.User.UpdatedAt = DateTime.UtcNow;
-                await db.ApiUserSessions.Where(item => item.UserId == session.UserId && item.RevokedAt == null)
+                await db.ApiUserSessions.Where(item => item.UserId == session.UserId &&
+                        item.Id != session.Id && item.RevokedAt == null)
                     .ExecuteUpdateAsync(update => update.SetProperty(item => item.RevokedAt, DateTime.UtcNow), ct);
                 await db.SaveChangesAsync(ct);
+                await transaction.CommitAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "auth.password_change", session.User.Username,
-                    new { userId = session.UserId, sessionsRevoked = true }, ct);
+                    new { userId = session.UserId, otherSessionsRevoked = true, currentSessionPreserved = true }, ct);
                 return Results.NoContent();
             });
 
@@ -225,7 +243,8 @@ public static class UserEndpoints
                     .Select(user => new UserResponse(
                         user.Id, user.Username, user.RoleDefinition == null ? user.Role.ToString() : user.RoleDefinition.Code, user.Tenant == null ? null : user.Tenant.Code,
                         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
-                        user.IsActive, user.IsPendingReview, user.IsArchived, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+                        user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
+                        user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -238,10 +257,10 @@ public static class UserEndpoints
             {
                 if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
-                        request.Province, request.City, request.Address, requireFullName: false,
-                        requireMobilePhone: false, out var profileError))
+                        request.Province, request.City, request.Address, requireFullName: true,
+                        requireMobilePhone: true, out var profileError))
                     return Results.BadRequest(new { message = profileError });
-                if (!TryValidateIdentity(request.Username, request.Password, request.Role, out var legacyRole, out var error))
+                if (!TryValidateUsernameAndRole(request.Username, request.Role, out var legacyRole, out var error))
                     return Results.BadRequest(new { message = error });
                 var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, legacyRole, ct);
                 if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
@@ -276,6 +295,8 @@ public static class UserEndpoints
                     Province = Normalize(request.Province),
                     City = Normalize(request.City),
                     Address = Normalize(request.Address),
+                    IsActive = request.IsActive,
+                    MustChangePassword = true,
                     OperatingUnitAssignments = operatingUnitIds.Select(id => new ApiUserOperatingUnit
                     {
                         OperatingUnitId = id
@@ -284,7 +305,7 @@ public static class UserEndpoints
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
-                user.PasswordHash = auth.HashPassword(user, request.Password!);
+                user.PasswordHash = auth.HashPassword(user, request.MobilePhone!.Trim());
                 db.ApiUsers.Add(user);
                 try
                 {
@@ -435,13 +456,14 @@ public static class UserEndpoints
             {
                 if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!IsValidPassword(request.Password))
-                    return Results.BadRequest(new { message = "گذرواژه باید بین ۱۲ تا ۲۵۶ نویسه باشد." });
+                    return Results.BadRequest(new { message = PasswordPolicyMessage });
 
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
                 var user = await db.ApiUsers.SingleOrDefaultAsync(item => item.Id == id, ct);
                 if (user is null) return Results.NotFound();
                 var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
                 user.PasswordHash = auth.HashPassword(user, request.Password!);
+                user.MustChangePassword = true;
                 user.UpdatedAt = DateTime.UtcNow;
                 await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
                     .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
@@ -497,19 +519,28 @@ public static class UserEndpoints
         string? username, string? password, string? roleText,
         out ApiRole role, out string? error)
     {
+        role = default;
+        error = null;
+        if (!TryValidateUsernameAndRole(username, roleText, out role, out error)) return false;
+        if (!IsValidPassword(password))
+        {
+            error = PasswordPolicyMessage;
+            return false;
+        }
+        return true;
+    }
+
+    private static bool TryValidateUsernameAndRole(
+        string? username, string? roleText, out ApiRole role, out string? error)
+    {
         var candidate = username?.Trim();
         role = default;
         error = null;
-        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length is < 3 or > 64 ||
+        if (string.IsNullOrWhiteSpace(candidate) || candidate.Length is < 6 or > 20 ||
             candidate.Any(character => !char.IsAsciiLetterOrDigit(character) &&
                 character is not ('.' or '_' or '-' or '@' or '+')))
         {
-            error = "نام کاربری باید ۳ تا ۶۴ نویسه و فقط شامل حروف/ارقام لاتین و . _ - @ + باشد.";
-            return false;
-        }
-        if (!IsValidPassword(password))
-        {
-            error = "گذرواژه باید بین ۱۲ تا ۲۵۶ نویسه باشد.";
+            error = "نام کاربری باید ۶ تا ۲۰ نویسه و فقط شامل حروف/ارقام لاتین و . _ - @ + باشد.";
             return false;
         }
         if (string.IsNullOrWhiteSpace(roleText) || roleText.Trim().Length > 64 ||
@@ -541,7 +572,9 @@ public static class UserEndpoints
     };
 
     private static bool IsValidPassword(string? password) =>
-        !string.IsNullOrEmpty(password) && password.Length is >= 12 and <= 256;
+        !string.IsNullOrEmpty(password) && password.Length is >= 8 and <= 256 &&
+        password.Any(char.IsLower) && password.Any(char.IsUpper) &&
+        password.Any(char.IsDigit) && password.Any(character => char.IsPunctuation(character) || char.IsSymbol(character));
 
     private static async Task<long?> ResolveTenantIdAsync(
         WaterMeterDbContext db, ApiRole role, string? tenantCode, CancellationToken ct)
@@ -591,6 +624,11 @@ public static class UserEndpoints
             error = "نام الزامی است؛ طول نام حداکثر ۲۰۰، شناسهٔ ملی و تلفن همراه ۳۲، استان و شهر ۱۰۰ و نشانی ۱۰۲۴ نویسه است.";
             return false;
         }
+        if (!string.IsNullOrWhiteSpace(mobilePhone) && mobilePhone.Any(character => !char.IsAsciiDigit(character)))
+        {
+            error = "شمارهٔ همراه باید فقط شامل رقم باشد.";
+            return false;
+        }
         return true;
     }
 
@@ -599,13 +637,14 @@ public static class UserEndpoints
     private static UserResponse ToResponse(ApiUser user) => new(
         user.Id, user.Username, user.RoleDefinition?.Code ?? user.Role.ToString(), user.Tenant?.Code,
         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
-        user.IsActive, user.IsPendingReview, user.IsArchived, user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
+        user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
+        user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
 
     public sealed record CreateUserRequest(
-        string? Username, string? Password, string? Role, string? TenantCode, long[]? OperatingUnitIds,
+        string? Username, string? Role, string? TenantCode, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
-        string? Province = null, string? City = null, string? Address = null);
+        string? Province = null, string? City = null, string? Address = null, bool IsActive = true);
     public sealed record UpdateUserRequest(
         string? Role, string? TenantCode, bool IsActive, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
@@ -620,7 +659,7 @@ public static class UserEndpoints
     private sealed record UserProfileResponse(string FullName, string? NationalId,
         string MobilePhone, string? Province, string? City, string? Address);
     private sealed record CurrentUserResponse(
-        long Id, string Username, string Role, string? FullName, string? NationalId,
+        long Id, string Username, string Role, bool MustChangePassword, string? FullName, string? NationalId,
         string? MobilePhone, string? Province, string? City, string? Address,
         CurrentTenantResponse? Tenant, DateTime ExpiresAt,
         IReadOnlyList<CurrentOperatingUnitResponse> OperatingUnits, long? ActiveOperatingUnitId);
@@ -629,6 +668,6 @@ public static class UserEndpoints
     private sealed record UserResponse(
         long Id, string Username, string Role, string? TenantCode, string? FullName,
         string? NationalId, string? MobilePhone, string? Province, string? City, string? Address,
-        bool IsActive, bool IsPendingReview, bool IsArchived,
+        bool IsActive, bool IsPendingReview, bool IsArchived, bool MustChangePassword,
         DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, long[] OperatingUnitIds);
 }

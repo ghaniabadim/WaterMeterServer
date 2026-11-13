@@ -372,14 +372,16 @@ public sealed class CommandApiTcpEndToEndTests
                 using var invalidLimit = await adminAuditClient.GetAsync("/api/audit/events?limit=101");
                 Assert.Equal(HttpStatusCode.BadRequest, invalidLimit.StatusCode);
 
-                var managedUsername = $"e2e-user-{Guid.NewGuid():N}";
-                const string managedPassword = "test-managed-user-password-1";
+                string managedUsername = "eu-" + Guid.NewGuid().ToString("N")[..12];
+                const string managedMobilePhone = "09123334445";
+                const string managedPassword = "Managed-Test-Password-1!";
                 using var createManagedUser = await adminAuditClient.PostAsJsonAsync("/api/v1/users", new
                 {
                     username = managedUsername,
-                    password = managedPassword,
                     role = "customer",
-                    tenantCode = "e2e-tenant"
+                    tenantCode = "e2e-tenant",
+                    fullName = "کاربر مدیریت‌شده",
+                    mobilePhone = managedMobilePhone
                 });
                 Assert.Equal(HttpStatusCode.Created, createManagedUser.StatusCode);
                 using var createdUserJson = JsonDocument.Parse(await createManagedUser.Content.ReadAsStringAsync());
@@ -390,24 +392,29 @@ public sealed class CommandApiTcpEndToEndTests
                 using var duplicateUser = await adminAuditClient.PostAsJsonAsync("/api/v1/users", new
                 {
                     username = managedUsername.ToUpperInvariant(),
-                    password = managedPassword,
                     role = "customer",
-                    tenantCode = "e2e-tenant"
+                    tenantCode = "e2e-tenant",
+                    fullName = "کاربر مدیریت‌شده",
+                    mobilePhone = managedMobilePhone
                 });
                 Assert.Equal(HttpStatusCode.Conflict, duplicateUser.StatusCode);
 
                 using var managedLogin = await adminAuditClient.PostAsJsonAsync("/api/v1/auth/login", new
                 {
                     username = managedUsername,
-                    password = managedPassword
+                    password = managedMobilePhone
                 });
                 Assert.Equal(HttpStatusCode.OK, managedLogin.StatusCode);
                 using var managedLoginJson = JsonDocument.Parse(await managedLogin.Content.ReadAsStringAsync());
                 var managedToken = managedLoginJson.RootElement.GetProperty("accessToken").GetString();
                 Assert.Equal("customer", managedLoginJson.RootElement.GetProperty("role").GetString());
+                Assert.True(managedLoginJson.RootElement.GetProperty("mustChangePassword").GetBoolean());
 
                 using var managedClient = new HttpClient { BaseAddress = new Uri(httpBase) };
                 managedClient.DefaultRequestHeaders.Authorization = new("Bearer", managedToken);
+                using (var initialPasswordChange = await managedClient.PostAsJsonAsync(
+                    "/api/v1/auth/password", new { newPassword = managedPassword }))
+                    Assert.Equal(HttpStatusCode.NoContent, initialPasswordChange.StatusCode);
                 using (var currentUser = await managedClient.GetAsync("/api/v1/auth/me"))
                 {
                     Assert.Equal(HttpStatusCode.OK, currentUser.StatusCode);
@@ -423,7 +430,7 @@ public sealed class CommandApiTcpEndToEndTests
                 using (var readerCannotListUsers = await managedClient.GetAsync("/api/v1/users"))
                     Assert.Equal(HttpStatusCode.Forbidden, readerCannotListUsers.StatusCode);
 
-                const string resetPassword = "test-managed-user-password-2";
+                const string resetPassword = "Managed-Reset-Password-2!";
                 using var resetManagedPassword = await adminAuditClient.PostAsJsonAsync(
                     $"/api/v1/users/{managedUserId}/password", new { password = resetPassword });
                 Assert.Equal(HttpStatusCode.NoContent, resetManagedPassword.StatusCode);
