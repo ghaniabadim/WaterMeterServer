@@ -35,6 +35,10 @@ EF model در `WaterMeterServer.Infrastructure/Persistence/WaterMeterDbContext.c
 
 Compose تست `Database__ApplyMigrationsOnStartup=true` دارد و روی DB خالی اجرا شده است. Compose عادی و Compose سرور مقدار پیش‌فرض `false` دارند. اگر گزینه روی startup فعال شود، برنامه migrationهای ثبت‌شده را با `MigrateAsync` اجرا می‌کند و safety check migration اولیه را اعمال می‌کند. اجرای موفق روی DB خالی، اثبات upgrade از schema عملیاتی legacy نیست؛ snapshot قابل‌اعتماد از آن schema هنوز در دسترس نیست. پیش از هر upgrade از دیتابیس موجود، baseline و تطبیق schema لازم است.
 
+### Volume تست پایدار پس از اجرای ناموفق ۱۴ نوامبر ۲۰۲۶
+
+نام پروژهٔ Compose به‌تنهایی نام volumeهای ثابت `aria-sanjesh-mdm-test-*` را عوض نمی‌کند. در تلاش اولیه برای آزمون، worker روی volume پایدار تست بالا آمد و migrationها را تا `20261114150000_RebuildUsageBucketsInTenantTimeZone` اعمال کرد؛ migration یکتایی بعدی به‌علت duplicate Tenant شکست خورد. worker و DB متوقف شدند؛ volumeها حذف یا rollback نشدند. migration بازسازی، جدول‌های daily/monthly را از hourly می‌سازد. پس از توقف clean، snapshot فیزیکی فعلی از هر سه volume در `/tmp/mdm-test-postmigration-w18n42/` گرفته شد و archiveها در پوشهٔ دسترسی 700 نگهداری می‌شوند. DB archive با PostgreSQL 17 در volume جدا restore و بالا آمد؛ نتیجهٔ کپی: آخرین migration همان `20261114150000`, تعداد Tenant برابر ۸، یک گروه کد تکراری و شمار hourly/daily/monthly برابر `0/0/0` بود. SHA-256 فایل‌ها: `postgres-data.tar.gz` برابر `9d3ce31720e4228ec96a66140aff4268a9caf3a558e44a4184f50db3b8fdd3f6`، `worker-spool.tar.gz` برابر `841830d35536aefee0fe01a9464516187927c82b554c2199b3584d1922a8b02b` و `firmware-data.tar.gz` برابر `38a7bed2aeebdc6946586f62bd7e92aa9774ddd8174a3eecc6822c648200ae35`. این snapshot وضعیت پس از migration را حفظ می‌کند و restore آن تأیید شده؛ چون پیش از migration گرفته نشده، دادهٔ قبلی daily/monthly را بازیابی نمی‌کند. تا بررسی مالک داده، از volume اصلی استفاده یا آن را reset نکنید.
+
 ## Backup و restore برای Compose محلی
 
 نمونهٔ زیر فقط برای دیتابیس محلیِ Compose عادی است. ابتدا سرویس‌ها را بالا بیاورید و سپس dump را بگیرید؛ backup را قبل از `down` تهیه کنید:
