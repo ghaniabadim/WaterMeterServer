@@ -53,6 +53,7 @@ paths:
   /api/auth/logout:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Authentication]
       summary: لغو token نشست جاری
@@ -77,6 +78,7 @@ paths:
   /api/auth/me:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Authentication]
       summary: دریافت هویت و محدودهٔ Tenant کاربر جاری
@@ -93,6 +95,7 @@ paths:
   /api/auth/profile:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Authentication]
       summary: به‌روزرسانی اطلاعات شخصی کاربر جاری
@@ -117,6 +120,7 @@ paths:
   /api/auth/password:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Authentication]
       summary: تغییر گذرواژهٔ کاربر جاری؛ در ورود نخست اجباری است
@@ -132,6 +136,7 @@ paths:
   /api/users:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Users]
       summary: فهرست صفحه‌بندی‌شدهٔ کاربران (فقط مدیر سیستم)
@@ -192,6 +197,7 @@ paths:
   /api/roles:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Roles]
       summary: فهرست نقش‌های قابل مدیریت
@@ -226,6 +232,7 @@ paths:
   /api/permissions:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Roles]
       summary: فهرست مجوزهای قابل انتساب به نقش
@@ -251,6 +258,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Roles]
       summary: ویرایش نقش و مجوزها
@@ -286,6 +294,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Users]
       summary: تغییر نقش، tenant یا وضعیت فعال‌بودن (فقط مدیر سیستم)
@@ -316,6 +325,7 @@ paths:
   /api/users/{id}/review:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Users]
       summary: تأیید یا رد ثبت‌نام عمومی
@@ -338,6 +348,7 @@ paths:
   /api/users/{id}/restore:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Users]
       summary: بازیابی کاربر آرشیوشده
@@ -357,6 +368,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Users]
       summary: بازنشانی گذرواژهٔ کاربر (فقط مدیر سیستم)
@@ -374,6 +386,7 @@ paths:
   /api/subscribers:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Subscribers]
       summary: فهرست مشترکین در محدودهٔ دسترسی
@@ -440,6 +453,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Subscribers]
       summary: جزئیات مشترک و اشتراک‌ها
@@ -486,6 +500,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Subscribers]
       summary: بازیابی مشترک بایگانی‌شده و اشتراک‌هایش
@@ -501,6 +516,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Subscribers]
       summary: افزودن اشتراک به مشترک
@@ -531,6 +547,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Subscribers]
       summary: ویرایش شماره و وضعیت اشتراک
@@ -622,6 +639,7 @@ paths:
   /api/operating-units:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [OperatingUnits]
       summary: فهرست ریشه‌ها یا فرزندان یک واحد بهره‌برداری
@@ -686,6 +704,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [OperatingUnits]
       summary: جزئیات واحد بهره‌برداری
@@ -727,6 +746,7 @@ paths:
   /api/operating-units/{id}/restore:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [OperatingUnits]
       summary: بازیابی واحد آرشیوشده
@@ -743,6 +763,7 @@ paths:
   /api/dashboard:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
@@ -783,6 +804,7 @@ paths:
   /api/meter-models:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [DeviceModels]
       summary: فهرست مدل‌های فعال کنتور و قابلیت‌های ثبت‌شده
@@ -799,6 +821,7 @@ paths:
   /api/communication-modules:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: فهرست ماژول‌های ارتباطی پشتیبانی‌شده برای کنتور الکترومغناطیسی
@@ -814,6 +837,7 @@ paths:
   /api/meters:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: فهرست صفحه‌بندی‌شدهٔ کنتورها
@@ -916,6 +940,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: جزئیات پایهٔ کنتور
@@ -957,6 +982,7 @@ paths:
   /api/meters/{serialNumber}/restore:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Meters]
       summary: بازیابی کنتور آرشیوشده
@@ -970,6 +996,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Meters]
       summary: تغییر واحد، اشتراک و موقعیت نصب
@@ -993,6 +1020,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: وضعیت جاری کنتور، شیر/پمپ/برق، آخرین telemetry، freeze و هشدارهای فعال
@@ -1009,6 +1037,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: تله‌متری خام صفحه‌بندی‌شده
@@ -1041,6 +1070,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: مصرف تجمیعی کنتور بر اساس timezone سازمان
@@ -1080,6 +1110,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: هشدارهای فعال و logهای ثبت‌شدهٔ تغییر وضعیت
@@ -1105,6 +1136,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Meters]
       summary: رویدادهای کنتور
@@ -1129,6 +1161,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Commands]
       summary: تاریخچهٔ صفحه‌بندی‌شدهٔ عملیات همان کنتور
@@ -1162,6 +1195,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Commands]
       summary: تاریخچه ۱۰۰ درخواست اخیر کنتور
@@ -1208,6 +1242,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Commands]
       summary: آخرین تنظیمات خوانده‌شده و تأییدشدهٔ کنتور
@@ -1230,6 +1265,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Commands]
       summary: جزئیات یک درخواست
@@ -1246,6 +1282,7 @@ paths:
   /api/audit/events:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Audit]
       summary: خواندن رخدادهای audit برای SystemAdministrator
@@ -1277,6 +1314,7 @@ paths:
   /api/command-catalog:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Commands]
       summary: کاتالوگ عمومی یا capabilityهای فرمان یک کنتور
@@ -1301,6 +1339,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Commands]
       summary: ایجاد فرمان هوشمند
@@ -1329,6 +1368,7 @@ paths:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Firmware]
       summary: ایجاد درخواست ارتقای firmware
@@ -1363,6 +1403,7 @@ paths:
         required: true
         schema: { type: integer, format: int64, minimum: 1 }
       - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Firmware]
       summary: وضعیت ارتقای firmware
@@ -1393,6 +1434,12 @@ components:
       required: false
       description: انتخاب Tenant جاری؛ باید یکی از Tenantهای قابل دسترس کاربر باشد. در نبود آن Tenant اصلی کاربر به‌کار می‌رود.
       schema: { type: string, maxLength: 128 }
+    OperatingUnitContext:
+      name: X-Operating-Unit-Id
+      in: header
+      required: false
+      description: انتخاب واحد بهره‌برداری فعال؛ باید در محدودهٔ مجاز کاربر و Tenant انتخاب‌شده باشد. در نبود آن، scope همهٔ واحدهای مجاز کاربر اعمال می‌شود.
+      schema: { type: integer, format: int64, minimum: 1 }
     SerialNumber:
       name: serialNumber
       in: path
