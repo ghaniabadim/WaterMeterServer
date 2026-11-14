@@ -27,7 +27,7 @@ public sealed class SubscriberOperatingUnitApiTests
         string childTenantCode = $"api-child-{suffix}";
         string foreignTenantCode = $"api-foreign-{suffix}";
         string userName = $"api-h-{suffix[..12]}";
-        const string userPassword = "Hierarchy-Updated-Password-1!";
+        const string userPassword = "Abc123!x";
         long tenantId = 0, childTenantId = 0, foreignTenantId = 0;
         long rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
         long subscriberId = 0, siblingSubscriberId = 0, paginationSubscriberId = 0, leafSubscriberId = 0,
@@ -201,17 +201,17 @@ public sealed class SubscriberOperatingUnitApiTests
             using (var weakPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
                 new { newPassword = "weakpass" }))
                 Assert.Equal(HttpStatusCode.BadRequest, weakPassword.StatusCode);
+            using (var sevenCharacterPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { newPassword = "Abc123!" }))
+                Assert.Equal(HttpStatusCode.BadRequest, sevenCharacterPassword.StatusCode);
             using (var forceChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
                 new { newPassword = userPassword }))
                 Assert.Equal(HttpStatusCode.NoContent, forceChange.StatusCode);
             using (var missingCurrentPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { newPassword = "Abcd1234!xyz" }))
+                new { newPassword = "Xyz987!q" }))
                 Assert.Equal(HttpStatusCode.Unauthorized, missingCurrentPassword.StatusCode);
-            using (var shortPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { currentPassword = userPassword, newPassword = "Abcd1234!xy" }))
-                Assert.Equal(HttpStatusCode.BadRequest, shortPassword.StatusCode);
             using (var normalPasswordChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { currentPassword = userPassword, newPassword = "Abcd1234!xyz" }))
+                new { currentPassword = userPassword, newPassword = "Xyz987!q" }))
                 Assert.Equal(HttpStatusCode.NoContent, normalPasswordChange.StatusCode);
             using (var afterForcedChange = await userClient.GetAsync("/api/v1/auth/me"))
             {

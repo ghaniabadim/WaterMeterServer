@@ -1766,13 +1766,13 @@ components:
       type: object
       required: [password]
       properties:
-        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
+        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
     PublicRegistration:
       type: object
       required: [username, password, fullName, mobilePhone, tenantCode]
       properties:
         username: { type: string, minLength: 6, maxLength: 20, pattern: '^[A-Za-z0-9._@+-]+$' }
-        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
         fullName: { type: string, minLength: 1, maxLength: 200 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         tenantCode: { type: string, minLength: 1 }
@@ -1810,7 +1810,7 @@ components:
       required: [newPassword]
       properties:
         currentPassword: { type: string, format: password, description: برای ورود عادی الزامی است؛ هنگام تغییر اجباری گذرواژهٔ اولیه لازم نیست }
-        newPassword: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        newPassword: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
     Meter:
       type: object
       required: [id, serialNumber, status, hasPendingCommands, isArchived, model]
