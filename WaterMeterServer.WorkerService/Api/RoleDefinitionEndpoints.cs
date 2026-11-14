@@ -16,6 +16,7 @@ public static class RoleDefinitionEndpoints
         "subscribers.manage", "operating-units.manage", "commands.read", "commands.write",
         "firmware.manage", "audit.read"
     ];
+    private static readonly string[] ProtectedRoleRequiredPermissions = ["roles.manage", "users.manage"];
 
     public static IEndpointRouteBuilder MapRoleDefinitionEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -76,8 +77,12 @@ public static class RoleDefinitionEndpoints
                 var code = request.Code!.Trim().ToLowerInvariant();
                 if (role.IsProtected && role.Code != code) return Results.Conflict(new { message = "کد نقش محافظت‌شده تغییر نمی‌کند." });
                 var permissions = request.Permissions is null ? role.Permissions : NormalizePermissions(request.Permissions);
-                if (role.IsProtected && !role.Permissions.Order().SequenceEqual(permissions.Order()))
-                    return Results.Conflict(new { message = "مجوزهای نقش سیستمی محافظت‌شده تغییر نمی‌کنند." });
+                if (role.IsProtected && ProtectedRoleRequiredPermissions.Any(required =>
+                        !permissions.Contains(required, StringComparer.OrdinalIgnoreCase)))
+                    return Results.Conflict(new
+                    {
+                        message = "نقش محافظت‌شده باید مجوزهای roles.manage و users.manage را حفظ کند."
+                    });
                 if (!CanGrant(ApiAccessContext.Get(http), permissions))
                     return Results.StatusCode(StatusCodes.Status403Forbidden);
                 role.Code = code;
@@ -121,9 +126,9 @@ public static class RoleDefinitionEndpoints
 
     private static bool CanGrant(WaterMeterServer.Domain.Models.ApiAccessScope scope, IEnumerable<string> permissions)
     {
-        var grants = scope.Permissions;
-        if (grants is null && scope.IsSystemAdministrator)
+        if (scope.IsSystemAdministrator)
             return true;
+        var grants = scope.Permissions;
         var available = grants ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         return permissions.All(available.Contains);
     }

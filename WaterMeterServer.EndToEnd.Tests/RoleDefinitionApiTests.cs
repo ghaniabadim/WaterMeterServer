@@ -73,6 +73,46 @@ public sealed class RoleDefinitionApiTests
                 $"/api/v1/roles/{adminRole.GetProperty("id").GetInt64()}");
             Assert.Equal(HttpStatusCode.Conflict, deleteProtectedResponse.StatusCode);
 
+            string protectedCode = adminRole.GetProperty("code").GetString()!;
+            string protectedName = adminRole.GetProperty("name").GetString()!;
+            string[] protectedPermissions = adminRole.GetProperty("permissions").EnumerateArray()
+                .Select(permission => permission.GetString()!).ToArray();
+            long protectedRoleId = adminRole.GetProperty("id").GetInt64();
+            try
+            {
+                using var editProtectedResponse = await client.PutAsJsonAsync(
+                    $"/api/v1/roles/{protectedRoleId}", new
+                    {
+                        code = protectedCode,
+                        name = "E2E editable protected role",
+                        permissions = new[] { "data.read", "users.manage", "roles.manage" }
+                    });
+                Assert.Equal(HttpStatusCode.OK, editProtectedResponse.StatusCode);
+                using var editProtectedJson = JsonDocument.Parse(await editProtectedResponse.Content.ReadAsStringAsync());
+                Assert.Equal("E2E editable protected role", editProtectedJson.RootElement.GetProperty("name").GetString());
+                Assert.Equal(3, editProtectedJson.RootElement.GetProperty("permissions").GetArrayLength());
+
+                using var removeRequiredPermissionResponse = await client.PutAsJsonAsync(
+                    $"/api/v1/roles/{protectedRoleId}", new
+                    {
+                        code = protectedCode,
+                        name = "Invalid protected role",
+                        permissions = new[] { "data.read", "roles.manage" }
+                    });
+                Assert.Equal(HttpStatusCode.Conflict, removeRequiredPermissionResponse.StatusCode);
+            }
+            finally
+            {
+                using var restoreProtectedResponse = await client.PutAsJsonAsync(
+                    $"/api/v1/roles/{protectedRoleId}", new
+                    {
+                        code = protectedCode,
+                        name = protectedName,
+                        permissions = protectedPermissions
+                    });
+                Assert.Equal(HttpStatusCode.OK, restoreProtectedResponse.StatusCode);
+            }
+
             using var updateResponse = await client.PutAsJsonAsync($"/api/v1/roles/{createdRoleId}", new
             {
                 code,

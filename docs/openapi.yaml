@@ -277,7 +277,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: نقش محافظت‌شده است و کد یا مجوزهای آن قابل تغییر نیست؛ یا کد تکراری است }
+        '409': { description: کد نقش محافظت‌شده قابل تغییر نیست، مجوزهای ضروری آن حذف شده‌اند، یا کد تکراری است }
     delete:
       tags: [Roles]
       summary: حذف نقش بدون کاربر وابسته
@@ -1793,7 +1793,7 @@ components:
         id: { type: integer, format: int64 }
         code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
         name: { type: string, maxLength: 160 }
-        isProtected: { type: boolean, description: نقش محافظت‌شده قابل حذف نیست و کد/مجوزهایش تغییر نمی‌کند؛ نام آن قابل ویرایش است }
+        isProtected: { type: boolean, description: نقش محافظت‌شده حذف یا تغییر کد داده نمی‌شود؛ نام و مجوزهایش قابل ویرایش‌اند، اما نقش مدیر باید roles.manage و users.manage را حفظ کند }
         permissions:
           type: array
           items: { type: string, maxLength: 80 }
