@@ -178,6 +178,13 @@ public sealed class RoleDefinitionApiTests
             using (var passwordChange = await user.PostAsJsonAsync("/api/v1/auth/password",
                        new { newPassword = replacementPassword }))
                 Assert.Equal(HttpStatusCode.NoContent, passwordChange.StatusCode);
+            using (var currentUserResponse = await user.GetAsync("/api/v1/auth/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, currentUserResponse.StatusCode);
+                using var currentUser = JsonDocument.Parse(await currentUserResponse.Content.ReadAsStringAsync());
+                Assert.Contains(currentUser.RootElement.GetProperty("permissions").EnumerateArray(),
+                    permission => permission.GetString() == "data.read");
+            }
             using (var initiallyAllowed = await user.GetAsync("/api/v1/meters"))
                 Assert.Equal(HttpStatusCode.OK, initiallyAllowed.StatusCode);
 
@@ -186,6 +193,12 @@ public sealed class RoleDefinitionApiTests
                 Assert.Equal(HttpStatusCode.OK, updateRole.StatusCode);
             using (var deniedAfterUpdate = await user.GetAsync("/api/v1/meters"))
                 Assert.Equal(HttpStatusCode.Forbidden, deniedAfterUpdate.StatusCode);
+            using (var currentUserResponse = await user.GetAsync("/api/v1/auth/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, currentUserResponse.StatusCode);
+                using var currentUser = JsonDocument.Parse(await currentUserResponse.Content.ReadAsStringAsync());
+                Assert.Empty(currentUser.RootElement.GetProperty("permissions").EnumerateArray());
+            }
         }
         finally
         {

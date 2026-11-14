@@ -126,6 +126,8 @@ public static class UserEndpoints
                     session.User.Id,
                     session.User.Username,
                     session.User.RoleDefinition?.Code ?? session.User.Role.ToString(),
+                    session.User.RoleDefinition?.Permissions ??
+                        ApiPermissionPolicy.LegacyPermissions(session.User.Role).Order(StringComparer.Ordinal).ToArray(),
                     session.User.MustChangePassword,
                     session.User.FullName,
                     session.User.NationalId,
@@ -755,7 +757,7 @@ public static class UserEndpoints
     private sealed record UserProfileResponse(string FullName, string? NationalId,
         string MobilePhone, string? Province, string? City, string? Address);
     private sealed record CurrentUserResponse(
-        long Id, string Username, string Role, bool MustChangePassword, string? FullName, string? NationalId,
+        long Id, string Username, string Role, string[] Permissions, bool MustChangePassword, string? FullName, string? NationalId,
         string? MobilePhone, string? Province, string? City, string? Address,
         CurrentTenantResponse? Tenant, IReadOnlyList<CurrentTenantResponse> AvailableTenants, DateTime ExpiresAt,
         IReadOnlyList<CurrentOperatingUnitResponse> OperatingUnits, long? ActiveOperatingUnitId);

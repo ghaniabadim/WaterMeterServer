@@ -1523,11 +1523,15 @@ components:
         createdAt: { type: string, format: date-time }
     CurrentUser:
       type: object
-      required: [id, username, role, expiresAt, mustChangePassword]
+      required: [id, username, role, permissions, expiresAt, mustChangePassword]
       properties:
         id: { type: integer, format: int64 }
         username: { type: string }
         role: { type: string, description: کد نقش قابل تنظیم }
+        permissions:
+          type: array
+          description: مجوزهای مؤثر نقش فعلی؛ برای نمایش منوهای مجاز استفاده شود و تغییرات نقش در درخواست بعدی اعمال می‌شود.
+          items: { type: string }
         mustChangePassword: { type: boolean }
         fullName: { type: string, nullable: true, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
