@@ -210,7 +210,7 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/RoleDefinition' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز roles.manage لازم است }
+        '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
     post:
       tags: [Roles]
       summary: ایجاد نقش
@@ -227,7 +227,7 @@ paths:
               schema: { $ref: '#/components/schemas/RoleDefinition' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز roles.manage لازم است }
+        '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
         '409': { description: کد نقش تکراری است }
   /api/permissions:
     parameters:
@@ -250,7 +250,7 @@ paths:
                     code: { type: string, enum: [data.read, data.write, users.manage, roles.manage, meters.manage, subscribers.manage, operating-units.manage, commands.read, commands.write, firmware.manage, audit.read] }
                     name: { type: string }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز roles.manage لازم است }
+        '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
   /api/roles/{id}:
     parameters:
       - name: id
@@ -275,18 +275,18 @@ paths:
               schema: { $ref: '#/components/schemas/RoleDefinition' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز roles.manage لازم است }
+        '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: نقش محافظت‌شده یا کد تکراری }
+        '409': { description: نقش محافظت‌شده است و کد یا مجوزهای آن قابل تغییر نیست؛ یا کد تکراری است }
     delete:
       tags: [Roles]
       summary: حذف نقش بدون کاربر وابسته
       responses:
         '204': { description: نقش حذف شد }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز roles.manage لازم است }
+        '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: نقش محافظت‌شده یا دارای کاربر وابسته }
+        '409': { description: نقش محافظت‌شده است یا هنوز به کاربرانی اختصاص دارد }
   /api/users/{id}:
     parameters:
       - name: id
@@ -1792,7 +1792,7 @@ components:
         id: { type: integer, format: int64 }
         code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
         name: { type: string, maxLength: 160 }
-        isProtected: { type: boolean }
+        isProtected: { type: boolean, description: نقش محافظت‌شده قابل حذف نیست و کد/مجوزهایش تغییر نمی‌کند؛ نام آن قابل ویرایش است }
         permissions:
           type: array
           items: { type: string, maxLength: 80 }

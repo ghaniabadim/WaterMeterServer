@@ -97,7 +97,7 @@
 
 ### ممیزی و سلامت
 
-- `GET /api/v1/audit/events` — مجاز برای نقش مدیریتی.
+- `GET /api/v1/audit/events` — فقط برای `SystemAdministrator` دارای مجوز `audit.read`.
 - `GET /healthz` و `GET /readyz` — عمومی؛ readiness دسترسی دیتابیس را هم بررسی می‌کند.
 
 ## قواعد پاسخ و خطا
