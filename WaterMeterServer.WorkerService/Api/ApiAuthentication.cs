@@ -60,6 +60,8 @@ public sealed class ApiAuthentication
     {
         if (string.IsNullOrWhiteSpace(username) || string.IsNullOrEmpty(password))
             throw new ArgumentException("API authentication credentials must be configured.");
+        if (password.Length is < 12 or > 256)
+            throw new ArgumentException("Bootstrap password must be between 12 and 256 characters.");
         scope.Validate();
 
         _normalizedUsername = NormalizeUsername(username);
