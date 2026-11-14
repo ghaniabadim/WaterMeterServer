@@ -1438,7 +1438,7 @@ components:
       name: X-Operating-Unit-Id
       in: header
       required: false
-      description: انتخاب واحد بهره‌برداری فعال؛ باید در محدودهٔ مجاز کاربر و Tenant انتخاب‌شده باشد. در نبود آن، scope همهٔ واحدهای مجاز کاربر اعمال می‌شود.
+      description: انتخاب واحد بهره‌برداری فعال؛ باید در محدودهٔ مجاز کاربر و Tenant انتخاب‌شده باشد و scope آن واحد و زیرواحدهای مجازش را شامل می‌شود. در نبود آن، scope همهٔ واحدهای مجاز کاربر اعمال می‌شود.
       schema: { type: integer, format: int64, minimum: 1 }
     SerialNumber:
       name: serialNumber

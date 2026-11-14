@@ -173,10 +173,16 @@ public static class ApiAccessContext
                     unit.Tenant.Status == TenantStatus.Active)
                 .Select(unit => new { unit.Id, unit.TenantId })
                 .SingleOrDefaultAsync(cancellationToken);
-            return adminUnit is null
-                ? null
-                : new ApiAccessScope(ApiRole.SystemAdministrator, adminUnit.TenantId,
-                    credentialScope.UserId, null, adminUnit.Id, credentialScope.RoleCode, credentialScope.Permissions);
+            if (adminUnit is null) return null;
+            var adminUnits = await db.OperatingUnits.AsNoTracking()
+                .Where(unit => unit.TenantId == adminUnit.TenantId && !unit.IsArchived)
+                .Select(unit => new { unit.Id, unit.ParentId })
+                .ToListAsync(cancellationToken);
+            var adminUnitScope = ExpandOperatingUnitScope(adminUnitId, adminUnits.Select(unit =>
+                (unit.Id, unit.ParentId)));
+            return new ApiAccessScope(ApiRole.SystemAdministrator, adminUnit.TenantId,
+                credentialScope.UserId, null, adminUnit.Id, credentialScope.RoleCode,
+                credentialScope.Permissions, adminUnitScope);
         }
 
         var tenants = await db.Tenants.AsNoTracking()
@@ -213,12 +219,14 @@ public static class ApiAccessContext
             if (!accessibleTenantIds.Contains(tenantId)) return null;
         }
         long[]? allowedOperatingUnitIds = null;
+        List<(long Id, long? ParentId)>? availableOperatingUnits = null;
         if (credentialScope.UserId is long userId)
         {
             var units = await db.OperatingUnits.AsNoTracking()
                 .Where(unit => accessibleTenantIds.Contains(unit.TenantId) && !unit.IsArchived)
                 .Select(unit => new { unit.Id, unit.ParentId })
                 .ToListAsync(cancellationToken);
+            availableOperatingUnits = units.Select(unit => (unit.Id, unit.ParentId)).ToList();
             var allIds = units.Select(unit => unit.Id).ToHashSet();
             var accessible = await db.ApiUserOperatingUnits.AsNoTracking()
                 .Where(assignment => assignment.ApiUserId == userId &&
@@ -250,8 +258,23 @@ public static class ApiAccessContext
                 return null;
         }
 
+        long[]? activeOperatingUnitIds = null;
+        if (activeOperatingUnitId is long activeUnitId && availableOperatingUnits is not null)
+            activeOperatingUnitIds = ExpandOperatingUnitScope(activeUnitId, availableOperatingUnits,
+                allowedOperatingUnitIds?.ToHashSet());
+        else if (activeOperatingUnitId is long selectedAdminUnitId && allowedOperatingUnitIds is null)
+        {
+            var activeUnits = await db.OperatingUnits.AsNoTracking()
+                .Where(unit => unit.TenantId == tenantId && !unit.IsArchived)
+                .Select(unit => new { unit.Id, unit.ParentId })
+                .ToListAsync(cancellationToken);
+            activeOperatingUnitIds = ExpandOperatingUnitScope(selectedAdminUnitId,
+                activeUnits.Select(unit => (unit.Id, unit.ParentId)));
+        }
+
         return new ApiAccessScope(credentialScope.Role, tenantId, credentialScope.UserId,
-            allowedOperatingUnitIds, activeOperatingUnitId, credentialScope.RoleCode, credentialScope.Permissions);
+            allowedOperatingUnitIds, activeOperatingUnitId, credentialScope.RoleCode, credentialScope.Permissions,
+            activeOperatingUnitIds);
     }
 
     public static IQueryable<Device> WithinScope(IQueryable<Device> devices, ApiAccessScope scope)
@@ -265,8 +288,11 @@ public static class ApiAccessContext
                 device.Tenant != null && device.Tenant.Status == TenantStatus.Active);
         }
 
-        if (scope.ActiveOperatingUnitId is long activeUnitId)
-            return query.Where(device => device.OperatingUnitId == activeUnitId);
+        if (scope.EffectiveOperatingUnitIds is { } activeUnitIds)
+            return activeUnitIds.Length == 0
+                ? query.Where(_ => false)
+                : query.Where(device => device.OperatingUnitId.HasValue &&
+                    activeUnitIds.Contains(device.OperatingUnitId.Value));
         if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
             return allowedUnitIds.Length == 0
                 ? query.Where(_ => false)
@@ -282,8 +308,10 @@ public static class ApiAccessContext
             unit.Tenant.Status == TenantStatus.Active);
         if (scope.TenantId is long tenantId)
             query = query.Where(unit => unit.TenantId == tenantId);
-        if (scope.ActiveOperatingUnitId is long activeUnitId)
-            query = query.Where(unit => unit.Id == activeUnitId);
+        if (scope.EffectiveOperatingUnitIds is { } activeUnitIds)
+            query = activeUnitIds.Length == 0
+                ? query.Where(_ => false)
+                : query.Where(unit => activeUnitIds.Contains(unit.Id));
         else if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
             query = allowedUnitIds.Length == 0
                 ? query.Where(_ => false)
@@ -301,8 +329,9 @@ public static class ApiAccessContext
             query = query.Where(item => item.TenantId == tenantId &&
                 item.Tenant.Status == TenantStatus.Active);
         }
-        if (scope.ActiveOperatingUnitId is long activeUnitId)
-            return query.Where(item => item.OperatingUnitId == activeUnitId);
+        if (scope.EffectiveOperatingUnitIds is { } activeUnitIds)
+            return activeUnitIds.Length == 0 ? query.Where(_ => false) :
+                query.Where(item => item.OperatingUnitId.HasValue && activeUnitIds.Contains(item.OperatingUnitId.Value));
         if (scope.AllowedOperatingUnitIds is { } allowedIds)
             return allowedIds.Length == 0 ? query.Where(_ => false) :
                 query.Where(item => item.OperatingUnitId.HasValue &&
@@ -320,8 +349,9 @@ public static class ApiAccessContext
             query = query.Where(item => item.TenantId == tenantId &&
                 item.Tenant.Status == TenantStatus.Active);
         }
-        if (scope.ActiveOperatingUnitId is long activeUnitId)
-            return query.Where(item => item.OperatingUnitId == activeUnitId);
+        if (scope.EffectiveOperatingUnitIds is { } activeUnitIds)
+            return activeUnitIds.Length == 0 ? query.Where(_ => false) :
+                query.Where(item => item.OperatingUnitId.HasValue && activeUnitIds.Contains(item.OperatingUnitId.Value));
         if (scope.AllowedOperatingUnitIds is { } allowedIds)
             return allowedIds.Length == 0 ? query.Where(_ => false) :
                 query.Where(item => item.OperatingUnitId.HasValue &&
@@ -330,7 +360,7 @@ public static class ApiAccessContext
     }
 
     public static bool CanAccessOperatingUnit(ApiAccessScope scope, long operatingUnitId) =>
-        (scope.ActiveOperatingUnitId is null || scope.ActiveOperatingUnitId == operatingUnitId) &&
+        (scope.EffectiveOperatingUnitIds is null || scope.EffectiveOperatingUnitIds.Contains(operatingUnitId)) &&
         (scope.AllowedOperatingUnitIds is null || scope.AllowedOperatingUnitIds.Contains(operatingUnitId));
 
     public static IQueryable<DeviceCommandLog> WithinScope(
@@ -346,13 +376,34 @@ public static class ApiAccessContext
                 command.Device.Tenant != null && command.Device.Tenant.Status == TenantStatus.Active);
         }
 
-        if (scope.ActiveOperatingUnitId is long activeUnitId)
-            return query.Where(command => command.Device.OperatingUnitId == activeUnitId);
+        if (scope.EffectiveOperatingUnitIds is { } activeUnitIds)
+            return activeUnitIds.Length == 0 ? query.Where(_ => false) :
+                query.Where(command => command.Device.OperatingUnitId.HasValue &&
+                    activeUnitIds.Contains(command.Device.OperatingUnitId.Value));
         if (scope.AllowedOperatingUnitIds is { } allowedUnitIds)
             return allowedUnitIds.Length == 0
                 ? query.Where(_ => false)
                 : query.Where(command => command.Device.OperatingUnitId.HasValue &&
                     allowedUnitIds.Contains(command.Device.OperatingUnitId.Value));
         return query;
+    }
+
+    private static long[] ExpandOperatingUnitScope(
+        long rootId,
+        IEnumerable<(long Id, long? ParentId)> units,
+        HashSet<long>? permittedIds = null)
+    {
+        var eligible = units.Where(unit => permittedIds is null || permittedIds.Contains(unit.Id)).ToArray();
+        var selected = new HashSet<long>();
+        if (eligible.Any(unit => unit.Id == rootId)) selected.Add(rootId);
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var unit in eligible)
+                if (unit.ParentId is long parentId && selected.Contains(parentId) && selected.Add(unit.Id))
+                    changed = true;
+        } while (changed);
+        return selected.Order().ToArray();
     }
 }

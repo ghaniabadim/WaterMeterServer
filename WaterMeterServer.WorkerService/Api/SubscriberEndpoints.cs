@@ -156,7 +156,9 @@ public static class SubscriberEndpoints
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
                     .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
                 if (subscriber is null) return Results.NotFound();
-                long? unitId = request.OperatingUnitId ?? scope.ActiveOperatingUnitId ?? subscriber.OperatingUnitId;
+                // An omitted unit preserves the subscriber's existing assignment. The active
+                // unit is a scope filter, not an implicit reassignment during edits.
+                long? unitId = request.OperatingUnitId ?? subscriber.OperatingUnitId ?? scope.ActiveOperatingUnitId;
                 if (!await IsValidUnitAsync(db, scope, subscriber.TenantId, unitId, ct))
                     return Results.BadRequest(new { message = "واحد بهره‌برداری باید فعال و در محدودهٔ دسترسی باشد." });
                 string? nationalId = Normalize(request.NationalId);
@@ -242,7 +244,7 @@ public static class SubscriberEndpoints
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
                     .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
                 if (subscriber is null) return Results.NotFound();
-                long? unitId = request.OperatingUnitId ?? scope.ActiveOperatingUnitId ?? subscriber.OperatingUnitId;
+                long? unitId = request.OperatingUnitId ?? subscriber.OperatingUnitId ?? scope.ActiveOperatingUnitId;
                 if (unitId != subscriber.OperatingUnitId ||
                     !await IsValidUnitAsync(db, scope, subscriber.TenantId, unitId, ct))
                     return Results.BadRequest(new { message = "واحد اشتراک باید با واحد مشترک برابر و در محدودهٔ دسترسی باشد." });
@@ -326,12 +328,16 @@ public static class SubscriberEndpoints
     }
 
     private static Task<bool> IsValidUnitAsync(WaterMeterDbContext db, ApiAccessScope scope,
-        long tenantId, long? unitId, CancellationToken ct) => unitId is null
-        ? Task.FromResult(scope.AllowedOperatingUnitIds is null)
-        : db.OperatingUnits.AsNoTracking().AnyAsync(unit => unit.Id == unitId &&
+        long tenantId, long? unitId, CancellationToken ct)
+    {
+        var effectiveOperatingUnitIds = scope.EffectiveOperatingUnitIds;
+        return unitId is null
+            ? Task.FromResult(scope.AllowedOperatingUnitIds is null && scope.ActiveOperatingUnitId is null)
+            : db.OperatingUnits.AsNoTracking().AnyAsync(unit => unit.Id == unitId &&
             unit.TenantId == tenantId && !unit.IsArchived &&
             (scope.AllowedOperatingUnitIds == null || scope.AllowedOperatingUnitIds.Contains(unit.Id)) &&
-            (scope.ActiveOperatingUnitId == null || scope.ActiveOperatingUnitId == unit.Id), ct);
+            (effectiveOperatingUnitIds == null || effectiveOperatingUnitIds.Contains(unit.Id)), ct);
+    }
 
     private static async Task<bool> HasDuplicateAccountsAsync(WaterMeterDbContext db, long tenantId,
         IEnumerable<string> accountNumbers, CancellationToken ct)

@@ -80,7 +80,8 @@ public static class MeterEndpoints
                     if (unit is null)
                         return Results.NotFound(new { message = "واحد بهره‌برداری در محدودهٔ دسترسی نیست." });
                 }
-                if (scope.ActiveOperatingUnitId is long activeUnitId && unit?.Id != activeUnitId ||
+                if (scope.ActiveOperatingUnitId is not null &&
+                        (unit is null || !ApiAccessContext.CanAccessOperatingUnit(scope, unit.Id)) ||
                     scope.AllowedOperatingUnitIds is { } allowedIds &&
                     (unit is null || !allowedIds.Contains(unit.Id)))
                     return Results.Forbid();
@@ -386,7 +387,9 @@ public static class MeterEndpoints
                     if (targetUnit is null)
                         return Results.NotFound(new { message = "واحد اشتراک در محدودهٔ دسترسی نیست." });
                 }
-                if (scope.ActiveOperatingUnitId is long activeUnitId && targetUnitId != activeUnitId ||
+                if (scope.ActiveOperatingUnitId is not null &&
+                        (targetUnitId is not long selectedUnitId ||
+                         !ApiAccessContext.CanAccessOperatingUnit(scope, selectedUnitId)) ||
                     scope.AllowedOperatingUnitIds is { } allowedUnits &&
                     (targetUnitId is not long scopedUnitId || !allowedUnits.Contains(scopedUnitId)))
                     return Results.Forbid();

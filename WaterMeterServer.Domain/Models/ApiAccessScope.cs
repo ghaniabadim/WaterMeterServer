@@ -15,9 +15,12 @@ public sealed record ApiAccessScope(
     long[]? AllowedOperatingUnitIds = null,
     long? ActiveOperatingUnitId = null,
     string? RoleCode = null,
-    IReadOnlySet<string>? Permissions = null)
+    IReadOnlySet<string>? Permissions = null,
+    long[]? ActiveOperatingUnitIds = null)
 {
     public bool IsSystemAdministrator => Role == ApiRole.SystemAdministrator;
+    public long[]? EffectiveOperatingUnitIds => ActiveOperatingUnitIds ??
+        (ActiveOperatingUnitId is long activeId ? [activeId] : null);
     public bool CanWrite => HasPermission("data.write") ||
         (RoleCode is null && Role is ApiRole.TenantOperator or ApiRole.SystemAdministrator);
     public bool HasPermission(string permission) =>

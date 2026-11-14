@@ -30,7 +30,7 @@ public sealed class SubscriberOperatingUnitApiTests
         const string userPassword = "Hierarchy-Updated-Password-1!";
         long tenantId = 0, childTenantId = 0, foreignTenantId = 0;
         long rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
-        long subscriberId = 0, siblingSubscriberId = 0, paginationSubscriberId = 0,
+        long subscriberId = 0, siblingSubscriberId = 0, paginationSubscriberId = 0, leafSubscriberId = 0,
             userId = 0, registeredUserId = 0;
         string registeredUsername = $"reg-{suffix[..12]}";
         const string registeredPassword = "Registration-Password-1!";
@@ -126,6 +126,8 @@ public sealed class SubscriberOperatingUnitApiTests
             siblingSubscriberId = await CreateSubscriberAsync(admin, tenantCode, siblingId, "حساب-دو");
             paginationSubscriberId = await CreateSubscriberAsync(admin, tenantCode, childId,
                 $"stable-page-{suffix}");
+            leafSubscriberId = await CreateSubscriberAsync(admin, tenantCode, leafId,
+                $"leaf-account-{suffix}");
             using (var firstPage = await admin.GetAsync(
                        $"/api/v1/subscribers?operatingUnitId={childId}&search={Uri.EscapeDataString("مشترک آزمایشی")}&limit=1&offset=0"))
             {
@@ -232,6 +234,20 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(json.RootElement.GetProperty("availableTenants").EnumerateArray(),
                     item => item.GetProperty("code").GetString() == childTenantCode);
             }
+            using (var activeParentRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/subscribers"))
+            {
+                activeParentRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
+                using var activeParentSubscribers = await userClient.SendAsync(activeParentRequest);
+                Assert.Equal(HttpStatusCode.OK, activeParentSubscribers.StatusCode);
+                Assert.Equal("3", activeParentSubscribers.Headers.GetValues("X-Total-Count").Single());
+                using var json = JsonDocument.Parse(await activeParentSubscribers.Content.ReadAsStringAsync());
+                var visibleSubscribers = json.RootElement.EnumerateArray()
+                    .Select(item => item.GetProperty("id").GetInt64()).ToArray();
+                Assert.Contains(subscriberId, visibleSubscribers);
+                Assert.Contains(paginationSubscriberId, visibleSubscribers);
+                Assert.Contains(leafSubscriberId, visibleSubscribers);
+                Assert.DoesNotContain(siblingSubscriberId, visibleSubscribers);
+            }
             using (var childContextRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
             {
                 childContextRequest.Headers.Add("X-Tenant-Code", childTenantCode);
@@ -272,9 +288,9 @@ public sealed class SubscriberOperatingUnitApiTests
             using (var subscribers = await userClient.GetAsync("/api/v1/subscribers"))
             {
                 Assert.Equal(HttpStatusCode.OK, subscribers.StatusCode);
-                Assert.Equal("2", subscribers.Headers.GetValues("X-Total-Count").Single());
+                Assert.Equal("3", subscribers.Headers.GetValues("X-Total-Count").Single());
                 using var json = JsonDocument.Parse(await subscribers.Content.ReadAsStringAsync());
-                Assert.Equal(new[] { subscriberId, paginationSubscriberId }.OrderBy(id => id).ToArray(), json.RootElement.EnumerateArray()
+                Assert.Equal(new[] { subscriberId, paginationSubscriberId, leafSubscriberId }.OrderBy(id => id).ToArray(), json.RootElement.EnumerateArray()
                     .Select(item => item.GetProperty("id").GetInt64()).ToArray());
             }
             using (var foreignSubscriber = await userClient.GetAsync($"/api/v1/subscribers/{siblingSubscriberId}"))
