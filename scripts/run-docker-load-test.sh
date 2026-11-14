@@ -1,9 +1,10 @@
 #!/bin/sh
 set -eu
 
-project=aria-sanjesh-mdm-load
+project="aria-sanjesh-mdm-load-$(date -u +%Y%m%d%H%M%S)-$$"
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
+export TEST_VOLUME_PREFIX="$project"
 resource_stats_file=$(mktemp "${TMPDIR:-/tmp}/mdm-load-resource-stats.XXXXXX")
 compose_pid=
 sampler_pid=
@@ -13,11 +14,18 @@ compose() {
 }
 
 cleanup() {
+    status=$?
+    trap - EXIT HUP INT TERM
     if [ -n "$sampler_pid" ]; then
         kill "$sampler_pid" 2>/dev/null || true
         wait "$sampler_pid" 2>/dev/null || true
     fi
+    if ! compose down --volumes --remove-orphans; then
+        printf '%s\n' "WARNING: cleanup failed for isolated Compose project $project" >&2
+        [ "$status" -ne 0 ] || status=1
+    fi
     rm -f "$resource_stats_file"
+    exit "$status"
 }
 trap cleanup EXIT
 trap 'exit 129' HUP

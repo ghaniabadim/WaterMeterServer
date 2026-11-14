@@ -37,8 +37,8 @@ services:
 
 volumes:
   mdm-test-postgres-data:
-    name: aria-sanjesh-mdm-load-postgres-data
+    name: ${TEST_VOLUME_PREFIX:-${COMPOSE_PROJECT_NAME:-aria-sanjesh-mdm-load}}-postgres-data
   mdm-test-worker-spool:
-    name: aria-sanjesh-mdm-load-worker-spool
+    name: ${TEST_VOLUME_PREFIX:-${COMPOSE_PROJECT_NAME:-aria-sanjesh-mdm-load}}-worker-spool
   mdm-test-firmware-data:
-    name: aria-sanjesh-mdm-load-firmware-data
+    name: ${TEST_VOLUME_PREFIX:-${COMPOSE_PROJECT_NAME:-aria-sanjesh-mdm-load}}-firmware-data
