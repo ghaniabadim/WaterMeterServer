@@ -223,7 +223,7 @@ paths:
             schema: { $ref: '#/components/schemas/CreateApiUser' }
       responses:
         '201':
-          description: کاربر ساخته شد؛ گذرواژه و hash در پاسخ نیست
+          description: کاربر ساخته شد؛ رمز تصادفی فقط یک‌بار در initialPassword برگردانده می‌شود و باید امن تحویل داده شود. در فهرست و پاسخ‌های بعدی افشا نمی‌شود.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ApiUser' }
