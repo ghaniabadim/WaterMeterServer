@@ -505,6 +505,7 @@ public sealed class MeterApiTests
                     .GetProperty("description").GetString());
             }
 
+            string readerInitialPassword;
             using (var createReader = await admin.PostAsJsonAsync("/api/v1/users", new
             {
                 username = readerName, role = "customer",
@@ -515,10 +516,11 @@ public sealed class MeterApiTests
                 Assert.Equal(HttpStatusCode.Created, createReader.StatusCode);
                 using var json = JsonDocument.Parse(await createReader.Content.ReadAsStringAsync());
                 userId = json.RootElement.GetProperty("id").GetInt64();
+                readerInitialPassword = json.RootElement.GetProperty("initialPassword").GetString()!;
             }
 
             using var reader = new HttpClient { BaseAddress = new Uri(httpBase) };
-            await LoginAsync(reader, readerName, readerMobilePhone);
+            await LoginAsync(reader, readerName, readerInitialPassword);
             using (var initialPasswordChange = await reader.PostAsJsonAsync(
                 "/api/v1/auth/password", new { newPassword = readerPassword }))
                 Assert.Equal(HttpStatusCode.NoContent, initialPasswordChange.StatusCode);

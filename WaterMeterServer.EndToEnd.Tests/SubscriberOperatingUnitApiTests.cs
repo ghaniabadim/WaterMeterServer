@@ -163,16 +163,19 @@ public sealed class SubscriberOperatingUnitApiTests
                 city = "تهران", address = "نشانی آزمایشی", isActive = true
             });
             Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
+            string initialPassword;
             using (var json = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
             {
                 userId = json.RootElement.GetProperty("id").GetInt64();
                 Assert.True(json.RootElement.GetProperty("mustChangePassword").GetBoolean());
                 Assert.True(json.RootElement.GetProperty("isActive").GetBoolean());
+                initialPassword = json.RootElement.GetProperty("initialPassword").GetString()!;
+                Assert.NotEqual("09121112222", initialPassword);
             }
 
             using var userClient = new HttpClient { BaseAddress = new Uri(httpBase) };
             using var userLogin = await userClient.PostAsJsonAsync("/api/v1/auth/login",
-                new { username = userName, password = "09121112222" });
+                new { username = userName, password = initialPassword });
             Assert.Equal(HttpStatusCode.OK, userLogin.StatusCode);
             string secondaryToken;
             using (var json = JsonDocument.Parse(await userLogin.Content.ReadAsStringAsync()))
@@ -183,7 +186,7 @@ public sealed class SubscriberOperatingUnitApiTests
             }
             using var secondaryUserClient = new HttpClient { BaseAddress = new Uri(httpBase) };
             using (var secondaryLogin = await secondaryUserClient.PostAsJsonAsync("/api/v1/auth/login",
-                new { username = userName, password = "09121112222" }))
+                new { username = userName, password = initialPassword }))
             {
                 Assert.Equal(HttpStatusCode.OK, secondaryLogin.StatusCode);
                 using var json = JsonDocument.Parse(await secondaryLogin.Content.ReadAsStringAsync());

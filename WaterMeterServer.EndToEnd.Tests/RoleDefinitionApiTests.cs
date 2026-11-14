@@ -161,12 +161,34 @@ public sealed class RoleDefinitionApiTests
                 isActive = true
             });
             Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
+            string initialPassword;
             using (var body = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
+            {
                 userId = body.RootElement.GetProperty("id").GetInt64();
+                initialPassword = body.RootElement.GetProperty("initialPassword").GetString()!;
+                Assert.NotEqual(mobilePhone, initialPassword);
+                Assert.InRange(initialPassword.Length, 8, 256);
+                Assert.Contains(initialPassword, char.IsLower);
+                Assert.Contains(initialPassword, char.IsUpper);
+                Assert.Contains(initialPassword, char.IsDigit);
+                Assert.Contains(initialPassword, character => char.IsPunctuation(character) || char.IsSymbol(character));
+                using var usersResponse = await admin.GetAsync($"/api/v1/users?search={Uri.EscapeDataString(username)}");
+                Assert.Equal(HttpStatusCode.OK, usersResponse.StatusCode);
+                using var usersJson = JsonDocument.Parse(await usersResponse.Content.ReadAsStringAsync());
+                var listedUser = Assert.Single(usersJson.RootElement.EnumerateArray());
+                Assert.False(listedUser.TryGetProperty("initialPassword", out var listedPassword) &&
+                    listedPassword.GetString() == initialPassword);
+                using var login = await admin.PostAsJsonAsync("/api/v1/auth/login",
+                    new { username, password = mobilePhone });
+                Assert.Equal(HttpStatusCode.Unauthorized, login.StatusCode);
+                using var successfulLogin = await admin.PostAsJsonAsync("/api/v1/auth/login",
+                    new { username, password = initialPassword });
+                Assert.Equal(HttpStatusCode.OK, successfulLogin.StatusCode);
+            }
 
             using var user = new HttpClient { BaseAddress = new Uri(baseUrl) };
             using (var login = await user.PostAsJsonAsync("/api/v1/auth/login",
-                       new { username, password = mobilePhone }))
+                       new { username, password = initialPassword }))
             {
                 Assert.Equal(HttpStatusCode.OK, login.StatusCode);
                 using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
@@ -292,11 +314,16 @@ public sealed class RoleDefinitionApiTests
                 isActive = true
             });
             Assert.Equal(HttpStatusCode.Created, createUser.StatusCode);
+            string initialPassword;
             using (var body = JsonDocument.Parse(await createUser.Content.ReadAsStringAsync()))
+            {
                 userId = body.RootElement.GetProperty("id").GetInt64();
+                initialPassword = body.RootElement.GetProperty("initialPassword").GetString()!;
+                Assert.NotEqual(mobilePhone, initialPassword);
+            }
 
             using var user = new HttpClient { BaseAddress = new Uri(baseUrl) };
-            using (var login = await user.PostAsJsonAsync("/api/v1/auth/login", new { username, password = mobilePhone }))
+            using (var login = await user.PostAsJsonAsync("/api/v1/auth/login", new { username, password = initialPassword }))
             {
                 Assert.Equal(HttpStatusCode.OK, login.StatusCode);
                 using var body = JsonDocument.Parse(await login.Content.ReadAsStringAsync());

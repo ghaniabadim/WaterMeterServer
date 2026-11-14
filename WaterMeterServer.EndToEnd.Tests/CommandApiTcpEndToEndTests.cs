@@ -375,6 +375,7 @@ public sealed class CommandApiTcpEndToEndTests
                 string managedUsername = "eu-" + Guid.NewGuid().ToString("N")[..12];
                 const string managedMobilePhone = "09123334445";
                 const string managedPassword = "Managed-Test-Password-1!";
+                string managedInitialPassword;
                 using var createManagedUser = await adminAuditClient.PostAsJsonAsync("/api/v1/users", new
                 {
                     username = managedUsername,
@@ -386,6 +387,8 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(HttpStatusCode.Created, createManagedUser.StatusCode);
                 using var createdUserJson = JsonDocument.Parse(await createManagedUser.Content.ReadAsStringAsync());
                 managedUserId = createdUserJson.RootElement.GetProperty("id").GetInt64();
+                managedInitialPassword = createdUserJson.RootElement.GetProperty("initialPassword").GetString()!;
+                Assert.NotEqual(managedMobilePhone, managedInitialPassword);
                 Assert.False(createdUserJson.RootElement.TryGetProperty("password", out _));
                 Assert.False(createdUserJson.RootElement.TryGetProperty("passwordHash", out _));
 
@@ -402,7 +405,7 @@ public sealed class CommandApiTcpEndToEndTests
                 using var managedLogin = await adminAuditClient.PostAsJsonAsync("/api/v1/auth/login", new
                 {
                     username = managedUsername,
-                    password = managedMobilePhone
+                    password = managedInitialPassword
                 });
                 Assert.Equal(HttpStatusCode.OK, managedLogin.StatusCode);
                 using var managedLoginJson = JsonDocument.Parse(await managedLogin.Content.ReadAsStringAsync());

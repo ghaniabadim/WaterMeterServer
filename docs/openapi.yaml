@@ -1704,6 +1704,7 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
         lastLoginAt: { type: string, format: date-time, nullable: true }
+        initialPassword: { type: string, nullable: true, readOnly: true, description: فقط در پاسخ یک‌بارهٔ ساخت کاربر برگردانده می‌شود؛ در فهرست و پاسخ‌های بعدی null است و باید فوراً به کاربر تحویل و سپس دور ریخته شود }
         operatingUnitIds:
           type: array
           items: { type: integer, format: int64 }
@@ -1720,7 +1721,7 @@ components:
         tenantCode: { type: string, nullable: true, description: برای نقش‌های tenant الزامی است؛ مدیر سامانه باید null باشد }
         fullName: { type: string, minLength: 1, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
-        mobilePhone: { type: string, minLength: 1, maxLength: 32, description: گذرواژهٔ اولیهٔ حساب از این شماره تنظیم می‌شود و در ورود اول باید تغییر کند }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }

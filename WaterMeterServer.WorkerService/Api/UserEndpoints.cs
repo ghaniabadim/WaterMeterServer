@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using System.Data;
+using System.Security.Cryptography;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Models;
 using WaterMeterServer.Infrastructure.Logging;
@@ -319,6 +320,7 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
 
                 var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
+                string initialPassword = GenerateInitialPassword();
                 var user = new ApiUser
                 {
                     Username = username,
@@ -346,7 +348,7 @@ public static class UserEndpoints
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
-                user.PasswordHash = auth.HashPassword(user, request.MobilePhone!.Trim());
+                user.PasswordHash = auth.HashPassword(user, initialPassword);
                 db.ApiUsers.Add(user);
                 try
                 {
@@ -362,7 +364,7 @@ public static class UserEndpoints
                         new { userId = user.Id, role = roleDefinition.Code, tenantId }, ct);
                 await db.ApiUserTenants.Where(item => item.ApiUserId == user.Id)
                     .Include(item => item.Tenant).LoadAsync(ct);
-                return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user));
+                return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user, initialPassword));
             });
 
             api.MapPut("/users/{id:long}", async (
@@ -729,14 +731,37 @@ public static class UserEndpoints
 
     private static string? Normalize(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-    private static UserResponse ToResponse(ApiUser user) => new(
+    private static UserResponse ToResponse(ApiUser user, string? initialPassword = null) => new(
         user.Id, user.Username, user.RoleDefinition?.Code ?? user.Role.ToString(), user.Tenant?.Code,
         user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
         user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
         user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
         user.TenantAssignments.Select(assignment => assignment.Tenant?.Code).Where(code => code is not null)
             .Select(code => code!).OrderBy(code => code).ToArray(),
-        user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray());
+        user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray(),
+        initialPassword);
+
+    private static string GenerateInitialPassword()
+    {
+        const string lower = "abcdefghijklmnopqrstuvwxyz";
+        const string upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const string digits = "0123456789";
+        const string symbols = "!#$%&()*+,-.:=?@[]^_{}~";
+        string alphabet = lower + upper + digits + symbols;
+        var password = new char[32];
+        password[0] = lower[RandomNumberGenerator.GetInt32(lower.Length)];
+        password[1] = upper[RandomNumberGenerator.GetInt32(upper.Length)];
+        password[2] = digits[RandomNumberGenerator.GetInt32(digits.Length)];
+        password[3] = symbols[RandomNumberGenerator.GetInt32(symbols.Length)];
+        for (int index = 4; index < password.Length; index++)
+            password[index] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+        for (int index = password.Length - 1; index > 0; index--)
+        {
+            int swapIndex = RandomNumberGenerator.GetInt32(index + 1);
+            (password[index], password[swapIndex]) = (password[swapIndex], password[index]);
+        }
+        return new string(password);
+    }
 
     public sealed record CreateUserRequest(
         string? Username, string? Role, string? TenantCode, long[]? OperatingUnitIds,
@@ -768,5 +793,5 @@ public static class UserEndpoints
         string? NationalId, string? MobilePhone, string? Province, string? City, string? Address,
         bool IsActive, bool IsPendingReview, bool IsArchived, bool MustChangePassword,
         DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, string[] TenantCodes,
-        long[] OperatingUnitIds);
+        long[] OperatingUnitIds, string? InitialPassword = null);
 }
