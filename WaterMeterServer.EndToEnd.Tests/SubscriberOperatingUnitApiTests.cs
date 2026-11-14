@@ -32,6 +32,7 @@ public sealed class SubscriberOperatingUnitApiTests
         long rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
         long subscriberId = 0, siblingSubscriberId = 0, paginationSubscriberId = 0, leafSubscriberId = 0,
             userId = 0, registeredUserId = 0;
+        var meterSerials = new[] { MakeTestSerial(suffix, 0), MakeTestSerial(suffix, 1), MakeTestSerial(suffix, 2) };
         string registeredUsername = $"reg-{suffix[..12]}";
         const string registeredPassword = "Registration-Password-1!";
 
@@ -87,6 +88,9 @@ public sealed class SubscriberOperatingUnitApiTests
             siblingId = await CreateUnitAsync(admin, tenantCode, "ناحیهٔ دو", rootId);
             leafId = await CreateUnitAsync(admin, tenantCode, "زیرواحد", childId);
             archiveUnitId = await CreateUnitAsync(admin, tenantCode, $"آرشیو-{suffix}", rootId);
+            await CreateMeterAsync(admin, tenantCode, childId, meterSerials[0]);
+            await CreateMeterAsync(admin, tenantCode, leafId, meterSerials[1]);
+            await CreateMeterAsync(admin, tenantCode, siblingId, meterSerials[2]);
 
             using (var filteredUnits = await admin.GetAsync(
                        $"/api/v1/operating-units?search={Uri.EscapeDataString(suffix)}&province=تهران&city=تهران"))
@@ -248,6 +252,19 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(leafSubscriberId, visibleSubscribers);
                 Assert.DoesNotContain(siblingSubscriberId, visibleSubscribers);
             }
+            using (var activeMeterRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/meters?limit=200"))
+            {
+                activeMeterRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
+                using var activeMeters = await userClient.SendAsync(activeMeterRequest);
+                Assert.Equal(HttpStatusCode.OK, activeMeters.StatusCode);
+                using var json = JsonDocument.Parse(await activeMeters.Content.ReadAsStringAsync());
+                Assert.Equal(2, json.RootElement.GetProperty("total").GetInt32());
+                var visibleSerials = json.RootElement.GetProperty("items").EnumerateArray()
+                    .Select(item => item.GetProperty("serialNumber").GetString()).ToArray();
+                Assert.Contains(meterSerials[0], visibleSerials);
+                Assert.Contains(meterSerials[1], visibleSerials);
+                Assert.DoesNotContain(meterSerials[2], visibleSerials);
+            }
             using (var childContextRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
             {
                 childContextRequest.Headers.Add("X-Tenant-Code", childTenantCode);
@@ -397,6 +414,7 @@ public sealed class SubscriberOperatingUnitApiTests
             await cleanup.ApiUserSessions.Where(item => item.User.Username == registeredUsername).ExecuteDeleteAsync();
             await cleanup.ApiUsers.Where(item => item.Username == userName).ExecuteDeleteAsync();
             await cleanup.ApiUsers.Where(item => item.Username == registeredUsername).ExecuteDeleteAsync();
+            await cleanup.Devices.Where(item => meterSerials.Contains(item.SerialNumber)).ExecuteDeleteAsync();
             await cleanup.Subscriptions.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             await cleanup.Subscribers.Where(item => item.TenantId == tenantId).ExecuteDeleteAsync();
             var unitIds = await cleanup.OperatingUnits.Where(item => item.TenantId == tenantId)
@@ -439,6 +457,23 @@ public sealed class SubscriberOperatingUnitApiTests
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         return json.RootElement.GetProperty("id").GetInt64();
+    }
+
+    private static async Task CreateMeterAsync(HttpClient admin, string tenantCode, long operatingUnitId,
+        string serialNumber)
+    {
+        using var response = await admin.PostAsJsonAsync("/api/v1/meters", new
+        {
+            serialNumber, tenantCode, operatingUnitId, modelCode = "electromagnetic-generic-v03"
+        });
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
+    private static string MakeTestSerial(string suffix, int index)
+    {
+        string digits = new(suffix.Where(char.IsDigit).ToArray());
+        digits = digits.PadLeft(10, '0');
+        return $"9{digits[^10..]}{index}";
     }
 
     private static string RequiredEnvironment(string name) =>
