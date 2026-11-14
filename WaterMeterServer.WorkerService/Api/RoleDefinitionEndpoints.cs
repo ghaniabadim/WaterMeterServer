@@ -16,8 +16,6 @@ public static class RoleDefinitionEndpoints
         "subscribers.manage", "operating-units.manage", "commands.read", "commands.write",
         "firmware.manage", "audit.read"
     ];
-    private static readonly string[] ProtectedRoleRequiredPermissions = ["roles.manage", "users.manage"];
-
     public static IEndpointRouteBuilder MapRoleDefinitionEndpoints(this IEndpointRouteBuilder endpoints)
     {
         foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
@@ -77,11 +75,11 @@ public static class RoleDefinitionEndpoints
                 var code = request.Code!.Trim().ToLowerInvariant();
                 if (role.IsProtected && role.Code != code) return Results.Conflict(new { message = "کد نقش محافظت‌شده تغییر نمی‌کند." });
                 var permissions = request.Permissions is null ? role.Permissions : NormalizePermissions(request.Permissions);
-                if (role.IsProtected && ProtectedRoleRequiredPermissions.Any(required =>
-                        !permissions.Contains(required, StringComparer.OrdinalIgnoreCase)))
+                if (role.IsProtected && !new HashSet<string>(role.Permissions, StringComparer.OrdinalIgnoreCase)
+                        .SetEquals(permissions))
                     return Results.Conflict(new
                     {
-                        message = "نقش محافظت‌شده باید مجوزهای roles.manage و users.manage را حفظ کند."
+                        message = "مجوزهای نقش محافظت‌شده قابل تغییر نیستند."
                     });
                 if (!CanGrant(ApiAccessContext.Get(http), permissions))
                     return Results.StatusCode(StatusCodes.Status403Forbidden);

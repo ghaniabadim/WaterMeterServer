@@ -242,12 +242,13 @@ public static class UserEndpoints
                 string? search, string? role, bool? isActive, bool? pendingReview, bool? archived,
                 CancellationToken ct) =>
             {
-                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 int pageSize = limit ?? 100;
                 int pageOffset = offset ?? 0;
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
-                var usersQuery = db.ApiUsers.AsNoTracking();
+                var usersQuery = WithinUserManagementScope(db.ApiUsers.AsNoTracking(), managementScope);
                 usersQuery = usersQuery.Where(user => user.IsArchived == (archived ?? false));
                 if (isActive is bool active) usersQuery = usersQuery.Where(user => user.IsActive == active);
                 if (pendingReview is bool pending) usersQuery = usersQuery.Where(user => user.IsPendingReview == pending);
@@ -290,7 +291,8 @@ public static class UserEndpoints
                 HttpContext http, CreateUserRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
             {
-                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
                         request.Province, request.City, request.Address, requireFullName: true,
                         requireMobilePhone: true, out var profileError))
@@ -299,6 +301,8 @@ public static class UserEndpoints
                     return Results.BadRequest(new { message = error });
                 var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, legacyRole, ct);
                 if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                if (!CanAssignManagedRole(managementScope, roleDefinition))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var role = ToLegacyRole(roleDefinition.Code, legacyRole);
 
                 string username = request.Username!.Trim();
@@ -314,10 +318,14 @@ public static class UserEndpoints
                 var tenantIds = await ResolveTenantIdsAsync(db, role, request.TenantCode, request.TenantCodes, ct);
                 if (tenantIds is null)
                     return Results.BadRequest(new { message = "فهرست tenantها باید فعال، یکتا و شامل tenant اصلی باشد." });
+                if (!IsTenantAssignmentWithinScope(managementScope, tenantIds))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
                     db, role, tenantIds, request.OperatingUnitIds, ct);
                 if (operatingUnitIds is null)
                     return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
+                if (!IsOperatingUnitAssignmentWithinScope(managementScope, operatingUnitIds, requireAtLeastOne: true))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
 
                 var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
                 string initialPassword = GenerateInitialPassword();
@@ -371,7 +379,8 @@ public static class UserEndpoints
                 HttpContext http, long id, UpdateUserRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
             {
-                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
                         request.Province, request.City, request.Address, requireFullName: false,
                         requireMobilePhone: false, out var profileError))
@@ -383,11 +392,15 @@ public static class UserEndpoints
                     IsolationLevel.Serializable, ct);
                 var user = await db.ApiUsers.Include(item => item.Tenant)
                     .Include(item => item.TenantAssignments).ThenInclude(item => item.Tenant)
+                    .Include(item => item.OperatingUnitAssignments)
                     .Include(item => item.RoleDefinition)
+                    .AsSplitQuery()
                     .SingleOrDefaultAsync(item => item.Id == id, ct);
-                if (user is null) return Results.NotFound();
+                if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
                 var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, requestedLegacyRole, ct);
                 if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                if (!CanAssignManagedRole(managementScope, roleDefinition))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var role = ToLegacyRole(roleDefinition.Code, requestedLegacyRole);
 
                 long? tenantId = await ResolveTenantIdAsync(db, role, request.TenantCode, ct);
@@ -403,10 +416,14 @@ public static class UserEndpoints
                 var tenantIds = await ResolveTenantIdsAsync(db, role, request.TenantCode, tenantCodes, ct);
                 if (tenantIds is null)
                     return Results.BadRequest(new { message = "فهرست tenantها باید فعال، یکتا و شامل tenant اصلی باشد." });
+                if (!IsTenantAssignmentWithinScope(managementScope, tenantIds))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var operatingUnitIds = await ResolveOperatingUnitIdsAsync(
                     db, role, tenantIds, request.OperatingUnitIds, ct);
                 if (operatingUnitIds is null)
                     return Results.BadRequest(new { message = "واحدهای بهره‌برداری باید فعال و متعلق به tenant کاربر باشند." });
+                if (!IsOperatingUnitAssignmentWithinScope(managementScope, operatingUnitIds, requireAtLeastOne: true))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
 
                 bool removesSystemAdmin = user.IsActive && user.Role == ApiRole.SystemAdministrator &&
                     (!request.IsActive || role != ApiRole.SystemAdministrator);
@@ -425,6 +442,9 @@ public static class UserEndpoints
                 if (request.City is not null) user.City = Normalize(request.City);
                 if (request.Address is not null) user.Address = Normalize(request.Address);
                 user.UpdatedAt = DateTime.UtcNow;
+                foreach (var assignment in user.OperatingUnitAssignments.ToArray())
+                    db.Entry(assignment).State = EntityState.Detached;
+                user.OperatingUnitAssignments.Clear();
                 await db.ApiUserOperatingUnits.Where(assignment => assignment.ApiUserId == id)
                     .ExecuteDeleteAsync(ct);
                 var desiredTenantIds = tenantIds.ToHashSet();
@@ -461,15 +481,18 @@ public static class UserEndpoints
                 HttpContext http, long id, ReviewUserRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
             {
-                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 bool approve = string.Equals(request.Decision, "approve", StringComparison.OrdinalIgnoreCase);
                 bool reject = string.Equals(request.Decision, "reject", StringComparison.OrdinalIgnoreCase);
                 if (!approve && !reject)
                     return Results.BadRequest(new { message = "Decision باید approve یا reject باشد." });
                 var user = await db.ApiUsers.Include(item => item.RoleDefinition).Include(item => item.Tenant)
+                    .Include(item => item.TenantAssignments)
                     .Include(item => item.OperatingUnitAssignments)
+                    .AsSplitQuery()
                     .SingleOrDefaultAsync(item => item.Id == id, ct);
-                if (user is null) return Results.NotFound();
+                if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
                 if (!user.IsPendingReview || user.IsArchived)
                     return Results.Conflict(new { message = "این کاربر در انتظار بررسی نیست یا آرشیو شده است." });
                 if (reject)
@@ -488,6 +511,8 @@ public static class UserEndpoints
                     Enum.IsDefined(parsedRole) ? parsedRole : ApiRole.TenantReader;
                 var roleDefinition = await ResolveRoleDefinitionAsync(db, request.Role, requestedLegacyRole, ct);
                 if (roleDefinition is null) return Results.BadRequest(new { message = "نقش کاربر معتبر نیست." });
+                if (!CanAssignManagedRole(managementScope, roleDefinition))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var roleValue = ToLegacyRole(roleDefinition.Code, requestedLegacyRole);
                 if (roleValue == ApiRole.SystemAdministrator)
                     return Results.BadRequest(new { message = "ثبت‌نام عمومی را نمی‌توان به مدیر سامانه ارتقا داد." });
@@ -497,11 +522,16 @@ public static class UserEndpoints
                 var unitIds = await ResolveOperatingUnitIdsAsync(db, roleValue, [user.TenantId!.Value],
                     request.OperatingUnitIds ?? Array.Empty<long>(), ct);
                 if (unitIds is null) return Results.BadRequest(new { message = "واحدهای بهره‌برداری نامعتبرند." });
+                if (!IsOperatingUnitAssignmentWithinScope(managementScope, unitIds, requireAtLeastOne: true))
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
                 user.Role = roleValue;
                 user.RoleDefinitionId = roleDefinition.Id;
                 user.IsPendingReview = false;
                 user.IsActive = true;
                 user.UpdatedAt = DateTime.UtcNow;
+                foreach (var assignment in user.OperatingUnitAssignments.ToArray())
+                    db.Entry(assignment).State = EntityState.Detached;
+                user.OperatingUnitAssignments.Clear();
                 await db.ApiUserOperatingUnits.Where(item => item.ApiUserId == id).ExecuteDeleteAsync(ct);
                 user.OperatingUnitAssignments = unitIds.Select(unitId => new ApiUserOperatingUnit
                     { ApiUserId = id, OperatingUnitId = unitId }).ToList();
@@ -521,13 +551,17 @@ public static class UserEndpoints
                 HttpContext http, long id, ChangeUserPasswordRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
             {
-                if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
+                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!IsValidPassword(request.Password))
                     return Results.BadRequest(new { message = PasswordPolicyMessage });
 
                 await using var transaction = await db.Database.BeginTransactionAsync(ct);
-                var user = await db.ApiUsers.SingleOrDefaultAsync(item => item.Id == id, ct);
-                if (user is null) return Results.NotFound();
+                var user = await db.ApiUsers.Include(item => item.TenantAssignments)
+                    .Include(item => item.OperatingUnitAssignments)
+                    .AsSplitQuery()
+                    .SingleOrDefaultAsync(item => item.Id == id, ct);
+                if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
                 var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
                 user.PasswordHash = auth.HashPassword(user, request.Password!);
                 user.MustChangePassword = true;
@@ -547,15 +581,94 @@ public static class UserEndpoints
         return endpoints;
     }
 
-    private static bool IsSystemAdministrator(HttpContext http) =>
-        ApiAccessContext.Get(http) is { IsSystemAdministrator: true } scope && scope.HasPermission("users.manage");
+    private static bool CanManageUsers(ApiAccessScope scope) => scope.HasPermission("users.manage") &&
+        (scope.IsSystemAdministrator || scope.UserId is not null && scope.TenantId is not null);
+
+    private static async Task<UserManagementScope?> ResolveUserManagementScopeAsync(
+        HttpContext http, WaterMeterDbContext db, CancellationToken ct)
+    {
+        var accessScope = ApiAccessContext.Get(http);
+        if (!CanManageUsers(accessScope)) return null;
+        if (accessScope.IsSystemAdministrator)
+            return new UserManagementScope(accessScope, Array.Empty<long>(), Array.Empty<long>());
+        if (accessScope.TenantId is not long tenantId) return null;
+
+        var tenants = await db.Tenants.AsNoTracking()
+            .Where(tenant => tenant.Status == TenantStatus.Active)
+            .Select(tenant => new { tenant.Id, tenant.ParentId })
+            .ToListAsync(ct);
+        var managedTenantIds = tenants.Where(tenant => tenant.Id == tenantId)
+            .Select(tenant => tenant.Id).ToHashSet();
+        if (managedTenantIds.Count == 0) return null;
+        bool expanded;
+        do
+        {
+            expanded = false;
+            foreach (var tenant in tenants)
+                if (tenant.ParentId is long parentId && managedTenantIds.Contains(parentId) &&
+                    managedTenantIds.Add(tenant.Id)) expanded = true;
+        } while (expanded);
+
+        var requestedUnitIds = accessScope.AllowedOperatingUnitIds ?? Array.Empty<long>();
+        var managedOperatingUnitIds = requestedUnitIds.Length == 0
+            ? Array.Empty<long>()
+            : await db.OperatingUnits.AsNoTracking()
+                .Where(unit => requestedUnitIds.Contains(unit.Id) &&
+                    managedTenantIds.Contains(unit.TenantId) && !unit.IsArchived)
+                .Select(unit => unit.Id)
+                .ToArrayAsync(ct);
+        return new UserManagementScope(accessScope, managedTenantIds.ToArray(), managedOperatingUnitIds);
+    }
+
+    private static IQueryable<ApiUser> WithinUserManagementScope(
+        IQueryable<ApiUser> users, UserManagementScope scope)
+    {
+        if (scope.AccessScope.IsSystemAdministrator) return users;
+        if (scope.TenantIds.Length == 0) return users.Where(_ => false);
+        return users.Where(user => user.TenantId.HasValue && scope.TenantIds.Contains(user.TenantId.Value) &&
+            !user.TenantAssignments.Any(assignment => !scope.TenantIds.Contains(assignment.TenantId)) &&
+            ((user.IsPendingReview && !user.OperatingUnitAssignments.Any()) ||
+             (user.OperatingUnitAssignments.Any() && !user.OperatingUnitAssignments.Any(assignment =>
+                 !scope.OperatingUnitIds.Contains(assignment.OperatingUnitId)))));
+    }
+
+    private static bool IsUserWithinManagementScope(ApiUser user, UserManagementScope scope)
+    {
+        if (scope.AccessScope.IsSystemAdministrator) return true;
+        if (user.TenantId is not long tenantId || !scope.TenantIds.Contains(tenantId) ||
+            user.TenantAssignments.Any(assignment => !scope.TenantIds.Contains(assignment.TenantId)))
+            return false;
+        if (user.IsPendingReview && user.OperatingUnitAssignments.Count == 0) return true;
+        return user.OperatingUnitAssignments.Count > 0 &&
+            user.OperatingUnitAssignments.All(assignment =>
+                scope.OperatingUnitIds.Contains(assignment.OperatingUnitId));
+    }
+
+    private static bool IsTenantAssignmentWithinScope(UserManagementScope scope, long[] tenantIds) =>
+        scope.AccessScope.IsSystemAdministrator || tenantIds.Length > 0 &&
+            tenantIds.All(scope.TenantIds.Contains);
+
+    private static bool IsOperatingUnitAssignmentWithinScope(
+        UserManagementScope scope, long[] operatingUnitIds, bool requireAtLeastOne) =>
+        scope.AccessScope.IsSystemAdministrator ||
+        (!requireAtLeastOne || operatingUnitIds.Length > 0) &&
+        operatingUnitIds.All(scope.OperatingUnitIds.Contains);
+
+    private static bool CanAssignManagedRole(UserManagementScope scope, RoleDefinition role) =>
+        scope.AccessScope.IsSystemAdministrator ||
+        !role.IsProtected && role.Code != "admin" &&
+        role.Permissions.All(scope.AccessScope.HasPermission);
 
     private static async Task<IResult> SetUserArchivedAsync(HttpContext http, long id, bool archived,
         WaterMeterDbContext db, CancellationToken ct)
     {
-        if (!IsSystemAdministrator(http)) return Results.StatusCode(StatusCodes.Status403Forbidden);
-        var user = await db.ApiUsers.SingleOrDefaultAsync(item => item.Id == id, ct);
-        if (user is null) return Results.NotFound();
+        var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+        if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        var user = await db.ApiUsers.Include(item => item.TenantAssignments)
+            .Include(item => item.OperatingUnitAssignments)
+            .AsSplitQuery()
+            .SingleOrDefaultAsync(item => item.Id == id, ct);
+        if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
         if (user.IsArchived == archived) return Results.Ok(new { user.Id, user.IsArchived, user.IsActive });
         if (archived && user.IsActive && user.Role == ApiRole.SystemAdministrator &&
             await db.ApiUsers.CountAsync(item => item.IsActive && !item.IsArchived &&
@@ -762,6 +875,9 @@ public static class UserEndpoints
         }
         return new string(password);
     }
+
+    private sealed record UserManagementScope(
+        ApiAccessScope AccessScope, long[] TenantIds, long[] OperatingUnitIds);
 
     public sealed record CreateUserRequest(
         string? Username, string? Role, string? TenantCode, long[]? OperatingUnitIds,

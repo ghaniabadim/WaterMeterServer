@@ -175,7 +175,7 @@ paths:
       - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Users]
-      summary: فهرست صفحه‌بندی‌شدهٔ کاربران (فقط مدیر سیستم)
+      summary: فهرست صفحه‌بندی‌شدهٔ کاربران؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
       parameters:
         - name: limit
           in: query
@@ -211,10 +211,10 @@ paths:
                 items: { $ref: '#/components/schemas/ApiUser' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ کاربر تفویض‌شده نمی‌تواند tenant یا واحد خارج از محدودهٔ خود را انتخاب کند }
     post:
       tags: [Users]
-      summary: ساخت کاربر (فقط مدیر سیستم)
+      summary: ساخت کاربر؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
       requestBody:
         required: true
         content:
@@ -228,7 +228,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiUser' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ کاربر تفویض‌شده فقط tenantها و واحدهای مجاز را می‌تواند انتساب دهد و نمی‌تواند نقش با مجوزهای بیشتر واگذار کند }
         '409': { description: نام کاربری از قبل وجود دارد }
   /api/roles:
     parameters:
@@ -313,7 +313,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { description: کد نقش محافظت‌شده قابل تغییر نیست، مجوزهای ضروری آن حذف شده‌اند، یا کد تکراری است }
+        '409': { description: کد یا مجوزهای نقش محافظت‌شده قابل تغییر نیستند، یا کد تکراری است }
     delete:
       tags: [Roles]
       summary: حذف نقش بدون کاربر وابسته
@@ -333,7 +333,7 @@ paths:
       - $ref: '#/components/parameters/OperatingUnitContext'
     put:
       tags: [Users]
-      summary: تغییر نقش، tenant یا وضعیت فعال‌بودن (فقط مدیر سیستم)
+      summary: تغییر کاربر در محدودهٔ مدیر سامانه یا مدیر تفویض‌شدهٔ tenant/واحد
       requestBody:
         required: true
         content:
@@ -347,7 +347,7 @@ paths:
               schema: { $ref: '#/components/schemas/ApiUser' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ تغییر tenant/واحد خارج از scope یا واگذاری نقش با مجوزهای فراتر رد می‌شود }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد }
     delete:
@@ -355,7 +355,7 @@ paths:
       summary: آرشیو نرم کاربر
       responses:
         '200': { description: کاربر آرشیو شد و نشست‌هایش لغو شدند }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ بررسی فقط در tenant/واحد مجاز انجام می‌شود }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: آخرین مدیر سامانه را نمی‌توان آرشیو کرد }
   /api/users/{id}/review:
@@ -378,7 +378,7 @@ paths:
       responses:
         '200': { description: تصمیم بررسی ثبت شد }
         '400': { $ref: '#/components/responses/BadRequest' }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ بررسی و تخصیص فقط در tenant/واحد مجاز انجام می‌شود }
         '404': { $ref: '#/components/responses/NotFound' }
         '409': { description: حساب در انتظار بررسی نیست }
   /api/users/{id}/restore:
@@ -395,7 +395,7 @@ paths:
           schema: { type: integer, format: int64, minimum: 1 }
       responses:
         '200': { description: کاربر بازیابی شد }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ بازیابی فقط در tenant/واحد مجاز انجام می‌شود }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/users/{id}/password:
     parameters:
@@ -407,7 +407,7 @@ paths:
       - $ref: '#/components/parameters/OperatingUnitContext'
     post:
       tags: [Users]
-      summary: بازنشانی گذرواژهٔ کاربر (فقط مدیر سیستم)
+      summary: بازنشانی گذرواژهٔ کاربر؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
       requestBody:
         required: true
         content:
@@ -417,7 +417,7 @@ paths:
         '204': { description: گذرواژه عوض شد و نشست‌های پیشین لغو شدند }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: فقط مدیر سیستم مجاز است }
+        '403': { description: مجوز users.manage لازم است؛ مدیر تفویض‌شده فقط کاربران tenant/واحد مجاز خود را مدیریت می‌کند }
         '404': { $ref: '#/components/responses/NotFound' }
   /api/subscribers:
     parameters:
@@ -1836,7 +1836,7 @@ components:
         id: { type: integer, format: int64 }
         code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
         name: { type: string, maxLength: 160 }
-        isProtected: { type: boolean, description: نقش محافظت‌شده حذف یا تغییر کد داده نمی‌شود؛ نام و مجوزهایش قابل ویرایش‌اند، اما نقش مدیر باید roles.manage و users.manage را حفظ کند }
+        isProtected: { type: boolean, description: نقش محافظت‌شده حذف نمی‌شود؛ کد و مجوزهایش قفل‌اند، اما نام آن قابل ویرایش است }
         permissions:
           type: array
           items: { type: string, maxLength: 80 }

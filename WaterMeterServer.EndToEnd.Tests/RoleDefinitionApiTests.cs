@@ -36,6 +36,39 @@ public sealed class RoleDefinitionApiTests
         Assert.Contains(permissionListJson.RootElement.EnumerateArray(),
             item => item.GetProperty("code").GetString() == "data.read");
 
+        foreach (var editableRole in roleItems.Where(item => !item.GetProperty("isProtected").GetBoolean()))
+        {
+            long editableRoleId = editableRole.GetProperty("id").GetInt64();
+            string editableRoleCode = editableRole.GetProperty("code").GetString()!;
+            string editableRoleName = editableRole.GetProperty("name").GetString()!;
+            string[] editableRolePermissions = editableRole.GetProperty("permissions").EnumerateArray()
+                .Select(permission => permission.GetString()!).ToArray();
+            try
+            {
+                using var editResponse = await client.PutAsJsonAsync($"/api/v1/roles/{editableRoleId}", new
+                {
+                    code = editableRoleCode,
+                    name = $"{editableRoleName} E2E",
+                    permissions = editableRolePermissions.Append("audit.read").Distinct().ToArray()
+                });
+                Assert.Equal(HttpStatusCode.OK, editResponse.StatusCode);
+                using var editJson = JsonDocument.Parse(await editResponse.Content.ReadAsStringAsync());
+                Assert.Equal($"{editableRoleName} E2E", editJson.RootElement.GetProperty("name").GetString());
+                Assert.Contains(editJson.RootElement.GetProperty("permissions").EnumerateArray(),
+                    permission => permission.GetString() == "audit.read");
+            }
+            finally
+            {
+                using var restoreResponse = await client.PutAsJsonAsync($"/api/v1/roles/{editableRoleId}", new
+                {
+                    code = editableRoleCode,
+                    name = editableRoleName,
+                    permissions = editableRolePermissions
+                });
+                Assert.Equal(HttpStatusCode.OK, restoreResponse.StatusCode);
+            }
+        }
+
         string code = $"e2e-{Guid.NewGuid():N}";
         long createdRoleId = 0;
         try
@@ -59,25 +92,32 @@ public sealed class RoleDefinitionApiTests
             });
             Assert.Equal(HttpStatusCode.Conflict, duplicateResponse.StatusCode);
 
-            using var updateProtectedResponse = await client.PutAsJsonAsync(
-                $"/api/v1/roles/{adminRole.GetProperty("id").GetInt64()}", new
-                {
-                    code = "renamed-admin",
-                    name = adminRole.GetProperty("name").GetString(),
-                    permissions = adminRole.GetProperty("permissions").EnumerateArray()
-                        .Select(permission => permission.GetString()).ToArray()
-                });
-            Assert.Equal(HttpStatusCode.Conflict, updateProtectedResponse.StatusCode);
-
-            using var deleteProtectedResponse = await client.DeleteAsync(
-                $"/api/v1/roles/{adminRole.GetProperty("id").GetInt64()}");
-            Assert.Equal(HttpStatusCode.Conflict, deleteProtectedResponse.StatusCode);
-
             string protectedCode = adminRole.GetProperty("code").GetString()!;
             string protectedName = adminRole.GetProperty("name").GetString()!;
             string[] protectedPermissions = adminRole.GetProperty("permissions").EnumerateArray()
                 .Select(permission => permission.GetString()!).ToArray();
             long protectedRoleId = adminRole.GetProperty("id").GetInt64();
+            using var updateProtectedCodeResponse = await client.PutAsJsonAsync(
+                $"/api/v1/roles/{protectedRoleId}", new
+                {
+                    code = "renamed-admin",
+                    name = protectedName,
+                    permissions = protectedPermissions
+                });
+            Assert.Equal(HttpStatusCode.Conflict, updateProtectedCodeResponse.StatusCode);
+
+            using var updateProtectedPermissionsResponse = await client.PutAsJsonAsync(
+                $"/api/v1/roles/{protectedRoleId}", new
+                {
+                    code = protectedCode,
+                    name = protectedName,
+                    permissions = new[] { "data.read", "users.manage", "roles.manage" }
+                });
+            Assert.Equal(HttpStatusCode.Conflict, updateProtectedPermissionsResponse.StatusCode);
+
+            using var deleteProtectedResponse = await client.DeleteAsync($"/api/v1/roles/{protectedRoleId}");
+            Assert.Equal(HttpStatusCode.Conflict, deleteProtectedResponse.StatusCode);
+
             try
             {
                 using var editProtectedResponse = await client.PutAsJsonAsync(
@@ -85,21 +125,13 @@ public sealed class RoleDefinitionApiTests
                     {
                         code = protectedCode,
                         name = "E2E editable protected role",
-                        permissions = new[] { "data.read", "users.manage", "roles.manage" }
+                        permissions = protectedPermissions
                     });
                 Assert.Equal(HttpStatusCode.OK, editProtectedResponse.StatusCode);
                 using var editProtectedJson = JsonDocument.Parse(await editProtectedResponse.Content.ReadAsStringAsync());
                 Assert.Equal("E2E editable protected role", editProtectedJson.RootElement.GetProperty("name").GetString());
-                Assert.Equal(3, editProtectedJson.RootElement.GetProperty("permissions").GetArrayLength());
-
-                using var removeRequiredPermissionResponse = await client.PutAsJsonAsync(
-                    $"/api/v1/roles/{protectedRoleId}", new
-                    {
-                        code = protectedCode,
-                        name = "Invalid protected role",
-                        permissions = new[] { "data.read", "roles.manage" }
-                    });
-                Assert.Equal(HttpStatusCode.Conflict, removeRequiredPermissionResponse.StatusCode);
+                Assert.Equal(protectedPermissions.Order(), editProtectedJson.RootElement
+                    .GetProperty("permissions").EnumerateArray().Select(permission => permission.GetString()).Order());
             }
             finally
             {
@@ -389,6 +421,14 @@ public sealed class RoleDefinitionApiTests
             using (var createRoleAsTenantUser = await user.PostAsJsonAsync("/api/v1/roles", new
                        { code = $"blocked-{suffix[..10]}", name = "Must not be created", permissions = new[] { "data.read" } }))
                 Assert.Equal(HttpStatusCode.Forbidden, createRoleAsTenantUser.StatusCode);
+            using (var users = await user.GetAsync("/api/v1/users"))
+                Assert.Equal(HttpStatusCode.Forbidden, users.StatusCode);
+            using (var createUserAsTenantUser = await user.PostAsJsonAsync("/api/v1/users", new
+                       {
+                           username = $"blocked-{suffix[..10]}", role = "customer", tenantCode,
+                           fullName = "Must not be created", mobilePhone, isActive = true
+                       }))
+                Assert.Equal(HttpStatusCode.Forbidden, createUserAsTenantUser.StatusCode);
         }
         finally
         {
