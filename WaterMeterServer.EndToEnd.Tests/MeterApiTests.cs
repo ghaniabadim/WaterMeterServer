@@ -227,6 +227,9 @@ public sealed class MeterApiTests
                 Assert.Equal("irancell", json.RootElement.GetProperty("simOperator").GetString());
                 Assert.Equal(30, json.RootElement.GetProperty("maximumAllowedFlowRate").GetDouble());
             }
+            using (var missingModuleUpdate = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
+                   { modelCode = "electromagnetic-generic-v03", status = 1 }))
+                Assert.Equal(HttpStatusCode.BadRequest, missingModuleUpdate.StatusCode);
             using (var invalidModule = await admin.PutAsJsonAsync($"/api/v1/meters/{meterSerial}", new
             {
                 modelCode = "electromagnetic-generic-v03", status = 1,
