@@ -10,7 +10,7 @@
 ./scripts/run-isolated-docker-test-suite.sh
 ```
 
-این wrapper برای هر اجرا project name یکتا می‌سازد؛ نام volumeها به project وابسته است، و در پایان فقط container/network/volumeهای همان اجرا را پاک می‌کند. volumeهای پایدار تست و volumeهای Compose دیگر دست‌نخورده می‌مانند.
+این wrapper برای هر اجرا project name یکتا می‌سازد و `TEST_VOLUME_PREFIX` را هم به همان مقدار مجبور می‌کند؛ مقدار exportشدهٔ محیط یا `.env` نمی‌تواند اجرای wrapper را به volume پایدار وصل کند. در پایان فقط container/network/volumeهای همان اجرا را پاک می‌کند. volumeهای پایدار تست و volumeهای Compose دیگر دست‌نخورده می‌مانند.
 
 برای اجرای دستی، `-p` یکتا بدهید. `docker-compose.test.yml` اکنون نام volume را از project می‌سازد؛ `TEST_VOLUME_PREFIX` هم در صورت نیاز override صریح است:
 

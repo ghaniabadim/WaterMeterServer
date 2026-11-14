@@ -24,7 +24,7 @@ dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.cspr
 ./scripts/run-isolated-docker-test-suite.sh
 ```
 
-اجرای دستی با نام project یکتا نیز volumeهای مستقل می‌سازد. نام project ثابت `aria-sanjesh-mdm-test` را فقط برای استفادهٔ عمدی از volume تست ذخیره‌شده به‌کار ببرید.
+اجرای دستی با نام project یکتا نیز volumeهای مستقل می‌سازد. wrapper prefix را از شناسهٔ هر اجرا تعیین می‌کند و از مقدار محیطی `TEST_VOLUME_PREFIX` تأثیر نمی‌گیرد. نام project ثابت `aria-sanjesh-mdm-test` را فقط برای استفادهٔ عمدی از volume تست ذخیره‌شده به‌کار ببرید.
 
 آزمون بار ۵۰۰۰ کنتور از Compose، دیتابیس و volumeهای جداگانه استفاده می‌کند. wrapper قبل از اجرا فقط volumeهای disposable همان پروژهٔ load را reset می‌کند:
 

@@ -8,7 +8,7 @@ project="aria-mdm-isolated-$(date -u +%Y%m%d%H%M%S)-$$"
 compose_file=docker-compose.test.yml
 
 compose() {
-    docker compose -p "$project" -f "$compose_file" "$@"
+    TEST_VOLUME_PREFIX="$project" docker compose -p "$project" -f "$compose_file" "$@"
 }
 
 cleanup() {
