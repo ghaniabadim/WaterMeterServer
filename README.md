@@ -18,12 +18,13 @@ dotnet build WaterMeterServer.WorkerService/WorkerService.csproj
 dotnet test WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj
 ```
 
-آزمون‌های PostgreSQL و API-to-TCP را در Compose تست اجرا کنید:
+برای اجرای suite کامل PostgreSQL و API-to-TCP با project و volumeهای جداگانه:
 
 ```sh
-docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml \
-  up --build --abort-on-container-exit --exit-code-from test-runner
+./scripts/run-isolated-docker-test-suite.sh
 ```
+
+اجرای دستی با نام project یکتا نیز volumeهای مستقل می‌سازد. نام project ثابت `aria-sanjesh-mdm-test` را فقط برای استفادهٔ عمدی از volume تست ذخیره‌شده به‌کار ببرید.
 
 آزمون بار ۵۰۰۰ کنتور از Compose، دیتابیس و volumeهای جداگانه استفاده می‌کند. wrapper قبل از اجرا فقط volumeهای disposable همان پروژهٔ load را reset می‌کند:
 

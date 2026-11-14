@@ -4,28 +4,22 @@
 
 ## اجرا
 
-از ریشهٔ مخزن:
+برای اجرای کامل و ایزوله از ریشهٔ مخزن، از wrapper استفاده کنید:
 
 ```sh
-docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+./scripts/run-isolated-docker-test-suite.sh
 ```
 
-برای خاموش‌کردن سرویس‌ها پس از اجرا:
+این wrapper برای هر اجرا project name یکتا می‌سازد؛ نام volumeها به project وابسته است، و در پایان فقط container/network/volumeهای همان اجرا را پاک می‌کند. volumeهای پایدار تست و volumeهای Compose دیگر دست‌نخورده می‌مانند.
+
+برای اجرای دستی، `-p` یکتا بدهید. `docker-compose.test.yml` اکنون نام volume را از project می‌سازد؛ `TEST_VOLUME_PREFIX` هم در صورت نیاز override صریح است:
 
 ```sh
-docker compose -p aria-sanjesh-mdm-test -f docker-compose.test.yml down
+docker compose -p aria-mdm-clean -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
+docker compose -p aria-mdm-clean -f docker-compose.test.yml down --volumes --remove-orphans
 ```
 
-دادهٔ PostgreSQL و spool آزمایشی در volumeهای نام‌دار باقی می‌مانند. برای پاک‌کردن داده‌ها، پس از اطمینان از اینکه دادهٔ محلی لازم نیست، می‌توان volumeهای همین پروژهٔ Compose را جداگانه حذف کرد.
-
-نام volumeها به‌صورت پیش‌فرض برای حفظ داده‌های اجرای معمول ثابت است. برای اجرای کاملاً تمیز و جدا از volumeهای موجود، prefix اختصاصی بدهید:
-
-```sh
-TEST_VOLUME_PREFIX=aria-mdm-clean docker compose -p aria-mdm-clean -f docker-compose.test.yml up --build --abort-on-container-exit --exit-code-from test-runner
-TEST_VOLUME_PREFIX=aria-mdm-clean docker compose -p aria-mdm-clean -f docker-compose.test.yml down
-```
-
-اگر این migration در DB تست خطای کد تکراری Tenant داد، از prefix تازه برای suite استفاده کنید؛ دادهٔ volume پیش‌فرض را دستی حذف یا تغییر ندهید.
+نام ثابت `aria-sanjesh-mdm-test` برای اجرای معمولی است که عمداً دادهٔ volumeهای ذخیره‌شده را دوباره استفاده می‌کند. اگر migration در آن DB خطای کد تکراری Tenant داد، آن volume را reset یا دستی تغییر ندهید؛ wrapper بالا از volumeهای تازه استفاده می‌کند.
 
 ## سرویس‌ها و پورت‌ها
 
