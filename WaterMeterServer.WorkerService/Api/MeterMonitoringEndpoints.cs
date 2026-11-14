@@ -167,7 +167,7 @@ public static class MeterMonitoringEndpoints
                 var query = db.AlarmStatusLogs.AsNoTracking()
                     .Where(item => item.DeviceId == deviceId && item.LogType == "Alarm");
                 int total = await query.CountAsync(ct);
-                var history = await query.OrderByDescending(item => item.Timestamp)
+                var history = await query.OrderByDescending(item => item.Timestamp).ThenByDescending(item => item.Id)
                     .Skip(skip).Take(take)
                     .Select(item => new AlarmHistoryResponse(Format(item.Timestamp), item.Code,
                         item.IsActive, item.Description))
@@ -186,7 +186,7 @@ public static class MeterMonitoringEndpoints
                 var query = db.AlarmStatusLogs.AsNoTracking()
                     .Where(item => item.DeviceId == deviceId && item.LogType == "Event");
                 int total = await query.CountAsync(ct);
-                var items = await query.OrderByDescending(item => item.Timestamp)
+                var items = await query.OrderByDescending(item => item.Timestamp).ThenByDescending(item => item.Id)
                     .Skip(skip).Take(take)
                     .Select(item => new EventResponse(Format(item.Timestamp), item.Code, item.Description))
                     .ToListAsync(ct);

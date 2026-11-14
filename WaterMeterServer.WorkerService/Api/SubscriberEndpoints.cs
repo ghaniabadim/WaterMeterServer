@@ -51,14 +51,14 @@ public static class SubscriberEndpoints
                             EF.Functions.ILike(subscription.AccountNumber, $"%{term}%")));
                 }
                 int total = await query.CountAsync(ct);
-                var result = await query.OrderBy(subscriber => subscriber.Name)
+                var result = await query.OrderBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id)
                     .Skip(pageOffset).Take(pageSize)
                     .Select(subscriber => new SubscriberResponse(subscriber.Id, subscriber.Name,
                         subscriber.NationalId, subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
                         subscriber.MessagingPlatform, subscriber.MessagingEnabled,
                         subscriber.Province, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
                         subscriber.Subscriptions.Where(item => archived == true ? item.IsArchived : !item.IsArchived)
-                            .OrderBy(item => item.AccountNumber)
+                            .OrderBy(item => item.AccountNumber).ThenBy(item => item.Id)
                             .Select(item => new SubscriptionResponse(item.Id, item.AccountNumber,
                                 item.IsActive, item.OperatingUnitId)).ToArray()))
                     .ToListAsync(ct);
@@ -320,7 +320,8 @@ public static class SubscriberEndpoints
         if (scope.TenantId is long tenantId) return tenantId;
         if (!scope.IsSystemAdministrator || string.IsNullOrWhiteSpace(tenantCode)) return null;
         var ids = await db.Tenants.AsNoTracking().Where(item => item.Code == tenantCode.Trim() &&
-            item.Status == TenantStatus.Active).Select(item => item.Id).Take(2).ToListAsync(ct);
+            item.Status == TenantStatus.Active).OrderBy(item => item.Id)
+            .Select(item => item.Id).Take(2).ToListAsync(ct);
         return ids.Count == 1 ? ids[0] : null;
     }
 

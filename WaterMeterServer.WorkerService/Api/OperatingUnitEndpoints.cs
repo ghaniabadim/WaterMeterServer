@@ -89,14 +89,14 @@ public static class OperatingUnitEndpoints
                 bool descending = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
                 ordered = (sortBy?.Trim().ToLowerInvariant(), descending) switch
                 {
-                    ("metercount", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name),
-                    ("metercount", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name),
-                    ("recentlyseen", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name),
-                    ("recentlyseen", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name),
-                    ("createdat", false) => ordered.OrderBy(unit => unit.CreatedAt),
-                    ("createdat", true) => ordered.OrderByDescending(unit => unit.CreatedAt),
-                    (_, true) => ordered.OrderByDescending(unit => unit.Name),
-                    _ => ordered.OrderBy(unit => unit.Name)
+                    ("metercount", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
+                    ("metercount", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
+                    ("recentlyseen", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
+                    ("recentlyseen", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
+                    ("createdat", false) => ordered.OrderBy(unit => unit.CreatedAt).ThenBy(unit => unit.Id),
+                    ("createdat", true) => ordered.OrderByDescending(unit => unit.CreatedAt).ThenBy(unit => unit.Id),
+                    (_, true) => ordered.OrderByDescending(unit => unit.Name).ThenBy(unit => unit.Id),
+                    _ => ordered.OrderBy(unit => unit.Name).ThenBy(unit => unit.Id)
                 };
                 return Results.Ok(ordered.Select(unit => ToResponse(unit,
                     counts.GetValueOrDefault(unit.Id).Total,
@@ -256,7 +256,7 @@ public static class OperatingUnitEndpoints
             return null;
         var ids = await db.Tenants.AsNoTracking()
             .Where(tenant => tenant.Code == tenantCode.Trim() && tenant.Status == TenantStatus.Active)
-            .Select(tenant => tenant.Id).Take(2).ToListAsync(ct);
+            .OrderBy(tenant => tenant.Id).Select(tenant => tenant.Id).Take(2).ToListAsync(ct);
         return ids.Count == 1 ? ids[0] : null;
     }
 
