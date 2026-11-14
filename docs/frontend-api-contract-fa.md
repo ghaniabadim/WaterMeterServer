@@ -69,6 +69,8 @@
 - `GET|PUT /api/v1/meters/{serialNumber}`
 - `PUT /api/v1/meters/{serialNumber}/assignment`
 
+**محدودیت‌های دادهٔ مرجع فعلی:** `GET /meter-models` فقط مدل‌های فعال و دارای پروتکل پشتیبانی‌شدهٔ الکترومغناطیسی را می‌دهد؛ `GET /communication-modules` فعلاً فقط 2G، 4G و NB-IoT را برمی‌گرداند. در backend فعلی موجودیت/endpoint انتخاب Gateway یا DCU و کاتالوگ استاندارد استان/شهر وجود ندارد. بنابراین جریان انتخاب Gateway/DCU برای LoRaWAN/MBus و dropdownهای مبتنی بر مرجع استان/شهر تا افزودن کاتالوگ معتبر backend قابل اتصال نیستند. برای پشتیبانی از انواع یا پروفایل‌های بیشتر کنتور، مدل پروتکل و capability معتبر لازم است؛ صرف افزودن گزینهٔ نمایشی، پشتیبانی اجرایی ایجاد نمی‌کند.
+
 ### پایش و سوابق کنتور
 
 - `GET /api/v1/meters/{serialNumber}/monitoring`
