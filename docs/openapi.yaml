@@ -26,6 +26,42 @@ tags:
   - name: Firmware
   - name: Audit
 paths:
+  /healthz:
+    get:
+      summary: سلامت فرایند سرور
+      security: []
+      responses:
+        '200':
+          description: سرور فعال است
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: healthy }
+  /readyz:
+    get:
+      summary: آمادگی سرور و اتصال پایگاه داده
+      security: []
+      responses:
+        '200':
+          description: سرور و دیتابیس آماده‌اند
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ready }
+                  dependency: { type: string, example: database }
+        '503':
+          description: دیتابیس در دسترس نیست
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: not_ready }
+                  dependency: { type: string, example: database }
   /api/auth/login:
     post:
       tags: [Authentication]
@@ -1215,6 +1251,12 @@ paths:
       tags: [Commands]
       summary: ایجاد حداکثر ۵ فرمان خام
       operationId: createMeterRequests
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: کلید یکتا برای جلوگیری از ثبت تکراری؛ استفادهٔ مجدد با محتوای متفاوت پاسخ 409 می‌دهد.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       requestBody:
         required: true
         content:
@@ -1238,6 +1280,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: کلید idempotency قبلاً با محتوای دیگری استفاده شده است }
   /api/meters/{serialNumber}/settings:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
@@ -2185,12 +2228,15 @@ components:
         observedAt: { type: string, format: date-time }
     BatchAccepted:
       type: object
+      required: [meter, status, requestIds, replayed]
       properties:
         meter: { type: string }
-        status: { type: string, example: Pending }
+        status: { type: string, enum: [Pending] }
+        requestId: { type: integer, format: int64, nullable: true, description: برای یک فرمان شناسهٔ همان درخواست و برای چند فرمان null است }
         requestIds:
           type: array
           items: { type: integer, format: int64 }
+        replayed: { type: boolean, description: اگر کلید idempotency تکرار شده باشد true است }
     SmartCommandRequest:
       type: object
       required: [operation]

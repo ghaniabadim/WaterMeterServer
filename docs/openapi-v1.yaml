@@ -888,7 +888,7 @@ paths:
           schema: { type: integer, format: int32 }
         - name: operatingUnitId
           in: query
-          schema: { type: integer, format: int64 }
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: subscriberId
           in: query
           schema: { type: integer, format: int64 }
@@ -1248,6 +1248,12 @@ paths:
       tags: [Commands]
       summary: ایجاد حداکثر ۵ فرمان خام
       operationId: createMeterRequests
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: کلید یکتا برای جلوگیری از ثبت تکراری؛ استفادهٔ مجدد با محتوای متفاوت پاسخ 409 می‌دهد.
+          schema: { type: string, minLength: 1, maxLength: 128 }
       requestBody:
         required: true
         content:
@@ -1271,6 +1277,7 @@ paths:
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: کلید idempotency قبلاً با محتوای دیگری استفاده شده است }
   /api/v1/meters/{serialNumber}/settings:
     parameters:
       - $ref: '#/components/parameters/SerialNumber'
@@ -2208,18 +2215,15 @@ components:
         observedAt: { type: string, format: date-time }
     BatchAccepted:
       type: object
+      required: [meter, status, requestIds, replayed]
       properties:
         meter: { type: string }
-        status: { type: string, example: Pending }
+        status: { type: string, enum: [Pending] }
+        requestId: { type: integer, format: int64, nullable: true, description: برای یک فرمان شناسهٔ همان درخواست و برای چند فرمان null است }
         requestIds:
           type: array
           items: { type: integer, format: int64 }
-        fullName: { type: string, nullable: true, maxLength: 200 }
-        nationalId: { type: string, nullable: true, maxLength: 32 }
-        mobilePhone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        city: { type: string, nullable: true, maxLength: 100 }
-        address: { type: string, nullable: true, maxLength: 1024 }
+        replayed: { type: boolean, description: اگر کلید idempotency تکرار شده باشد true است }
     UpdateOwnProfile:
       type: object
       required: [fullName, mobilePhone, nationalId, province, city, address]
