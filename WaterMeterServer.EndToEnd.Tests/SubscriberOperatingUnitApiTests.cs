@@ -265,6 +265,17 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(meterSerials[1], visibleSerials);
                 Assert.DoesNotContain(meterSerials[2], visibleSerials);
             }
+            using (var activeDashboardRequest = new HttpRequestMessage(HttpMethod.Get,
+                       "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
+                       "&granularity=daily&recentWithinMinutes=45"))
+            {
+                activeDashboardRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
+                using var dashboard = await userClient.SendAsync(activeDashboardRequest);
+                Assert.Equal(HttpStatusCode.OK, dashboard.StatusCode);
+                using var json = JsonDocument.Parse(await dashboard.Content.ReadAsStringAsync());
+                Assert.Equal(childId, json.RootElement.GetProperty("operatingUnitId").GetInt64());
+                Assert.Equal(2, json.RootElement.GetProperty("totalMeters").GetInt32());
+            }
             using (var childContextRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
             {
                 childContextRequest.Headers.Add("X-Tenant-Code", childTenantCode);
