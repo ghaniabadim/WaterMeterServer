@@ -68,6 +68,13 @@ docker compose down
 
 این dump فقط PostgreSQL را پوشش می‌دهد؛ volumeهای `firmware-data` و `telemetry-spool` جدا هستند. برای تمرین محلیِ بازیابی هر سه جزء در volumeهای مستقل و disposable، `./scripts/test-local-backup-restore.sh` را اجرا کنید. این اسکریپت PostgreSQL ساختگی را dump می‌گیرد، markerها را از volumeهای spool و firmware آرشیو می‌کند، هر سه را به volumeهای تازه برمی‌گرداند و markerها را می‌خواند؛ cleanup فقط container، network و volumeهای دارای شناسهٔ یکتای همان اجرا را حذف می‌کند. اجرای محلی در ۱۴ نوامبر ۲۰۲۶ موفق شد (`database=restored`, `spool=restored`, `firmware=restored`) و با exit code صفر پایان یافت. آزمون، انتقال پایهٔ artifactها را بررسی می‌کند، اما سازگاری زمانی backup زندهٔ دیتابیس با spool/firmware، حجم واقعی، مجوزها، کلیدها، restore عملیاتی یا rollback نسخه را اثبات نمی‌کند؛ راهبرد backup/restore عملیاتی هنوز نیازمند طراحی و آزمون است. فایل dump ممکن است دادهٔ حساس داشته باشد؛ آن را در Git یا پوشهٔ اشتراکی commit نکنید.
 
+### بازبینی VPS در ۱۴ نوامبر ۲۰۲۶
+
+- مسیر `/opt/backups` حدود ۲۸۲ MiB فایل دارد؛ metadata شامل ۱۷ فایل backup از ۱ اکتبر تا ۱۴ نوامبر است. هیچ cron یا systemd timer برای backup/retention پیدا نشد؛ timer روزانهٔ `dpkg-db-backup` مربوط به خود سیستم‌عامل است، نه دیتابیس MDM. بنابراین retention خودکار تعریف نشده و حذف دستی انجام نشد.
+- `/opt/backups` و Docker روی یک filesystem یعنی `/dev/vda1` هستند؛ کل دیسک ۴۹ GiB است و در بررسی ۲۱ GiB آزاد داشت. `lsblk` دیسک دادهٔ ثانویه نشان نداد؛ این مسیر از نظر filesystem پشتیبان مستقل محسوب نمی‌شود.
+- هفت فایل backup متعلق به root با مجوز `644` بودند، از جمله archiveهای secrets و container inspect. محتوای archiveها خوانده نشد؛ مجوز این فایل‌ها به `600` تغییر کرد. اکنون ۱۷ فایل backup همگی `600` هستند؛ محتوای backup تغییر نکرد.
+- چون backupهای موجود به محیط تست مربوط‌اند و dump فعلی dev هنوز جداگانه تهیه/restore نشده، پیش از migration dev باید مقصد پشتیبان خارج از filesystem سرویس فراهم شود و بازیابی همان dump تأیید شود. انتقال dump dev به میزبان محلی در بازبینی خودکار مجاز نشد؛ تا تعیین مقصد موردتأیید، backup یا migration dev انجام نشده است.
+
 ## Rollback و recovery
 
 rollback نسخهٔ برنامه باید با سازگاری schema بررسی شود. در وضعیت فعلی، migration از schema legacy روی snapshot عملیاتی آزمایش نشده و runbook rollback عملیاتی وجود ندارد. روش بازیابی قابل‌آزمون فعلی، restore dump در DB محلی تازه و تطبیق application/tests روی آن است؛ `down -v` جایگزین rollback نیست و فقط volumeهای test project disposable را حذف می‌کند.
