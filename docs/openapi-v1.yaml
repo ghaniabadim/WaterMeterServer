@@ -1860,7 +1860,7 @@ components:
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }
         communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
         simPhoneNumber: { type: string, nullable: true, maxLength: 32, description: شمارهٔ تلفن سیم‌کارت؛ مستقل از ICCID }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد؛ واحد مترمکعب بر ساعت }
@@ -1898,24 +1898,24 @@ components:
         offset: { type: integer, minimum: 0 }
     CreateMeter:
       type: object
-      required: [serialNumber]
+      required: [serialNumber, communicationModuleCode]
       properties:
         serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
-        communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
         simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     UpdateMeter:
       type: object
-      required: [modelCode, status]
+      required: [modelCode, status, communicationModuleCode]
       properties:
         modelCode: { type: string, maxLength: 64, description: باید مدل الکترومغناطیسی پشتیبانی‌شده باشد }
         status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
-        communicationModuleCode: { type: string, nullable: true, enum: [2g, 4g, nb-iot] }
+        communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
         simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
         simOperator: { type: string, nullable: true, maxLength: 64 }

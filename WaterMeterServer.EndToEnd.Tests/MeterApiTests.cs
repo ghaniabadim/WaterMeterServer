@@ -145,6 +145,12 @@ public sealed class MeterApiTests
             }))
                 Assert.Equal(HttpStatusCode.BadRequest, invalidSerial.StatusCode);
 
+            using (var missingModule = await admin.PostAsJsonAsync("/api/v1/meters", new
+            {
+                serialNumber = $"9987{Random.Shared.NextInt64(0, 100_000_000):D8}", tenantCode
+            }))
+                Assert.Equal(HttpStatusCode.BadRequest, missingModule.StatusCode);
+
             using (var commandCatalog = await admin.GetAsync("/api/v1/command-catalog"))
             {
                 Assert.Equal(HttpStatusCode.OK, commandCatalog.StatusCode);

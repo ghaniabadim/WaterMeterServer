@@ -475,7 +475,8 @@ public sealed class SubscriberOperatingUnitApiTests
     {
         using var response = await admin.PostAsJsonAsync("/api/v1/meters", new
         {
-            serialNumber, tenantCode, operatingUnitId, modelCode = "electromagnetic-generic-v03"
+            serialNumber, tenantCode, operatingUnitId, modelCode = "electromagnetic-generic-v03",
+            communicationModuleCode = "4g", communicationIccid = "8986001234567890123"
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
     }

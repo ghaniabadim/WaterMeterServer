@@ -452,7 +452,12 @@ public static class MeterEndpoints
 
     private static bool TryValidateCommunication(string? moduleCode, string? iccid, out string error)
     {
-        if (moduleCode is not null && !CommunicationModules.Any(module => module.Code == moduleCode))
+        if (moduleCode is null)
+        {
+            error = "نوع ماژول ارتباطی الزامی است.";
+            return false;
+        }
+        if (!CommunicationModules.Any(module => module.Code == moduleCode))
         {
             error = "نوع ماژول ارتباطی پشتیبانی نمی‌شود.";
             return false;
