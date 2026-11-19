@@ -231,6 +231,7 @@ namespace WorkerService
             host.UseDefaultFiles();
             host.UseStaticFiles();
             host.UseCors("WebClient");
+            host.UseMiddleware<WorkerService.Api.ApiV2ProblemDetailsMiddleware>();
             host.UseRateLimiter();
             host.Use(async (context, next) =>
             {
@@ -276,8 +277,10 @@ namespace WorkerService
 
                 if (context.Request.Path.StartsWithSegments("/api/auth/login") ||
                     context.Request.Path.StartsWithSegments("/api/v1/auth/login") ||
+                    context.Request.Path.StartsWithSegments("/api/v2/auth/login") ||
                     context.Request.Path.StartsWithSegments("/api/auth/register") ||
-                    context.Request.Path.StartsWithSegments("/api/v1/auth/register"))
+                    context.Request.Path.StartsWithSegments("/api/v1/auth/register") ||
+                    context.Request.Path.StartsWithSegments("/api/v2/auth/register"))
                 {
                     await next();
                     return;
@@ -412,11 +415,17 @@ namespace WorkerService
 
                 ApiAccessContext.Set(context, resolvedScope);
                 var requestPath = context.Request.Path.Value ?? string.Empty;
+                var normalizedRequestPath = requestPath.TrimEnd('/');
                 bool readsOwnIdentity = requestPath.EndsWith("/auth/me", StringComparison.OrdinalIgnoreCase);
                 bool readsRoleCatalog = requestPath.EndsWith("/roles", StringComparison.OrdinalIgnoreCase) ||
                     requestPath.EndsWith("/permissions", StringComparison.OrdinalIgnoreCase);
+                bool readsManagedUsers = resolvedScope.HasPermission("users.manage") &&
+                    (normalizedRequestPath.Equals("/api/users", StringComparison.OrdinalIgnoreCase) ||
+                     normalizedRequestPath.Equals("/api/v1/users", StringComparison.OrdinalIgnoreCase) ||
+                     normalizedRequestPath.Equals("/api/v2/users", StringComparison.OrdinalIgnoreCase));
                 if ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
-                    !readsOwnIdentity && !readsRoleCatalog && !resolvedScope.HasPermission("data.read"))
+                    !readsOwnIdentity && !readsRoleCatalog && !readsManagedUsers &&
+                    !resolvedScope.HasPermission("data.read"))
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;
                     return;
@@ -444,6 +453,7 @@ namespace WorkerService
             });
             host.MapPost("/api/auth/login", HandleLoginAsync).RequireRateLimiting("api-login");
             host.MapPost("/api/v1/auth/login", HandleLoginAsync).RequireRateLimiting("api-login");
+            host.MapPost("/api/v2/auth/login", HandleLoginAsync).RequireRateLimiting("api-login");
             host.MapGet("/healthz", () => Results.Ok(new { status = "healthy" }));
             host.MapGet("/readyz", async (WaterMeterDbContext db, HttpContext request) =>
             {
@@ -475,6 +485,7 @@ namespace WorkerService
             host.MapSubscriberEndpoints();
             host.MapMeterEndpoints();
             host.MapMeterMonitoringEndpoints();
+            host.MapAlertEndpoints();
             host.MapDashboardEndpoints();
             host.MapOperationHistoryEndpoints();
 
@@ -721,4 +732,3 @@ namespace WorkerService
         private sealed record ApiKeyOptions(string Value, ApiCredentialScope Scope);
     }
 }
-            host.MapAlertEndpoints();

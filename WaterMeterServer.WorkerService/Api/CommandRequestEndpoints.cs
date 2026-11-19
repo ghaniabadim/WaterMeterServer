@@ -14,7 +14,7 @@ public static class CommandRequestEndpoints
 {
     public static IEndpointRouteBuilder MapCommandRequestEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
 
         api.MapGet("/meters/{serialNumber}/requests", async (
@@ -186,8 +186,9 @@ public static class CommandRequestEndpoints
 
             return Results.Accepted(
                 result.RequestIds.Count == 1
-                    ? $"/api/requests/{result.RequestIds[0]}"
-                    : $"/api/meters/{Uri.EscapeDataString(serialNumber)}/requests",
+                    ? ApiResourceLocation.For(http.HttpContext, $"requests/{result.RequestIds[0]}")
+                    : ApiResourceLocation.For(http.HttpContext,
+                        $"meters/{Uri.EscapeDataString(serialNumber)}/requests"),
                 new { meter = result.SerialNumber, status = "Pending",
                     requestId = result.RequestIds.Count == 1 ? result.RequestIds[0] : (long?)null,
                     requestIds = result.RequestIds, replayed = result.Replayed });

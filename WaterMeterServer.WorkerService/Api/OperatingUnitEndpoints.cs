@@ -14,7 +14,7 @@ public static class OperatingUnitEndpoints
 {
     public static IEndpointRouteBuilder MapOperatingUnitEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/operating-units", async (
                 HttpContext http, WaterMeterDbContext db, IConfiguration configuration,
@@ -155,7 +155,8 @@ public static class OperatingUnitEndpoints
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "operating_unit.create", $"operating_unit:{unit.Id}",
                     new { unit.Id, unit.TenantId, unit.ParentId }, ct);
-                return Results.Created($"/api/v1/operating-units/{unit.Id}", ToResponse(unit));
+                return Results.Created(ApiResourceLocation.For(http, $"operating-units/{unit.Id}"),
+                    ToResponse(unit));
             });
 
             api.MapPut("/operating-units/{id:long}", async (
@@ -244,6 +245,26 @@ public static class OperatingUnitEndpoints
                 return Results.Ok(ToResponse(unit));
             });
         }
+        endpoints.MapPatch("/api/v2/operating-units/{id:long}", async (HttpContext http, long id,
+            SetArchiveStateRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            if (request.IsArchived is null) return Results.BadRequest(new { message = "فیلد isArchived الزامی است." });
+            if (request.IsArchived.Value) return Results.BadRequest(new { message = "برای آرشیو از DELETE استفاده کنید." });
+            var scope = ApiAccessContext.Get(http);
+            if (!scope.IsSystemAdministrator || !scope.HasPermission("operating-units.manage"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var unit = await db.OperatingUnits.SingleOrDefaultAsync(item => item.Id == id && item.IsArchived, ct);
+            if (unit is null) return Results.NotFound();
+            if (unit.ParentId is long parentId && await db.OperatingUnits.AnyAsync(
+                    parent => parent.Id == parentId && parent.IsArchived, ct))
+                return Results.Conflict(new { message = "ابتدا واحد والد را بازیابی کنید." });
+            unit.IsArchived = false;
+            unit.UpdatedAt = DateTime.UtcNow;
+            await db.SaveChangesAsync(ct);
+            await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "operating_unit.restore",
+                $"operating_unit:{id}", new { unit.Id, unit.TenantId }, ct);
+            return Results.Ok(ToResponse(unit));
+        });
         return endpoints;
     }
 
@@ -314,6 +335,7 @@ public static class OperatingUnitEndpoints
         string? Name, long? ParentId, string? OfficeAddress,
         string? Phone, long? ContactUserId, string? BoundaryGeoJson,
         string? Province = null, string? City = null);
+    public sealed record SetArchiveStateRequest(bool? IsArchived);
     public sealed record OperatingUnitResponse(
         long Id, long TenantId, string Name, long? ParentId, string? OfficeAddress,
         string? Phone, string? Province, string? City, long? ContactUserId, string? BoundaryGeoJson,

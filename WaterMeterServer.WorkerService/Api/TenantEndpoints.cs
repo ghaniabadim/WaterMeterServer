@@ -13,7 +13,7 @@ public static class TenantEndpoints
 {
     public static IEndpointRouteBuilder MapTenantEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/tenants", async (HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
             {
@@ -57,7 +57,7 @@ public static class TenantEndpoints
 
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "tenant.create",
                     $"tenant:{tenant.Id}", new { tenant.Id, tenant.Code, tenant.ParentId }, ct);
-                return Results.Created($"/api/v1/tenants/{tenant.Id}", ToResponse(tenant));
+                return Results.Created(ApiResourceLocation.For(http, $"tenants/{tenant.Id}"), ToResponse(tenant));
             });
 
             api.MapPut("/tenants/{id:long}", async (HttpContext http, long id, TenantRequest request,

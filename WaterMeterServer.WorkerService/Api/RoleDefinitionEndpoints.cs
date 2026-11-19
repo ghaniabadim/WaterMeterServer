@@ -18,7 +18,7 @@ public static class RoleDefinitionEndpoints
     ];
     public static IEndpointRouteBuilder MapRoleDefinitionEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/roles", async (HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
             {
@@ -64,7 +64,8 @@ public static class RoleDefinitionEndpoints
                 catch (DbUpdateException e) when (e.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
                 { return Results.Conflict(new { message = "کد نقش تکراری است." }); }
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "role.create", role.Code, new { role.Id, role.Name }, ct);
-                return Results.Created($"/api/v1/roles/{role.Id}", new { role.Id, role.Code, role.Name, role.IsProtected, role.Permissions });
+                return Results.Created(ApiResourceLocation.For(http, $"roles/{role.Id}"),
+                    new { role.Id, role.Code, role.Name, role.IsProtected, role.Permissions });
             });
             api.MapPut("/roles/{id:long}", async (HttpContext http, long id, RoleRequest request, WaterMeterDbContext db, CancellationToken ct) =>
             {

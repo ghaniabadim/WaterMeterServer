@@ -28,7 +28,7 @@ public static class SmartCommandEndpoints
 
     public static IEndpointRouteBuilder MapSmartCommandEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
 
         api.MapGet("/command-catalog", async (
@@ -180,7 +180,7 @@ public static class SmartCommandEndpoints
             await ApiAccessContext.AuditSensitiveOperationAsync(db, http.HttpContext, "command.submit", serialNumber,
                 new { requestId, operation, objectId = definition.Id, replayed = result.Replayed }, ct);
 
-            return Results.Accepted($"/api/requests/{requestId}", new
+            return Results.Accepted(ApiResourceLocation.For(http.HttpContext, $"requests/{requestId}"), new
             {
                 requestId, meter = serialNumber, operation,
                 objectName = definition.Name, objectId = $"0x{definition.Id:X4}",
@@ -249,7 +249,7 @@ public static class SmartCommandEndpoints
                 persisted = true;
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http.HttpContext, "firmware.submit", serialNumber,
                     new { requestId = request.Id, targetVersion, fileSize = request.FileSize, crc32 = $"0x{crc:X8}" }, ct);
-                return Results.Accepted($"/api/firmware/{request.Id}", new
+                return Results.Accepted(ApiResourceLocation.For(http.HttpContext, $"firmware/{request.Id}"), new
                 {
                     requestId = request.Id, meter = serialNumber, targetVersion,
                     fileSize = request.FileSize, crc32 = $"0x{crc:X8}", status = request.State.ToString()

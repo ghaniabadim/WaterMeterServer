@@ -13,7 +13,7 @@ public static class OperationHistoryEndpoints
 {
     public static IEndpointRouteBuilder MapOperationHistoryEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/meters/{serialNumber}/operations", async (HttpContext http,
                 string serialNumber, WaterMeterDbContext db, int? limit, int? offset,

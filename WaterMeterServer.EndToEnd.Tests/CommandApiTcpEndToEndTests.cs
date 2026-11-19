@@ -765,16 +765,38 @@ public sealed class CommandApiTcpEndToEndTests
                 smartCommandClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
                 smartCommandClient.DefaultRequestHeaders.Add("Idempotency-Key", $"smart-{Guid.NewGuid():N}");
                 using var smartSubmission = await smartCommandClient.PostAsJsonAsync(
-                    $"/api/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA });
+                    $"/api/v2/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA });
                 Assert.Equal(HttpStatusCode.Accepted, smartSubmission.StatusCode);
                 using var smartJson = JsonDocument.Parse(await smartSubmission.Content.ReadAsStringAsync());
                 var smartRequestId = smartJson.RootElement.GetProperty("requestId").GetInt64();
+                Assert.Equal($"/api/v2/requests/{smartRequestId}", smartSubmission.Headers.Location?.OriginalString);
+                Assert.Equal("Pending", smartJson.RootElement.GetProperty("status").GetString());
+                using (var replayedSubmission = await smartCommandClient.PostAsJsonAsync(
+                           $"/api/v2/meters/{meterId}/commands", new { operation = "read", objectId = 0x70DA }))
+                {
+                    Assert.Equal(HttpStatusCode.Accepted, replayedSubmission.StatusCode);
+                    using var replayedJson = JsonDocument.Parse(await replayedSubmission.Content.ReadAsStringAsync());
+                    Assert.Equal(smartRequestId, replayedJson.RootElement.GetProperty("requestId").GetInt64());
+                    Assert.True(replayedJson.RootElement.GetProperty("replayed").GetBoolean());
+                }
+                using (var conflictingSubmission = await smartCommandClient.PostAsJsonAsync(
+                           $"/api/v2/meters/{meterId}/commands", new { operation = "read", objectId = 0x0002 }))
+                {
+                    Assert.Equal(HttpStatusCode.Conflict, conflictingSubmission.StatusCode);
+                    Assert.Equal("application/problem+json", conflictingSubmission.Content.Headers.ContentType?.MediaType);
+                }
+                using (var trackedRequest = await smartCommandClient.GetAsync($"/api/v2/requests/{smartRequestId}"))
+                    Assert.Equal(HttpStatusCode.OK, trackedRequest.StatusCode);
                 await using var auditDb = new WaterMeterDbContext(options);
-                var audit = await auditDb.SystemEventLogs.AsNoTracking().SingleAsync(entry =>
+                var audits = await auditDb.SystemEventLogs.AsNoTracking()
+                    .Where(entry =>
                     entry.Category == "ApiAudit" && entry.Message.Contains("command.submit") &&
                     entry.Message.Contains(meterId) &&
-                    entry.Message.Contains($"\"requestId\":{smartRequestId},"));
-                Assert.DoesNotContain("smart-", audit.Message);
+                    entry.Message.Contains($"\"requestId\":{smartRequestId},"))
+                    .Select(entry => entry.Message)
+                    .ToListAsync();
+                Assert.True(audits.Count >= 2, "Both the initial request and its idempotent replay must be audited.");
+                Assert.All(audits, audit => Assert.DoesNotContain("smart-", audit));
             }
 
         }

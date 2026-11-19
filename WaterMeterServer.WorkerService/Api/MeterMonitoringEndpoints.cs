@@ -13,7 +13,7 @@ public static class MeterMonitoringEndpoints
 {
     public static IEndpointRouteBuilder MapMeterMonitoringEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/meters/{serialNumber}/monitoring", async (HttpContext http,
                 string serialNumber, WaterMeterDbContext db, CancellationToken ct) =>

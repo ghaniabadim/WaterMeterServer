@@ -1,0 +1,2767 @@
+openapi: 3.0.3
+info:
+  title: Water Meter Server API
+  version: 2.0.0
+  description: |
+    قرارداد API سرور مدیریت کنتور آب.
+    ابتدا از `/api/v2/auth/login` توکن بگیرید؛ گذرواژه در جدول کاربران به‌صورت hash ذخیره و token فقط به‌صورت hash در دیتابیس نگهداری می‌شود. مدیر اولیه با credentialهای `Auth__InitialUsername/Password` در نخستین ورود ساخته می‌شود. مدیر سیستم می‌تواند کاربران و دسترسی tenant را مدیریت کند. برای سازگاری، `X-Api-Key` و مسیرهای `/api` نیز پذیرفته می‌شوند.
+    این فایل قرارداد نسخهٔ دوم API را نشان می‌دهد. همهٔ منابع نسخهٔ جاری در `/api/v2` در دسترس‌اند؛ مسیرهای `/api/v1` برای سازگاری حفظ شده‌اند. این نسخه در حال انتقال کلاینت‌هاست و تغییرات معنایی باید در همین قرارداد و پیاده‌سازی هم‌زمان ثبت شوند. مسیرهای `/api` نیز به‌عنوان alias سازگاری در دسترس‌اند. مسیرهای `/healthz` و `/readyz` عمومی هستند.
+    برای کاربر چندسازمانی، `X-Tenant-Code` را در هر درخواست مشخص کنید؛ انتخاب فقط میان عضویت‌های کاربر و زیرمجموعه‌های Tenantهای عضو مجاز است. بدون این header، Tenant اصلی کاربر انتخاب می‌شود.
+servers:
+  - url: http://localhost:5080
+    description: محیط محلی
+security:
+  - BearerAuth: []
+  - ApiKeyAuth: []
+tags:
+  - name: Authentication
+  - name: Users
+  - name: Subscribers
+  - name: Tenants
+  - name: OperatingUnits
+  - name: Meters
+  - name: DeviceModels
+  - name: Commands
+  - name: Firmware
+  - name: Audit
+paths:
+  /healthz:
+    get:
+      summary: سلامت فرایند سرور
+      security: []
+      responses:
+        '200':
+          description: سرور فعال است
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: healthy }
+  /readyz:
+    get:
+      summary: آمادگی سرور و اتصال پایگاه داده
+      security: []
+      responses:
+        '200':
+          description: سرور و دیتابیس آماده‌اند
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ready }
+                  dependency: { type: string, example: database }
+        '503':
+          description: دیتابیس در دسترس نیست
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: not_ready }
+                  dependency: { type: string, example: database }
+  /api/v2/auth/login:
+    post:
+      tags: [Authentication]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string }
+                password: { type: string, format: password }
+      responses:
+        '200':
+          description: Access token and assigned user scope
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '401':
+          description: Invalid credentials
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '429':
+          description: بیش از ۱۰ تلاش ورود در پنجرهٔ ۵ دقیقه‌ای
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/auth/register:
+    post:
+      tags: [Authentication]
+      summary: ثبت‌نام عمومی؛ حساب تا بررسی مدیر غیرفعال می‌ماند
+      description: نقش اولیه customer است و ورود تا تأیید مدیر سیستم ممکن نیست. کد tenant فعال الزامی است.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PublicRegistration' }
+      responses:
+        '202':
+          description: درخواست ثبت شد و منتظر بررسی است
+          headers:
+            Location:
+              description: مسیر منبع کاربر ایجادشده
+              schema: { type: string, format: uri-reference }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409':
+          description: نام کاربری تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '429':
+          description: بیش از ۱۰ درخواست در پنجرهٔ ۵ دقیقه‌ای
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/auth/logout:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Authentication]
+      summary: لغو token نشست جاری
+      responses:
+        '204': { description: نشست لغو شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/auth/me:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Authentication]
+      summary: دریافت هویت و محدودهٔ Tenant کاربر جاری
+      description: فقط نشست Bearer کاربر را می‌پذیرد؛ API key مدیریتی هویت کاربر ندارد.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: کاربر و Tenant متصل به نشست جاری
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/auth/profile:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Authentication]
+      summary: به‌روزرسانی اطلاعات شخصی کاربر جاری
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOwnProfile' }
+      responses:
+        '200':
+          description: اطلاعات شخصی ذخیره شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateOwnProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: تغییر شمارهٔ همراه نیازمند provider و تأیید کد است که هنوز پیکربندی نشده
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/users/me:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Users]
+      summary: دریافت نمایه و scope کاربر نشست فعلی
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: اطلاعات هویتی، نقش، tenantها و واحدهای مجاز
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CurrentUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Users]
+      summary: به‌روزرسانی جزئی نمایهٔ کاربر جاری
+      description: فقط فیلدهای ارسالی تغییر می‌کنند؛ null به معنی بدون تغییر و رشتهٔ خالی برای فیلدهای nullable به معنی پاک‌کردن است. شمارهٔ همراه فقط با تأیید قابل تغییر است.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PatchOwnProfile' }
+      responses:
+        '200':
+          description: نمایهٔ کاربر به‌روزرسانی شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdateOwnProfile' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409':
+          description: تغییر شمارهٔ همراه نیازمند تأیید کد است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/auth/password:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Authentication]
+      summary: تغییر گذرواژهٔ کاربر جاری؛ در ورود نخست اجباری است
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeOwnPassword' }
+      responses:
+        '204': { description: گذرواژه تغییر کرد؛ نشست فعلی می‌ماند و نشست‌های دیگر لغو می‌شوند }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/users:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Users]
+      summary: فهرست صفحه‌بندی‌شدهٔ کاربران؛ users.manage به‌تنهایی کافی است و data.read لازم نیست؛ tenant/واحد همچنان محدود است
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: role
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: isActive
+          in: query
+          schema: { type: boolean }
+        - name: pendingReview
+          in: query
+          schema: { type: boolean }
+        - name: archived
+          in: query
+          description: به‌طور پیش‌فرض false است؛ برای فهرست آرشیو true بفرستید.
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: صفحهٔ کاربران بدون اطلاعات گذرواژه؛ تعداد کل در envelope و X-Total-Count
+          headers:
+            X-Total-Count:
+              schema: { type: integer, minimum: 0 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiUserPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است (به data.read نیازی نیست)؛ کاربر تفویض‌شده نمی‌تواند tenant یا واحد خارج از محدودهٔ خود را انتخاب کند
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    post:
+      tags: [Users]
+      summary: ساخت کاربر؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateApiUser' }
+      responses:
+        '201':
+          description: کاربر ساخته شد؛ رمز تصادفی فقط یک‌بار در initialPassword برگردانده می‌شود و باید امن تحویل داده شود. در فهرست و پاسخ‌های بعدی افشا نمی‌شود.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است؛ کاربر تفویض‌شده فقط tenantها و واحدهای مجاز را می‌تواند انتساب دهد و نمی‌تواند نقش با مجوزهای بیشتر واگذار کند
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '409':
+          description: نام کاربری از قبل وجود دارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/roles:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Roles]
+      summary: فهرست نقش‌های قابل مدیریت
+      responses:
+        '200':
+          description: کاتالوگ نقش‌ها و مجوزهای هر نقش
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RoleDefinition' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    post:
+      tags: [Roles]
+      summary: ایجاد نقش
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleRequest' }
+      responses:
+        '201':
+          description: نقش ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleDefinition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '409':
+          description: کد نقش تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/permissions:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Roles]
+      summary: فهرست مجوزهای قابل انتساب به نقش
+      responses:
+        '200':
+          description: کاتالوگ ثابت مجوزهای شناخته‌شده توسط API
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [code, name]
+                  properties:
+                    code: { type: string, enum: [data.read, data.write, users.manage, roles.manage, meters.manage, subscribers.manage, operating-units.manage, commands.read, commands.write, firmware.manage, audit.read] }
+                    name: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/roles/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Roles]
+      summary: ویرایش نقش و مجوزها
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RoleRequest' }
+      responses:
+        '200':
+          description: نقش ویرایش شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RoleDefinition' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: کد یا مجوزهای نقش محافظت‌شده قابل تغییر نیستند، یا کد تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    delete:
+      tags: [Roles]
+      summary: حذف نقش بدون کاربر وابسته
+      responses:
+        '204': { description: نقش حذف شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط SystemAdministrator دارای مجوز roles.manage مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: نقش محافظت‌شده است یا هنوز به کاربرانی اختصاص دارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/users/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Users]
+      summary: تغییر کاربر در محدودهٔ مدیر سامانه یا مدیر تفویض‌شدهٔ tenant/واحد
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateApiUser' }
+      responses:
+        '200':
+          description: دسترسی تغییر کرد و نشست‌های قبلی لغو شدند
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiUser' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است؛ تغییر tenant/واحد خارج از scope یا واگذاری نقش با مجوزهای فراتر رد می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: آخرین مدیر سیستم را نمی‌توان غیرفعال یا تنزل نقش داد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    delete:
+      tags: [Users]
+      summary: آرشیو نرم کاربر
+      responses:
+        '200': { description: کاربر آرشیو شد و نشست‌هایش لغو شدند }
+        '403':
+          description: مجوز users.manage لازم است؛ بررسی فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: آخرین مدیر سامانه را نمی‌توان آرشیو کرد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    patch:
+      tags: [Users]
+      summary: تغییر وضعیت آرشیو کاربر؛ برای بازیابی مقدار isArchived برابر false باشد
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isArchived]
+              properties:
+                isArchived: { type: boolean }
+      responses:
+        '200': { description: وضعیت آرشیو تغییر کرد }
+        '400':
+          description: آرشیو کردن با PATCH مجاز نیست؛ از DELETE استفاده کنید
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '403':
+          description: مجوز users.manage لازم است؛ تغییر فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/users/{id}/password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Users]
+      summary: بازنشانی گذرواژهٔ کاربر؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
+      deprecated: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeUserPassword' }
+      responses:
+        '204': { description: گذرواژه عوض شد و نشست‌های پیشین لغو شدند }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است؛ مدیر تفویض‌شده فقط کاربران tenant/واحد مجاز خود را مدیریت می‌کند
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Users]
+      summary: جایگزینی منبع گذرواژهٔ کاربر؛ نشست‌های قبلی لغو می‌شوند
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeUserPassword' }
+      responses:
+        '204': { description: گذرواژه عوض شد و نشست‌های پیشین لغو شدند }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است؛ مدیریت فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/users/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Users]
+      summary: تأیید یا رد ثبت‌نام عمومی
+      deprecated: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewApiUser' }
+      responses:
+        '200': { description: تصمیم بررسی ثبت شد }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403':
+          description: مجوز users.manage لازم است؛ بررسی و تخصیص فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: حساب در انتظار بررسی نیست
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/users/{id}/reviews:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Users]
+      summary: ایجاد تصمیم بررسی برای ثبت‌نام عمومی
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewApiUser' }
+      responses:
+        '200': { description: تصمیم بررسی ثبت شد }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403':
+          description: مجوز users.manage لازم است؛ بررسی و تخصیص فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: حساب در انتظار بررسی نیست
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/users/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Users]
+      deprecated: true
+      summary: بازیابی کاربر آرشیوشده
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200': { description: کاربر بازیابی شد }
+        '403':
+          description: مجوز users.manage لازم است؛ بازیابی فقط در tenant/واحد مجاز انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/subscribers:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Subscribers]
+      summary: فهرست مشترکین در محدودهٔ دسترسی
+      parameters:
+        - name: search
+          in: query
+          description: جست‌وجو در نام، کد ملی، تلفن و شمارهٔ اشتراک
+          schema: { type: string, maxLength: 100 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: province
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: city
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: operatingUnitId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: messagingEnabled
+          in: query
+          schema: { type: boolean }
+        - name: archived
+          in: query
+          description: true فقط بایگانی‌شده‌ها؛ در حالت پیش‌فرض فقط فعال‌ها
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: صفحهٔ مشترکین؛ تعداد کل پس از فیلتر در envelope و X-Total-Count بازگردانده می‌شود
+          headers:
+            X-Total-Count:
+              schema: { type: integer, minimum: 0 }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriberPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    post:
+      tags: [Subscribers]
+      summary: ایجاد مشترک و اشتراک‌های اولیه
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateSubscriber' }
+      responses:
+        '201':
+          description: مشترک ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscriber' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش یا واحد بهره‌برداری اجازهٔ نوشتن ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '409':
+          description: کد ملی یا شمارهٔ اشتراک تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/subscribers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Subscribers]
+      summary: جزئیات مشترک و اشتراک‌ها
+      responses:
+        '200':
+          description: مشترک در محدودهٔ دسترسی
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscriber' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Subscribers]
+      summary: ویرایش مشخصات مشترک و واحد بهره‌برداری
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSubscriber' }
+      responses:
+        '200':
+          description: مشخصات مشترک به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UpdatedSubscriber' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش یا واحد بهره‌برداری اجازهٔ ویرایش ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: کد ملی تکراری است یا انتقال با انتساب کنتور ناسازگار است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    delete:
+      tags: [Subscribers]
+      summary: بایگانی مشترک
+      responses:
+        '204': { description: مشترک بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ بایگانی ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: مشترک هنوز کنتور مرتبط دارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    patch:
+      tags: [Subscribers]
+      summary: تغییر وضعیت بایگانی مشترک؛ بازیابی با isArchived برابر false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [isArchived], properties: { isArchived: { type: boolean } } }
+      responses:
+        '204': { description: مشترک و اشتراک‌های وابسته بازیابی شدند }
+        '400':
+          description: آرشیو با DELETE انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '403':
+          description: مجوز subscribers.manage یا data.write لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/subscribers/{id}/restore:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Subscribers]
+      summary: بازیابی مشترک بایگانی‌شده و اشتراک‌هایش
+      deprecated: true
+      responses:
+        '204': { description: مشترک و اشتراک‌های بایگانی‌شدهٔ وابسته بازیابی شدند }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز subscribers.manage یا data.write لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/subscribers/{id}/subscriptions:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Subscribers]
+      summary: افزودن اشتراک به مشترک
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateSubscription' }
+      responses:
+        '201':
+          description: اشتراک ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ ایجاد اشتراک ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: شمارهٔ اشتراک تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/subscribers/{id}/subscriptions/{subscriptionId}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - name: subscriptionId
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Subscribers]
+      summary: ویرایش شماره و وضعیت اشتراک
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateSubscription' }
+      responses:
+        '200':
+          description: اشتراک به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Subscription' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ ویرایش اشتراک ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: شمارهٔ اشتراک تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    delete:
+      tags: [Subscribers]
+      summary: بایگانی اشتراک
+      responses:
+        '204': { description: اشتراک بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ بایگانی ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: اشتراک هنوز به کنتور متصل است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/tenants:
+    get:
+      tags: [Tenants]
+      summary: فهرست سلسله‌مراتب Tenantها
+      description: فقط مدیر سیستم مجاز است. نتیجه به‌صورت فهرست تخت با parentId بازمی‌گردد.
+      responses:
+        '200':
+          description: فهرست Tenantها
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/Tenant' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط مدیر سیستم مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    post:
+      tags: [Tenants]
+      summary: ایجاد Tenant
+      description: فقط مدیر سیستم مجاز است؛ حذف فیزیکی Tenant پشتیبانی نمی‌شود.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantRequest' }
+      responses:
+        '201':
+          description: Tenant ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط مدیر سیستم مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '409':
+          description: کد Tenant تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/tenants/{id}:
+    put:
+      tags: [Tenants]
+      summary: ویرایش Tenant و جایگاه والد آن
+      description: فقط مدیر سیستم مجاز است؛ چرخه در درخت والد/فرزند پذیرفته نمی‌شود.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TenantRequest' }
+      responses:
+        '200':
+          description: Tenant به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tenant' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فقط مدیر سیستم مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: کد Tenant تکراری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/operating-units:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [OperatingUnits]
+      summary: فهرست ریشه‌ها یا فرزندان یک واحد بهره‌برداری
+      parameters:
+        - name: parentId
+          in: query
+          description: در صورت حذف، ریشه‌های محدودهٔ کاربر برگردانده می‌شوند
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: province
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: city
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: archived
+          in: query
+          description: فهرست آرشیو فقط برای مدیر سیستم
+          schema: { type: boolean, default: false }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [name, meterCount, recentlySeen, createdAt], default: name }
+        - name: sortOrder
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - name: recentWithinMinutes
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 10080 }
+      responses:
+        '200':
+          description: واحدهای در محدودهٔ کاربر به همراه شمار کنتورها و شمار کنتورهای دیده‌شدهٔ اخیر
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: '#/components/schemas/OperatingUnit' } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: فهرست آرشیو فقط برای مدیر سیستم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [OperatingUnits]
+      summary: ایجاد واحد بهره‌برداری
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateOperatingUnit' }
+      responses:
+        '201':
+          description: واحد ایجاد شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ ایجاد واحد در این سطح را ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/operating-units/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [OperatingUnits]
+      summary: جزئیات واحد بهره‌برداری
+      responses:
+        '200':
+          description: واحد در محدودهٔ دسترسی
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [OperatingUnits]
+      summary: ویرایش واحد، والد، رابط و محدودهٔ جغرافیایی
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateOperatingUnit' }
+      responses:
+        '200':
+          description: واحد به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ ویرایش یا تغییر والد ریشه را ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [OperatingUnits]
+      summary: بایگانی واحد خالی
+      responses:
+        '204': { description: واحد بایگانی شد }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: نقش اجازهٔ بایگانی ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: واحد فرزند یا مشترک، اشتراک یا کنتور وابسته دارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    patch:
+      tags: [OperatingUnits]
+      summary: تغییر وضعیت آرشیو واحد؛ بازیابی با isArchived برابر false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [isArchived], properties: { isArchived: { type: boolean } } }
+      responses:
+        '200': { description: واحد بازیابی شد }
+        '400':
+          description: آرشیو با DELETE انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '403':
+          description: مدیر سیستم با مجوز operating-units.manage لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ابتدا واحد والد را بازیابی کنید
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/operating-units/{id}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [OperatingUnits]
+      summary: بازیابی واحد آرشیوشده
+      deprecated: true
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200': { description: واحد بازیابی شد }
+        '403':
+          description: مدیر سیستم با مجوز operating-units.manage لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ابتدا واحد والد را بازیابی کنید
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/dashboard:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
+      operationId: getDashboard
+      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. recentlySeenMeters به معنی اتصال TCP فعال نیست. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
+      parameters:
+        - name: from
+          in: query
+          required: true
+          description: زمان ISO 8601 با offset صریح؛ مرز شروع شامل است و به UTC تبدیل می‌شود.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: زمان ISO 8601 با offset صریح؛ مرز پایان غیرشامل است و به UTC تبدیل می‌شود.
+          schema: { type: string, format: date-time }
+        - name: granularity
+          in: query
+          required: true
+          schema: { type: string, enum: [hourly, daily, monthly] }
+        - name: recentWithinMinutes
+          in: query
+          description: در صورت حذف، مقدار Dashboard:RecentlySeenWithinMinutes از تنظیمات سرور به کار می‌رود.
+          schema: { type: integer, minimum: 1, maximum: 10080 }
+        - name: operatingUnitId
+          in: query
+          description: شناسهٔ منطقهٔ انتخاب‌شده؛ داده‌های فرزندان قابل‌دسترسی آن نیز تجمیع می‌شوند.
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: داشبورد محدود به Tenant و واحدهای مجاز کاربر
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: منطقه خارج از محدودهٔ دسترسی کاربر است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/meter-models:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [DeviceModels]
+      summary: فهرست مدل‌های فعال کنتور و قابلیت‌های ثبت‌شده
+      description: فناوری، پروفایل پروتکل و قابلیت‌ها مستقل بازگردانده می‌شوند. نسخهٔ فعلی فقط پروفایل الکترومغناطیسی V0.3 را فعال می‌کند.
+      responses:
+        '200':
+          description: مدل‌های فعال
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/DeviceModel' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/communication-modules:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: فهرست ماژول‌های ارتباطی پشتیبانی‌شده برای کنتور الکترومغناطیسی
+      responses:
+        '200':
+          description: ماژول‌های ارتباطی؛ ماژول‌های سیم‌کارتی به ICCID نیاز دارند
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/CommunicationModule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/meters:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: فهرست صفحه‌بندی‌شدهٔ کنتورها
+      operationId: listMeters
+      parameters:
+        - name: search
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: status
+          in: query
+          schema: { type: integer, format: int32 }
+        - name: operatingUnitId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: subscriberId
+          in: query
+          schema: { type: integer, format: int64 }
+        - name: communicationModuleCode
+          in: query
+          schema: { type: string, enum: [2g, 4g, nb-iot] }
+        - name: modelCode
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: simOperator
+          in: query
+          schema: { type: string, maxLength: 64 }
+        - name: lastReadingFrom
+          in: query
+          description: آخرین قرائت در یا پس از این زمان UTC
+          schema: { type: string, format: date-time }
+        - name: lastReadingTo
+          in: query
+          description: انتهای غیرشامل بازهٔ آخرین قرائت UTC
+          schema: { type: string, format: date-time }
+        - name: minimumAlertCount
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 14 }
+        - name: maximumAlertCount
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 14 }
+        - name: archived
+          in: query
+          description: فهرست آرشیو فقط برای مدیر سیستم
+          schema: { type: boolean, default: false }
+        - name: recentlySeen
+          in: query
+          description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
+          schema: { type: boolean }
+        - name: recentWithinMinutes
+          in: query
+          description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
+          schema: { type: integer, minimum: 1, maximum: 10080 }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [serialNumber, status, lastSeenAt, modelCode, simOperator, alertCount], default: serialNumber }
+        - name: sortDirection
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: فهرست کنتورها
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeterPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: واحد خواسته‌شده خارج از scope کاربر است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+    post:
+      tags: [Meters]
+      summary: ثبت سریال کنتور برای پذیرش handshake
+      operationId: registerMeter
+      description: مدیر سیستم باید tenantCode را مشخص کند؛ کاربر Tenant فقط در Tenant و واحدهای مجاز خود ثبت می‌کند.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateMeter' }
+      responses:
+        '201':
+          description: کنتور ثبت شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: کاربر فقط‌خواندنی یا خارج از scope واحد است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: سریال از قبل ثبت شده است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/meters/{serialNumber}:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: جزئیات پایهٔ کنتور
+      operationId: getMeter
+      responses:
+        '200':
+          description: جزئیات پایه و انتساب کنتور
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Meters]
+      summary: ویرایش مدل، وضعیت و ماژول ارتباطی کنتور الکترومغناطیسی
+      operationId: updateMeter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UpdateMeter' }
+      responses:
+        '200':
+          description: مشخصات پایهٔ کنتور به‌روز شد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: کاربر فقط‌خواندنی است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Meters]
+      summary: آرشیو نرم کنتور
+      responses:
+        '204': { description: کنتور آرشیو شد }
+        '403':
+          description: مجوز meters.manage لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Meters]
+      summary: تغییر وضعیت آرشیو کنتور؛ بازیابی با isArchived برابر false
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [isArchived], properties: { isArchived: { type: boolean } } }
+      responses:
+        '204': { description: کنتور بازیابی شد }
+        '400':
+          description: آرشیو با DELETE انجام می‌شود
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '403':
+          description: مدیر سیستم با مجوز meters.manage لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/restore:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Meters]
+      summary: بازیابی کنتور آرشیوشده
+      deprecated: true
+      parameters:
+        - $ref: '#/components/parameters/SerialNumber'
+      responses:
+        '204': { description: کنتور بازیابی شد }
+        '403':
+          description: مدیر سیستم با مجوز meters.manage لازم است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/assignment:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Meters]
+      summary: تغییر واحد، اشتراک و موقعیت نصب
+      operationId: updateMeterAssignment
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MeterAssignment' }
+      responses:
+        '200':
+          description: انتساب تغییر کرد
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Meter' }
+        '400':
+          description: دادهٔ انتساب نامعتبر است یا نقطهٔ نصب خارج از مرز واحد بهره‌برداری است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: تغییر خارج از scope مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/monitoring:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: وضعیت جاری کنتور، شیر/پمپ/برق، آخرین telemetry، freeze و هشدارهای فعال
+      operationId: getMeterMonitoring
+      responses:
+        '200':
+          description: timestampها ISO 8601 و مصرف بر حسب مترمکعب است؛ حضور LastSeenAt به معنی اتصال آنلاین نیست.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeterMonitoring' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/telemetry:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: تله‌متری خام صفحه‌بندی‌شده
+      operationId: listMeterTelemetry
+      parameters:
+        - name: from
+          in: query
+          description: زمان ISO 8601 دارای منطقهٔ زمانی؛ مرز شامل است
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: زمان ISO 8601 دارای منطقهٔ زمانی؛ مرز انتهایی شامل نیست
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: رکوردها از جدید به قدیم مرتب شده‌اند
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TelemetryPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/usage:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: مصرف تجمیعی کنتور بر اساس timezone سازمان
+      operationId: listMeterUsage
+      description: from/to لحظه‌های ISO 8601 با offset صریح و بازهٔ [from,to) هستند. bucket ساعتی بر مبنای UTC است؛ روز و ماه بر اساس timezone جاری Tenant (تقویم میلادی) ساخته می‌شوند. برای daily/monthly اگر بازه فقط بخشی از bucket را بپوشاند، مقدار کامل bucket بازگردانده می‌شود. برای نمایش تقویم شمسی، کلید روز/ماه میلادی را در UI به شمسی تبدیل کنید.
+      parameters:
+        - name: granularity
+          in: query
+          required: true
+          schema: { type: string, enum: [hourly, daily, monthly] }
+        - name: from
+          in: query
+          required: true
+          description: زمان ISO 8601 با offset صریح؛ مرز شروع شامل است و به UTC تبدیل می‌شود.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          required: true
+          description: زمان ISO 8601 با offset صریح؛ مرز پایان غیرشامل است و به UTC تبدیل می‌شود.
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: مقدارهای usage بر حسب مترمکعب
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UsagePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/alarms:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: هشدارهای فعال و logهای ثبت‌شدهٔ تغییر وضعیت
+      operationId: listMeterAlarms
+      description: فهرست فعال از snapshot وضعیت جاری می‌آید؛ تاریخچه هر تغییر فعال/رفع پرچم‌های هشدار B070 را ثبت می‌کند. ExternalPowerConnected وضعیت تغذیه است و در دستهٔ هشدار قرار نمی‌گیرد.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: هشدارهای فعال و تاریخچهٔ صفحه‌بندی‌شده
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AlarmResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/events:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: رویدادهای کنتور
+      operationId: listMeterEvents
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: رویدادها از جدید به قدیم
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/EventPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/operations:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Commands]
+      summary: تاریخچهٔ صفحه‌بندی‌شدهٔ عملیات همان کنتور
+      operationId: listMeterOperations
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [Pending, Succeeded, Failed, Timeout, Disconnected, Cancelled, DuplicateResponse, SequenceMismatch, QueueExpired] }
+        - name: from
+          in: query
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          schema: { type: string, format: date-time }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: نتیجه‌ها از جدید به قدیم؛ payload خام درخواست/پاسخ بازگردانده نمی‌شود
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperationPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/requests:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Commands]
+      summary: تاریخچه ۱۰۰ درخواست اخیر کنتور
+      operationId: listMeterRequests
+      responses:
+        '200':
+          description: درخواست‌ها
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CommandRequestSummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      tags: [Commands]
+      summary: ایجاد حداکثر ۵ فرمان خام
+      operationId: createMeterRequests
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: کلید یکتا برای جلوگیری از ثبت تکراری؛ استفادهٔ مجدد با محتوای متفاوت پاسخ 409 می‌دهد.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommandRequest'
+            examples:
+              read:
+                value:
+                  functionCode: 4
+                  commands:
+                    - commandId: 28914
+                      payloadBase64: ""
+      responses:
+        '202':
+          description: فرمان‌ها در صف ارسال قرار گرفتند
+          headers:
+            Location:
+              description: مسیر درخواست ایجادشده یا مجموعهٔ درخواست‌های کنتور
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchAccepted'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: کلید idempotency قبلاً با محتوای دیگری استفاده شده است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/meters/{serialNumber}/settings:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Commands]
+      summary: آخرین تنظیمات خوانده‌شده و تأییدشدهٔ کنتور
+      description: مقادیر از snapshot مستقلِ پاسخ موفق Function Code 4 می‌آیند؛ دادهٔ رمز امنیتی و payload خام حذف می‌شوند. فقط اشیایی که decoder صریح دارند ارائه می‌شوند. فیلدهای مقدار بر اساس valueType ساختار مشخص دارند.
+      operationId: getMeterSettings
+      responses:
+        '200':
+          description: آخرین مقدار مشاهده‌شده برای هر شیء تنظیماتی پشتیبانی‌شده
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/MeterSetting' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/requests/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Commands]
+      summary: جزئیات یک درخواست
+      operationId: getRequest
+      responses:
+        '200':
+          description: جزئیات درخواست
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandRequest'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/audit/events:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Audit]
+      summary: خواندن رخدادهای audit برای SystemAdministrator
+      operationId: listAuditEvents
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: beforeId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        '200':
+          description: رخدادهای audit از جدید به قدیم
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer, format: int64 }
+                    level: { type: string }
+                    message: { type: string, description: JSON محتوای audit }
+                    timestamp: { type: string, format: date-time }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: دسترسی فقط برای نقش SystemAdministrator مجاز است
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/command-catalog:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Commands]
+      summary: کاتالوگ عمومی یا capabilityهای فرمان یک کنتور
+      operationId: getCommandCatalog
+      parameters:
+        - name: serialNumber
+          in: query
+          required: false
+          description: در صورت ارسال، فقط عملیات و modeهای ثبت‌شده برای مدل همین کنتور برگردانده می‌شوند؛ کنتور خارج از محدودهٔ کاربر 404 می‌دهد.
+          schema: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
+      responses:
+        '200':
+          description: کاتالوگ کامل یا محدودشده به capabilityهای مدل کنتور
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommandCatalog'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/meters/{serialNumber}/commands:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Commands]
+      summary: ایجاد فرمان هوشمند
+      operationId: createSmartCommand
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: کلید یکتا برای جلوگیری از اجرای تکراری؛ استفادهٔ مجدد با payload متفاوت پاسخ 409 می‌دهد.
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SmartCommandRequest'
+      responses:
+        '202':
+          description: فرمان در صف ارسال قرار گرفت
+          headers:
+            Location:
+              description: مسیر منبع درخواست برای پیگیری وضعیت نهایی
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartAccepted'
+        '400':
+          description: درخواست نامعتبر است یا capability این عملیات برای مدل کنتور ثبت نشده است.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/meters/{serialNumber}/firmware:
+    parameters:
+      - $ref: '#/components/parameters/SerialNumber'
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    post:
+      tags: [Firmware]
+      summary: ایجاد درخواست ارتقای firmware
+      operationId: createFirmwareUpgrade
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, currentVersion, targetVersion]
+              properties:
+                file: { type: string, format: binary }
+                currentVersion: { type: string }
+                targetVersion: { type: string }
+      responses:
+        '202':
+          description: درخواست ارتقا ایجاد شد
+          headers:
+            Location:
+              description: مسیر منبع درخواست ارتقا
+              schema: { type: string, format: uri-reference }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirmwareAccepted'
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: ارتقای فعال دیگری برای کنتور وجود دارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/firmware/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Firmware]
+      summary: وضعیت ارتقای firmware
+      operationId: getFirmwareUpgrade
+      responses:
+        '200':
+          description: وضعیت ارتقا
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirmwareStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: opaque
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  parameters:
+    TenantContext:
+      name: X-Tenant-Code
+      in: header
+      required: false
+      description: انتخاب Tenant جاری؛ باید یکی از Tenantهای قابل دسترس کاربر باشد. در نبود آن Tenant اصلی کاربر به‌کار می‌رود.
+      schema: { type: string, maxLength: 128 }
+    OperatingUnitContext:
+      name: X-Operating-Unit-Id
+      in: header
+      required: false
+      description: انتخاب واحد بهره‌برداری فعال؛ باید در محدودهٔ مجاز کاربر و Tenant انتخاب‌شده باشد و scope آن واحد و زیرواحدهای مجازش را شامل می‌شود. در نبود آن، scope همهٔ واحدهای مجاز کاربر اعمال می‌شود.
+      schema: { type: integer, format: int64, minimum: 1 }
+    SerialNumber:
+      name: serialNumber
+      in: path
+      required: true
+      schema: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
+  responses:
+    Unauthorized:
+      description: کلید API نامعتبر یا ارسال نشده است
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
+    NotFound:
+      description: منبع پیدا نشد
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
+    BadRequest:
+      description: ورودی نامعتبر است
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
+  schemas:
+    LoginResponse:
+      type: object
+      required: [accessToken, expiresAt, role, mustChangePassword]
+      properties:
+        accessToken: { type: string }
+        expiresAt: { type: string, format: date-time }
+        role: { type: string, description: کد نقش از کاتالوگ نقش‌ها }
+        tenantCode: { type: string, nullable: true }
+        mustChangePassword: { type: boolean, description: برای کاربر با گذرواژهٔ اولیه true است؛ تا تغییر گذرواژه فقط auth/me، auth/password و auth/logout مجازند }
+    TenantRequest:
+      type: object
+      required: [code, name, status, timeZone]
+      properties:
+        code: { type: string, maxLength: 128 }
+        name: { type: string, maxLength: 256 }
+        parentId: { type: integer, format: int64, nullable: true }
+        status: { type: string, enum: [Inactive, Active, Suspended] }
+        timeZone: { type: string, example: Asia/Tehran, description: شناسهٔ معتبر IANA }
+    Tenant:
+      type: object
+      required: [id, code, name, status, timeZone, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
+        status: { type: string, enum: [Inactive, Active, Suspended] }
+        timeZone: { type: string }
+        createdAt: { type: string, format: date-time }
+    CurrentUser:
+      type: object
+      required: [id, username, role, permissions, expiresAt, mustChangePassword]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        role: { type: string, description: کد نقش قابل تنظیم }
+        permissions:
+          type: array
+          description: مجوزهای مؤثر نقش فعلی؛ برای نمایش منوهای مجاز استفاده شود و تغییرات نقش در درخواست بعدی اعمال می‌شود.
+          items: { type: string }
+        mustChangePassword: { type: boolean }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        expiresAt: { type: string, format: date-time }
+        tenant:
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/TenantSummary'
+        availableTenants:
+          type: array
+          items: { $ref: '#/components/schemas/TenantSummary' }
+        operatingUnits:
+          type: array
+          items: { $ref: '#/components/schemas/CurrentOperatingUnit' }
+        activeOperatingUnitId: { type: integer, format: int64, nullable: true }
+    CurrentOperatingUnit:
+      type: object
+      required: [id, name, tenantCode]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
+        tenantCode: { type: string }
+    TenantSummary:
+      type: object
+      required: [id, code, name]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string }
+        name: { type: string }
+        parentId: { type: integer, format: int64, nullable: true }
+    OperatingUnit:
+      type: object
+      required: [id, tenantId, name, createdAt, updatedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        tenantId: { type: integer, format: int64 }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072, description: GeoJSON Polygon معتبر }
+        meterCount: { type: integer, nullable: true, minimum: 0 }
+        recentlySeenMeterCount: { type: integer, nullable: true, minimum: 0 }
+        recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080 }
+        isArchived: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    CreateOperatingUnit:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
+    UpdateOperatingUnit:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        parentId: { type: integer, format: int64, nullable: true }
+        officeAddress: { type: string, nullable: true, maxLength: 512 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        contactUserId: { type: integer, format: int64, nullable: true }
+        boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
+    Subscriber:
+      type: object
+      required: [id, name, messagingEnabled, subscriptions]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        nationalId: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true }
+        city: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptions:
+          type: array
+          items: { $ref: '#/components/schemas/Subscription' }
+    UpdatedSubscriber:
+      type: object
+      required: [id, name, messagingEnabled]
+      properties:
+        id: { type: integer, format: int64 }
+        name: { type: string }
+        nationalId: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true }
+        city: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    CreateSubscriber:
+      type: object
+      required: [name, messagingEnabled]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        landlinePhone: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64 }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptions:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/SubscriptionInput' }
+    UpdateSubscriber:
+      type: object
+      required: [name, messagingEnabled]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        phone: { type: string, nullable: true, maxLength: 32 }
+        landlinePhone: { type: string, nullable: true, maxLength: 32, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
+        mobilePhone: { type: string, nullable: true, maxLength: 32, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
+        messagingPlatform: { type: string, nullable: true, maxLength: 64, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
+        messagingEnabled: { type: boolean }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    SubscriptionInput:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    Subscription:
+      type: object
+      required: [id, accountNumber, isActive]
+      properties:
+        id: { type: integer, format: int64 }
+        accountNumber: { type: string }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    CreateSubscription:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    UpdateSubscription:
+      type: object
+      required: [accountNumber, isActive]
+      properties:
+        accountNumber: { type: string, minLength: 1, maxLength: 64 }
+        isActive: { type: boolean }
+    Error:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        code: { type: string, nullable: true, description: کد ماشین‌خوان خطا؛ مانند password_change_required یا mobile_verification_required }
+    ProblemDetails:
+      type: object
+      required: [type, title, status, instance, code, traceId]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer, minimum: 400, maximum: 599 }
+        detail: { type: string, nullable: true }
+        instance: { type: string, nullable: true }
+        code: { type: string, description: کد پایدار و ماشین‌خوان خطا }
+        traceId: { type: string }
+        errors: { type: object, additionalProperties: true, nullable: true }
+    ApiUser:
+      type: object
+      required: [id, username, role, isActive, isPendingReview, isArchived, mustChangePassword, createdAt, updatedAt]
+      properties:
+        id: { type: integer, format: int64 }
+        username: { type: string }
+        role: { type: string, description: کد نقش از کاتالوگ نقش‌ها }
+        tenantCode: { type: string, nullable: true }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        isActive: { type: boolean }
+        isPendingReview: { type: boolean }
+        isArchived: { type: boolean }
+        mustChangePassword: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        lastLoginAt: { type: string, format: date-time, nullable: true }
+        initialPassword: { type: string, nullable: true, readOnly: true, description: فقط در پاسخ یک‌بارهٔ ساخت کاربر برگردانده می‌شود؛ در فهرست و پاسخ‌های بعدی null است و باید فوراً به کاربر تحویل و سپس دور ریخته شود }
+        operatingUnitIds:
+          type: array
+          items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت؛ اختصاص Tenant والد، فرزندان فعال آن را نیز در دسترس قرار می‌دهد.
+          items: { type: string }
+    CreateApiUser:
+      type: object
+      required: [username, role, fullName, mobilePhone]
+      properties:
+        username: { type: string, minLength: 6, maxLength: 20, pattern: '^[A-Za-z0-9._@+-]+$' }
+        role: { type: string, maxLength: 64, description: کد نقش موجود در کاتالوگ نقش‌ها }
+        tenantCode: { type: string, nullable: true, description: برای نقش‌های tenant الزامی است؛ مدیر سامانه باید null باشد }
+        fullName: { type: string, minLength: 1, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        isActive: { type: boolean, default: true }
+        operatingUnitIds:
+          type: array
+          items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت کاربر.
+          items: { type: string }
+    UpdateApiUser:
+      type: object
+      required: [role, isActive]
+      properties:
+        role: { type: string, maxLength: 64, description: کد نقش موجود در کاتالوگ نقش‌ها }
+        tenantCode: { type: string, nullable: true }
+        isActive: { type: boolean }
+        fullName: { type: string, nullable: true, maxLength: 200 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        mobilePhone: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+        operatingUnitIds:
+          type: array
+          items: { type: integer, format: int64 }
+        tenantCodes:
+          type: array
+          description: Tenantهای عضویت کاربر.
+          items: { type: string }
+    PublicRegistration:
+      type: object
+      required: [username, password, fullName, mobilePhone, tenantCode]
+      properties:
+        username: { type: string, minLength: 6, maxLength: 20, pattern: '^[A-Za-z0-9._@+-]+$' }
+        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        fullName: { type: string, minLength: 1, maxLength: 200 }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
+        tenantCode: { type: string, minLength: 1 }
+    ReviewApiUser:
+      type: object
+      required: [decision]
+      properties:
+        decision: { type: string, enum: [approve, reject] }
+        role: { type: string, description: نقش در حالت approve؛ admin مجاز نیست }
+        operatingUnitIds:
+          type: array
+          items: { type: integer, format: int64 }
+    ChangeUserPassword:
+      type: object
+      required: [password]
+      properties:
+        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
+    RoleDefinition:
+      type: object
+      required: [id, code, name, isProtected, permissions]
+      properties:
+        id: { type: integer, format: int64 }
+        code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
+        name: { type: string, maxLength: 160 }
+        isProtected: { type: boolean, description: نقش محافظت‌شده حذف نمی‌شود؛ کد و مجوزهایش قفل‌اند، اما نام آن قابل ویرایش است }
+        permissions:
+          type: array
+          items: { type: string, maxLength: 80 }
+    RoleRequest:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string, maxLength: 64, pattern: '^[A-Za-z0-9_-]+$' }
+        name: { type: string, maxLength: 160 }
+        permissions:
+          type: array
+          items: { type: string, maxLength: 80 }
+    ChangeOwnPassword:
+      type: object
+      required: [newPassword]
+      properties:
+        currentPassword: { type: string, format: password, description: برای ورود عادی الزامی است؛ هنگام تغییر اجباری گذرواژهٔ اولیه لازم نیست }
+        newPassword: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+    Meter:
+      type: object
+      required: [id, serialNumber, status, hasPendingCommands, isArchived, model]
+      properties:
+        id: { type: integer, format: int64 }
+        serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
+        status: { type: integer, format: int32 }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
+        hasPendingCommands: { type: boolean }
+        tenantId: { type: integer, format: int64, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        subscriptionId: { type: integer, format: int64, nullable: true }
+        subscriberId: { type: integer, format: int64, nullable: true }
+        subscriberName: { type: string, nullable: true }
+        accountNumber: { type: string, nullable: true }
+        operatingUnitName: { type: string, nullable: true }
+        recentlySeen: { type: boolean, nullable: true, description: null when no threshold was requested; this does not prove a live TCP session }
+        positiveCumulative: { type: number, nullable: true, description: مترمکعب }
+        reverseCumulative: { type: number, nullable: true, description: مترمکعب }
+        instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
+        signalStrength: { type: integer, nullable: true }
+        activeAlarmCodes: { type: array, items: { type: string } }
+        installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
+        installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
+        installationAddress: { type: string, nullable: true, maxLength: 500 }
+        communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32, description: شمارهٔ تلفن سیم‌کارت؛ مستقل از ICCID }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد؛ واحد مترمکعب بر ساعت }
+        isArchived: { type: boolean }
+        model: { $ref: '#/components/schemas/DeviceModel' }
+    CommunicationModule:
+      type: object
+      required: [code, name, requiresSimIccid]
+      properties:
+        code: { type: string, enum: [2g, 4g, nb-iot] }
+        name: { type: string }
+        requiresSimIccid: { type: boolean }
+    DeviceModel:
+      type: object
+      required: [code, name, technologyCode, protocolProfileCode, isProtocolSupported, capabilities]
+      properties:
+        code: { type: string, maxLength: 64 }
+        name: { type: string, maxLength: 160 }
+        technologyCode: { type: string, maxLength: 64, description: شناسهٔ پایدار فناوری اندازه‌گیری }
+        protocolProfileCode: { type: string, maxLength: 96, description: پروفایل پروتکل؛ لزوماً به معنی پشتیبانی کد نیست }
+        isProtocolSupported: { type: boolean, description: فقط پروفایل‌های پشتیبانی‌شده برای ثبت و انتخاب برگردانده می‌شوند }
+        capabilities:
+          type: array
+          description: شناسه‌های قابلیت ثبت‌شدهٔ مدل؛ برای فرمان‌ها قالب `command.{read|write|record}.0xNNNN` دارد و فرمان فقط در صورت وجود capability همان مدل پذیرفته می‌شود.
+          items: { type: string, maxLength: 100 }
+    MeterPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/Meter' }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+        offset: { type: integer, minimum: 0 }
+    CreateMeter:
+      type: object
+      required: [serialNumber, communicationModuleCode]
+      properties:
+        serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
+        tenantCode: { type: string, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
+        communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
+    UpdateMeter:
+      type: object
+      required: [modelCode, status, communicationModuleCode]
+      properties:
+        modelCode: { type: string, maxLength: 64, description: باید مدل الکترومغناطیسی پشتیبانی‌شده باشد }
+        status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
+        communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
+        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simOperator: { type: string, nullable: true, maxLength: 64 }
+        maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
+    MeterAssignment:
+      type: object
+      required: [subscriptionId, operatingUnitId, installationLatitude, installationLongitude, installationAddress]
+      properties:
+        subscriptionId: { type: integer, format: int64, nullable: true }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        installationLatitude: { type: number, nullable: true, minimum: -90, maximum: 90 }
+        installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
+        installationAddress: { type: string, nullable: true, maxLength: 500 }
+    MeterMonitoring:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        serialNumber: { type: string }
+        status: { type: integer, format: int32 }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
+        pumpOff: { type: boolean, nullable: true, description: null یعنی هنوز snapshot وضعیت هشدار نداریم }
+        externalPowerConnected: { type: boolean, nullable: true, description: null یعنی هنوز snapshot وضعیت هشدار نداریم }
+        valveState: { allOf: [{ $ref: '#/components/schemas/ValveState' }], nullable: true, description: آخرین وضعیت خوانده‌شدهٔ 0x70DA؛ null یعنی هنوز از کنتور خوانده نشده است }
+        mainVoltage: { type: number, nullable: true }
+        backupVoltage: { type: number, nullable: true }
+        signalStrength: { type: integer, nullable: true }
+        positiveCumulative: { type: number, nullable: true, description: مترمکعب }
+        reverseCumulative: { type: number, nullable: true, description: مترمکعب }
+        instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
+        remainingAmount: { type: number, nullable: true }
+        pumpRunningTime: { type: integer, format: int64, nullable: true }
+        latestTelemetry: { allOf: [{ $ref: '#/components/schemas/TelemetryRecord' }], nullable: true }
+        latestDailyFrozen: { allOf: [{ $ref: '#/components/schemas/FrozenSnapshot' }], nullable: true }
+        activeAlarms: { type: array, items: { type: string } }
+        alarmSnapshotAt: { type: string, format: date-time, nullable: true }
+    ValveState:
+      type: object
+      required: [code, label, observedAt]
+      properties:
+        code: { type: integer, enum: [0, 1, 2] }
+        label: { type: string, enum: ["Exit Lock", "Lock Open (Valve Closed)", "Lock Closed (Valve Open)"] }
+        observedAt: { type: string, format: date-time }
+    TelemetryRecord:
+      type: object
+      properties:
+        recordedAt: { type: string, format: date-time }
+        terminalTime: { type: string, format: date-time }
+        mainVoltage: { type: number }
+        backupVoltage: { type: number }
+        signalStrength: { type: integer }
+        positiveCumulative: { type: number, description: مترمکعب }
+        reverseCumulative: { type: number, description: مترمکعب }
+        instantaneousFlow: { type: number, description: مترمکعب بر ساعت }
+        remainingAmount: { type: number }
+        pumpRunningTime: { type: integer, format: int64 }
+        remainingAllowance: { type: number }
+        additionalUsage: { type: number }
+        maxDailyTraffic: { type: number }
+        avgDailyFlowRate: { type: number }
+    TelemetryPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/TelemetryRecord' } }
+    FrozenSnapshot:
+      type: object
+      properties:
+        frozenAt: { type: string, format: date-time }
+        positiveCumulative: { type: number, description: مترمکعب }
+        reverseCumulative: { type: number, description: مترمکعب }
+    UsagePage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/UsageRecord' } }
+    UsageRecord:
+      type: object
+      properties:
+        period: { type: string, description: 'hourly کلید UTC به‌شکل RFC3339 است؛ daily و monthly کلید میلادی در timezone Tenant به‌شکل YYYY-MM-DD و YYYY-MM هستند. daily/monthly کل bucket را برمی‌گردانند.' }
+        firstReadingAt: { type: string, format: date-time }
+        lastReadingAt: { type: string, format: date-time }
+        initialPositiveCumulative: { type: number }
+        finalPositiveCumulative: { type: number }
+        initialReverseCumulative: { type: number }
+        finalReverseCumulative: { type: number }
+        positiveUsage: { type: number, description: مترمکعب }
+        reverseUsage: { type: number, description: مترمکعب }
+        netUsage: { type: number, description: مترمکعب }
+        sampleCount: { type: integer, minimum: 0 }
+    PageMetadata:
+      type: object
+      required: [total, limit, offset]
+      properties:
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 200 }
+        offset: { type: integer, minimum: 0 }
+    ApiUserPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/ApiUser' } }
+    SubscriberPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          required: [items]
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/Subscriber' } }
+    AlarmResponse:
+      type: object
+      properties:
+        active: { type: array, items: { type: string } }
+        updatedAt: { type: string, format: date-time, nullable: true }
+        history:
+          allOf:
+            - $ref: '#/components/schemas/PageMetadata'
+            - type: object
+              properties:
+                items: { type: array, items: { $ref: '#/components/schemas/AlarmHistory' } }
+    AlarmHistory:
+      type: object
+      properties:
+        timestamp: { type: string, format: date-time }
+        code: { type: string }
+        isActive: { type: boolean, description: وضعیت ثبت‌شده برای transition }
+        description: { type: string, nullable: true }
+    Dashboard:
+      type: object
+      required: [operatingUnitId, totalMeters, recentlySeenMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
+      properties:
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        totalMeters: { type: integer, minimum: 0 }
+        recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the effective interval; this does not prove a live TCP session }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }
+        activeAlarmCount: { type: integer, minimum: 0, description: Sum of currently active B070 alarm flags for in-scope meters }
+        granularity: { type: string, enum: [hourly, daily, monthly] }
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time }
+        consumption:
+          type: array
+          items:
+            type: object
+            required: [period, positiveUsage, reverseUsage, netUsage]
+            properties:
+              period: { type: string, description: 'hourly کلید UTC به‌شکل RFC3339 است؛ daily/monthly کلید میلادی در timezone Tenant هستند و مقدار کامل bucket را می‌دهند.' }
+              positiveUsage: { type: number, description: مترمکعب }
+              reverseUsage: { type: number, description: مترمکعب }
+              netUsage: { type: number, description: مترمکعب }
+        recentAlarms:
+          type: array
+          items:
+            type: object
+            properties:
+              serialNumber: { type: string }
+              timestamp: { type: string, format: date-time }
+              code: { type: string }
+              isActive: { type: boolean }
+        recentOperations:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: integer, format: int64 }
+              serialNumber: { type: string }
+              commandId: { type: integer }
+              functionCode: { type: integer, minimum: 0, maximum: 255 }
+              status: { type: string }
+              requestedBy: { type: string, nullable: true }
+              createdAt: { type: string, format: date-time }
+              respondedAt: { type: string, format: date-time, nullable: true }
+    OperationPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items:
+              type: array
+              items: { $ref: '#/components/schemas/MeterOperation' }
+    MeterOperation:
+      type: object
+      required: [id, functionCode, commandId, status, attemptCount, createdAt]
+      properties:
+        id: { type: integer, format: int64 }
+        functionCode: { type: integer, minimum: 0, maximum: 255 }
+        commandId: { type: integer, minimum: 0, maximum: 65535 }
+        status: { type: string }
+        attemptCount: { type: integer, minimum: 0 }
+        requestedBy: { type: string, nullable: true }
+        resultSummary: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time, nullable: true }
+        respondedAt: { type: string, format: date-time, nullable: true }
+    EventPage:
+      allOf:
+        - $ref: '#/components/schemas/PageMetadata'
+        - type: object
+          properties:
+            items: { type: array, items: { $ref: '#/components/schemas/EventRecord' } }
+    EventRecord:
+      type: object
+      properties:
+        timestamp: { type: string, format: date-time }
+        code: { type: string }
+        description: { type: string, nullable: true }
+    CommandCatalog:
+      type: object
+      required: [operations, objects]
+      properties:
+        operations:
+          type: array
+          items:
+            type: object
+            required: [name, title, functionCode]
+            properties:
+              name: { type: string }
+              title: { type: string }
+              functionCode: { type: integer, minimum: 0, maximum: 255 }
+        objects:
+          type: array
+          items:
+            type: object
+            required: [name, title, objectId, id, modes, payloadLength, valueType, schema]
+            properties:
+              name: { type: string }
+              title: { type: string }
+              objectId: { type: string, example: '0x70F2' }
+              id: { type: integer, minimum: 0, maximum: 65535 }
+              modes: { type: array, items: { type: string, enum: [read, write, record] } }
+              payloadLength: { type: integer, minimum: 0 }
+              valueType: { type: string }
+              allowedValues: { type: array, nullable: true, items: { type: string } }
+              schema:
+                type: object
+                nullable: true
+                allOf:
+                  - $ref: '#/components/schemas/CommandInputSchema'
+    CommandInputSchema:
+      type: object
+      required: [field, type, payloadLength, payloadBase64Allowed, description]
+      properties:
+        field: { type: string, enum: [value] }
+        type: { type: string, enum: [string, integer] }
+        format: { type: string, nullable: true, description: enum، uint16-big-endian، hex، ascii، date-time یا ipv4:port }
+        payloadLength: { type: integer, minimum: 0 }
+        minimum: { type: integer, nullable: true }
+        maximum: { type: integer, nullable: true }
+        allowedValues: { type: array, nullable: true, items: { type: string } }
+        payloadBase64Allowed: { type: boolean }
+        description: { type: string }
+    CommandItem:
+      type: object
+      required: [commandId]
+      properties:
+        commandId: { type: integer, minimum: 0, maximum: 65535 }
+        payloadBase64: { type: string, format: byte, default: "" }
+    CreateCommandRequest:
+      type: object
+      required: [functionCode, commands]
+      properties:
+        functionCode:
+          type: integer
+          format: int32
+          enum: [4, 5, 7, 8]
+        commands:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items: { $ref: '#/components/schemas/CommandItem' }
+    CommandRequestSummary:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        functionCode: { type: integer, format: int32 }
+        commandId: { type: integer }
+        status: { type: string }
+        executionResult: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        sentAt: { type: string, format: date-time, nullable: true }
+        respondedAt: { type: string, format: date-time, nullable: true }
+    CommandRequest:
+      allOf:
+        - $ref: '#/components/schemas/CommandRequestSummary'
+        - type: object
+          properties:
+            serialNumber: { type: string }
+            requestPayload: { type: string, format: byte }
+            responsePayload: { type: string, format: byte, nullable: true }
+    MeterSetting:
+      type: object
+      required: [objectId, name, title, value, valueType, observedAt]
+      properties:
+        objectId: { type: string, example: '0x70DA' }
+        name: { type: string }
+        title: { type: string }
+        value: { oneOf: [{ type: integer }, { type: string }, { type: object }] }
+        valueType:
+          type: string
+          enum: [date-time, ipv4-port, bit-mask, minutes, upload-schedule, daylight-saving, enum, uint16, text]
+        observedAt: { type: string, format: date-time }
+    BatchAccepted:
+      type: object
+      required: [meter, status, requestIds, replayed]
+      properties:
+        meter: { type: string }
+        status: { type: string, enum: [Pending] }
+        requestId: { type: integer, format: int64, nullable: true, description: برای یک فرمان شناسهٔ همان درخواست و برای چند فرمان null است }
+        requestIds:
+          type: array
+          items: { type: integer, format: int64 }
+        replayed: { type: boolean, description: اگر کلید idempotency تکرار شده باشد true است }
+    UpdateOwnProfile:
+      type: object
+      required: [fullName, mobilePhone, nationalId, province, city, address]
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 200 }
+        mobilePhone: { type: string, minLength: 1, maxLength: 32 }
+        nationalId: { type: string, nullable: true, maxLength: 32 }
+        province: { type: string, nullable: true, maxLength: 100 }
+        city: { type: string, nullable: true, maxLength: 100 }
+        address: { type: string, nullable: true, maxLength: 1024 }
+    PatchOwnProfile:
+      type: object
+      minProperties: 1
+      properties:
+        fullName: { type: string, minLength: 1, maxLength: 200, nullable: true }
+        nationalId: { type: string, maxLength: 32, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+        mobilePhone: { type: string, maxLength: 32, nullable: true, description: تغییر شماره تا تأیید کد رد می‌شود }
+        province: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+        city: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+        address: { type: string, maxLength: 1024, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+    SmartCommandRequest:
+      type: object
+      required: [operation]
+      properties:
+        operation:
+          type: string
+          enum: [read, write, readByStartTime, readByRecords]
+        objectName: { type: string }
+        objectId: { type: integer, minimum: 0, maximum: 65535 }
+        value: { type: string }
+        payloadBase64: { type: string, format: byte }
+        startTime: { type: string, format: date-time }
+        recordLimit: { type: integer, minimum: 1, maximum: 255 }
+        recordCount: { type: integer, minimum: 1, maximum: 255 }
+    SmartAccepted:
+      type: object
+      properties:
+        requestId: { type: integer, format: int64 }
+        meter: { type: string }
+        operation: { type: string }
+        objectName: { type: string }
+        objectId: { type: string, example: "0x70F2" }
+        status: { type: string, example: Pending }
+    FirmwareAccepted:
+      type: object
+      properties:
+        requestId: { type: integer, format: int64 }
+        meter: { type: string }
+        targetVersion: { type: string }
+        fileSize: { type: integer, format: int32 }
+        crc32: { type: string, example: "0xA1B2C3D4" }
+        status: { type: string }
+    FirmwareStatus:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        meterId: { type: string }
+        targetVersion: { type: string }
+        fileSize: { type: integer, format: int32 }
+        crc32: { type: string }
+        state: { type: string }
+        currentOffset: { type: integer, format: int32 }
+        chunkSize: { type: integer, format: int32 }
+        lastErrorMessage: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        lastUpdatedAt: { type: string, format: date-time, nullable: true }

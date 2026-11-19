@@ -12,7 +12,12 @@ public static class SubscriberEndpoints
 {
     public static IEndpointRouteBuilder MapSubscriberEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var (api, isV2) in new[]
+        {
+            (endpoints.MapGroup("/api"), false),
+            (endpoints.MapGroup("/api/v1"), false),
+            (endpoints.MapGroup("/api/v2"), true)
+        })
         {
             api.MapGet("/subscribers", async (HttpContext http, WaterMeterDbContext db,
                 string? search, string? province, string? city, long? operatingUnitId,
@@ -63,6 +68,7 @@ public static class SubscriberEndpoints
                                 item.IsActive, item.OperatingUnitId)).ToArray()))
                     .ToListAsync(ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (isV2) return Results.Ok(new ApiPage<SubscriberResponse>(result, total, pageSize, pageOffset));
                 return Results.Ok(result);
             });
 
@@ -141,7 +147,8 @@ public static class SubscriberEndpoints
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.create",
                     $"subscriber:{subscriber.Id}", new { subscriber.Id, subscriber.TenantId, subscriber.OperatingUnitId }, ct);
-                return Results.Created($"/api/v1/subscribers/{subscriber.Id}", ToResponse(subscriber));
+                return Results.Created(ApiResourceLocation.For(http, $"subscribers/{subscriber.Id}"),
+                    ToResponse(subscriber));
             });
 
             api.MapPut("/subscribers/{id:long}", async (HttpContext http, long id,
@@ -262,7 +269,8 @@ public static class SubscriberEndpoints
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscription.create",
                     $"subscription:{subscription.Id}", new { subscription.Id, subscription.SubscriberId }, ct);
-                return Results.Created($"/api/v1/subscribers/{id}/subscriptions/{subscription.Id}",
+                return Results.Created(ApiResourceLocation.For(http,
+                        $"subscribers/{id}/subscriptions/{subscription.Id}"),
                     new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
                         subscription.IsActive, subscription.OperatingUnitId));
             });
@@ -313,6 +321,25 @@ public static class SubscriberEndpoints
                 return Results.NoContent();
             });
         }
+        endpoints.MapPatch("/api/v2/subscribers/{id:long}", async (HttpContext http, long id,
+            SetArchiveStateRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            if (request.IsArchived is null) return Results.BadRequest(new { message = "فیلد isArchived الزامی است." });
+            if (request.IsArchived.Value) return Results.BadRequest(new { message = "برای آرشیو از DELETE استفاده کنید." });
+            var scope = ApiAccessContext.Get(http);
+            if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
+            var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
+                .SingleOrDefaultAsync(item => item.Id == id && item.IsArchived, ct);
+            if (subscriber is null) return Results.NotFound();
+            subscriber.IsArchived = false;
+            subscriber.UpdatedAt = DateTime.UtcNow;
+            await db.Subscriptions.Where(item => item.SubscriberId == id && item.IsArchived)
+                .ExecuteUpdateAsync(update => update.SetProperty(item => item.IsArchived, false)
+                    .SetProperty(item => item.UpdatedAt, DateTime.UtcNow), ct);
+            await db.SaveChangesAsync(ct);
+            await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscriber.restore", $"subscriber:{id}", new { subscriber.Id }, ct);
+            return Results.NoContent();
+        });
         return endpoints;
     }
 
@@ -386,6 +413,7 @@ public static class SubscriberEndpoints
                 subscription.IsActive, subscription.OperatingUnitId)).ToArray());
 
     public sealed record SubscriptionInput(string AccountNumber, bool IsActive, long? OperatingUnitId = null);
+    public sealed record SetArchiveStateRequest(bool? IsArchived);
     public sealed record CreateSubscriberRequest(string? Name, string? NationalId, string? Phone,
         bool MessagingEnabled, string? Province, string? City, string? Address, string? TenantCode,
         long? OperatingUnitId, List<SubscriptionInput>? Subscriptions, string? LandlinePhone = null,

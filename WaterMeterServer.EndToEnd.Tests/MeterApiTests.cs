@@ -497,6 +497,53 @@ public sealed class MeterApiTests
                     .Select(item => item.GetString()));
                 Assert.Equal(1, json.RootElement.GetProperty("history").GetProperty("total").GetInt32());
             }
+            using (var firstAlertPage = await admin.GetAsync(
+                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=0"))
+            {
+                Assert.Equal(HttpStatusCode.OK, firstAlertPage.StatusCode);
+                using var json = JsonDocument.Parse(await firstAlertPage.Content.ReadAsStringAsync());
+                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("items").GetArrayLength());
+                Assert.Equal(1, json.RootElement.GetProperty("limit").GetInt32());
+                Assert.Equal(meterSerial, json.RootElement.GetProperty("items")[0]
+                    .GetProperty("serialNumber").GetString());
+                Assert.True(json.RootElement.GetProperty("items")[0].GetProperty("isActive").GetBoolean());
+            }
+            string firstAlertId;
+            using (var firstPage = await admin.GetAsync(
+                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=0"))
+            {
+                using var json = JsonDocument.Parse(await firstPage.Content.ReadAsStringAsync());
+                firstAlertId = json.RootElement.GetProperty("items")[0].GetProperty("id").GetString()!;
+            }
+            using (var secondAlertPage = await admin.GetAsync(
+                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=1"))
+            {
+                Assert.Equal(HttpStatusCode.OK, secondAlertPage.StatusCode);
+                using var json = JsonDocument.Parse(await secondAlertPage.Content.ReadAsStringAsync());
+                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+                Assert.NotEqual(firstAlertId, json.RootElement.GetProperty("items")[0]
+                    .GetProperty("id").GetString());
+            }
+            using (var filteredAlertHistory = await admin.GetAsync(
+                       $"/api/v2/alerts?view=history&code=LowBattery&serialNumber={meterSerial}" +
+                       "&from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
+            {
+                Assert.Equal(HttpStatusCode.OK, filteredAlertHistory.StatusCode);
+                using var json = JsonDocument.Parse(await filteredAlertHistory.Content.ReadAsStringAsync());
+                var alert = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal("LowBattery", alert.GetProperty("code").GetString());
+            }
+            using (var invalidAlertView = await admin.GetAsync("/api/v2/alerts?view=unknown"))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidAlertView.StatusCode);
+            using (var allAlertSources = await admin.GetAsync(
+                       $"/api/v2/alerts?view=all&serialNumber={meterSerial}&limit=10"))
+            {
+                Assert.Equal(HttpStatusCode.OK, allAlertSources.StatusCode);
+                using var json = JsonDocument.Parse(await allAlertSources.Content.ReadAsStringAsync());
+                Assert.Equal(4, json.RootElement.GetProperty("total").GetInt32());
+            }
             using (var events = await admin.GetAsync($"/api/v1/meters/{meterSerial}/events"))
             {
                 Assert.Equal(HttpStatusCode.OK, events.StatusCode);
@@ -574,6 +621,25 @@ public sealed class MeterApiTests
             }
             using (var ownMeter = await reader.GetAsync($"/api/v1/meters/{meterSerial}"))
                 Assert.Equal(HttpStatusCode.OK, ownMeter.StatusCode);
+            using (var scopedAlerts = await reader.GetAsync(
+                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&operatingUnitId={unitId}&limit=1"))
+            {
+                Assert.Equal(HttpStatusCode.OK, scopedAlerts.StatusCode);
+                using var json = JsonDocument.Parse(await scopedAlerts.Content.ReadAsStringAsync());
+                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(unitId, json.RootElement.GetProperty("items")[0]
+                    .GetProperty("operatingUnitId").GetInt64());
+            }
+            using (var foreignScopedAlerts = await reader.GetAsync(
+                       $"/api/v2/alerts?view=all&serialNumber={foreignSerial}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, foreignScopedAlerts.StatusCode);
+                using var json = JsonDocument.Parse(await foreignScopedAlerts.Content.ReadAsStringAsync());
+                Assert.Equal(0, json.RootElement.GetProperty("total").GetInt32());
+            }
+            using (var outOfScopeAlerts = await reader.GetAsync(
+                       $"/api/v2/alerts?operatingUnitId={unitId + 100000}"))
+                Assert.Equal(HttpStatusCode.Forbidden, outOfScopeAlerts.StatusCode);
             using (var operations = await reader.GetAsync(
                        $"/api/v1/meters/{meterSerial}/operations?limit=1&offset=0&status=Pending" +
                        "&from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
@@ -627,7 +693,7 @@ public sealed class MeterApiTests
             }
             using (var hiddenMeter = await admin.GetAsync($"/api/v1/meters/{meterSerial}"))
                 Assert.Equal(HttpStatusCode.NotFound, hiddenMeter.StatusCode);
-            using (var restore = await admin.PostAsync($"/api/v1/meters/{meterSerial}/restore", null))
+            using (var restore = await admin.PatchAsJsonAsync($"/api/v2/meters/{meterSerial}", new { isArchived = false }))
                 Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
             using (var restoredMeter = await admin.GetAsync($"/api/v1/meters/{meterSerial}"))
                 Assert.Equal(HttpStatusCode.OK, restoredMeter.StatusCode);
@@ -683,69 +749,3 @@ public sealed class MeterApiTests
         Assert.Contains(uri.Port, new[] { 5080, 25080, 25081 });
     }
 }
-            using (var firstAlertPage = await admin.GetAsync(
-                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=0"))
-            {
-                Assert.Equal(HttpStatusCode.OK, firstAlertPage.StatusCode);
-                using var json = JsonDocument.Parse(await firstAlertPage.Content.ReadAsStringAsync());
-                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
-                Assert.Equal(1, json.RootElement.GetProperty("items").GetArrayLength());
-                Assert.Equal(1, json.RootElement.GetProperty("limit").GetInt32());
-                Assert.Equal(meterSerial, json.RootElement.GetProperty("items")[0]
-                    .GetProperty("serialNumber").GetString());
-                Assert.True(json.RootElement.GetProperty("items")[0].GetProperty("isActive").GetBoolean());
-            }
-            string firstAlertId;
-            using (var firstPage = await admin.GetAsync(
-                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=0"))
-            {
-                using var json = JsonDocument.Parse(await firstPage.Content.ReadAsStringAsync());
-                firstAlertId = json.RootElement.GetProperty("items")[0].GetProperty("id").GetString()!;
-            }
-            using (var secondAlertPage = await admin.GetAsync(
-                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&limit=1&offset=1"))
-            {
-                Assert.Equal(HttpStatusCode.OK, secondAlertPage.StatusCode);
-                using var json = JsonDocument.Parse(await secondAlertPage.Content.ReadAsStringAsync());
-                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
-                Assert.NotEqual(firstAlertId, json.RootElement.GetProperty("items")[0]
-                    .GetProperty("id").GetString());
-            }
-            using (var filteredAlertHistory = await admin.GetAsync(
-                       $"/api/v2/alerts?view=history&code=LowBattery&serialNumber={meterSerial}" +
-                       "&from=2026-10-26T10:00:00Z&to=2026-10-26T11:00:00Z"))
-            {
-                Assert.Equal(HttpStatusCode.OK, filteredAlertHistory.StatusCode);
-                using var json = JsonDocument.Parse(await filteredAlertHistory.Content.ReadAsStringAsync());
-                var alert = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
-                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
-                Assert.Equal("LowBattery", alert.GetProperty("code").GetString());
-            }
-            using (var invalidAlertView = await admin.GetAsync("/api/v2/alerts?view=unknown"))
-                Assert.Equal(HttpStatusCode.BadRequest, invalidAlertView.StatusCode);
-            using (var allAlertSources = await admin.GetAsync(
-                       $"/api/v2/alerts?view=all&serialNumber={meterSerial}&limit=10"))
-            {
-                Assert.Equal(HttpStatusCode.OK, allAlertSources.StatusCode);
-                using var json = JsonDocument.Parse(await allAlertSources.Content.ReadAsStringAsync());
-                Assert.Equal(4, json.RootElement.GetProperty("total").GetInt32());
-            }
-            using (var scopedAlerts = await reader.GetAsync(
-                       $"/api/v2/alerts?view=active&serialNumber={meterSerial}&operatingUnitId={unitId}&limit=1"))
-            {
-                Assert.Equal(HttpStatusCode.OK, scopedAlerts.StatusCode);
-                using var json = JsonDocument.Parse(await scopedAlerts.Content.ReadAsStringAsync());
-                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
-                Assert.Equal(unitId, json.RootElement.GetProperty("items")[0]
-                    .GetProperty("operatingUnitId").GetInt64());
-            }
-            using (var foreignScopedAlerts = await reader.GetAsync(
-                       $"/api/v2/alerts?view=all&serialNumber={foreignSerial}"))
-            {
-                Assert.Equal(HttpStatusCode.OK, foreignScopedAlerts.StatusCode);
-                using var json = JsonDocument.Parse(await foreignScopedAlerts.Content.ReadAsStringAsync());
-                Assert.Equal(0, json.RootElement.GetProperty("total").GetInt32());
-            }
-            using (var outOfScopeAlerts = await reader.GetAsync(
-                       $"/api/v2/alerts?operatingUnitId={unitId + 100000}"))
-                Assert.Equal(HttpStatusCode.Forbidden, outOfScopeAlerts.StatusCode);

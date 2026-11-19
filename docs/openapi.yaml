@@ -175,7 +175,7 @@ paths:
       - $ref: '#/components/parameters/OperatingUnitContext'
     get:
       tags: [Users]
-      summary: فهرست صفحه‌بندی‌شدهٔ کاربران؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز
+      summary: فهرست صفحه‌بندی‌شدهٔ کاربران؛ users.manage به‌تنهایی کافی است و data.read لازم نیست؛ tenant/واحد همچنان محدود است
       parameters:
         - name: limit
           in: query
@@ -211,7 +211,7 @@ paths:
                 items: { $ref: '#/components/schemas/ApiUser' }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { description: مجوز users.manage لازم است؛ کاربر تفویض‌شده نمی‌تواند tenant یا واحد خارج از محدودهٔ خود را انتخاب کند }
+        '403': { description: مجوز users.manage لازم است (به data.read نیازی نیست)؛ کاربر تفویض‌شده نمی‌تواند tenant یا واحد خارج از محدودهٔ خود را انتخاب کند }
     post:
       tags: [Users]
       summary: ساخت کاربر؛ مدیر سامانه یا دارندهٔ users.manage در محدودهٔ مجاز

@@ -13,7 +13,7 @@ public static class MeterEndpoints
 {
     public static IEndpointRouteBuilder MapMeterEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1"), endpoints.MapGroup("/api/v2") })
         {
             api.MapGet("/communication-modules", () => Results.Ok(CommunicationModules));
 
@@ -117,7 +117,8 @@ public static class MeterEndpoints
                 }
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.create", serial,
                     new { device.Id, device.TenantId, device.OperatingUnitId }, ct);
-                return Results.Created($"/api/v1/meters/{Uri.EscapeDataString(serial)}", ToResponse(device));
+                return Results.Created(ApiResourceLocation.For(http, $"meters/{Uri.EscapeDataString(serial)}"),
+                    ToResponse(device));
             });
 
             api.MapGet("/meters", async (HttpContext http, WaterMeterDbContext db,
@@ -433,6 +434,20 @@ public static class MeterEndpoints
                 return Results.Ok(ToResponse(meter));
             });
         }
+        endpoints.MapPatch("/api/v2/meters/{serialNumber}", async (HttpContext http, string serialNumber,
+            SetArchiveStateRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            if (request.IsArchived is null) return Results.BadRequest(new { message = "فیلد isArchived الزامی است." });
+            if (request.IsArchived.Value) return Results.BadRequest(new { message = "برای آرشیو از DELETE استفاده کنید." });
+            var scope = ApiAccessContext.Get(http);
+            if (!scope.IsSystemAdministrator || !scope.HasPermission("meters.manage")) return Results.Forbid();
+            var meter = await db.Devices.SingleOrDefaultAsync(device => device.SerialNumber == serialNumber && device.IsArchived, ct);
+            if (meter is null) return Results.NotFound();
+            meter.IsArchived = false;
+            await db.SaveChangesAsync(ct);
+            await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.restore", serialNumber, new { meter.Id, meter.TenantId }, ct);
+            return Results.NoContent();
+        });
         return endpoints;
     }
 
@@ -567,6 +582,7 @@ public static class MeterEndpoints
     public sealed record CommunicationModuleResponse(string Code, string Name, bool RequiresSimIccid);
     public sealed record MeterAssignmentRequest(long? SubscriptionId, long? OperatingUnitId,
         double? InstallationLatitude, double? InstallationLongitude, string? InstallationAddress);
+    public sealed record SetArchiveStateRequest(bool? IsArchived);
     public sealed record MeterPage(IReadOnlyList<MeterResponse> Items, int Total, int Limit, int Offset);
     public sealed record MeterResponse(long Id, string SerialNumber, short Status,
         string? LastSeenAt, bool HasPendingCommands, long? TenantId,

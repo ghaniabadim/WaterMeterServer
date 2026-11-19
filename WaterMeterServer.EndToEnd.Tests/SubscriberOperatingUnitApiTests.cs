@@ -112,7 +112,7 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(body.RootElement.EnumerateArray(), item =>
                     item.GetProperty("id").GetInt64() == archiveUnitId && item.GetProperty("isArchived").GetBoolean());
             }
-            using (var restoreUnit = await admin.PostAsync($"/api/v1/operating-units/{archiveUnitId}/restore", null))
+            using (var restoreUnit = await admin.PatchAsJsonAsync($"/api/v2/operating-units/{archiveUnitId}", new { isArchived = false }))
                 Assert.Equal(HttpStatusCode.OK, restoreUnit.StatusCode);
 
             using (var invalidPolygon = await admin.PutAsJsonAsync($"/api/v1/operating-units/{childId}", new
@@ -309,12 +309,21 @@ public sealed class SubscriberOperatingUnitApiTests
                 using var json = JsonDocument.Parse(await profileUpdate.Content.ReadAsStringAsync());
                 Assert.Equal("کاربر ویرایش‌شده", json.RootElement.GetProperty("fullName").GetString());
             }
+            using (var partialProfileUpdate = await userClient.PatchAsJsonAsync("/api/v2/users/me", new { city = "تهران" }))
+                Assert.Equal(HttpStatusCode.OK, partialProfileUpdate.StatusCode);
+            using (var canonicalMe = await userClient.GetAsync("/api/v2/users/me"))
+            {
+                Assert.Equal(HttpStatusCode.OK, canonicalMe.StatusCode);
+                using var json = JsonDocument.Parse(await canonicalMe.Content.ReadAsStringAsync());
+                Assert.Equal("کاربر ویرایش‌شده", json.RootElement.GetProperty("fullName").GetString());
+                Assert.Equal("تهران", json.RootElement.GetProperty("city").GetString());
+            }
             using (var updatedMe = await userClient.GetAsync("/api/v1/auth/me"))
             {
                 Assert.Equal(HttpStatusCode.OK, updatedMe.StatusCode);
                 using var json = JsonDocument.Parse(await updatedMe.Content.ReadAsStringAsync());
                 Assert.Equal("09121112222", json.RootElement.GetProperty("mobilePhone").GetString());
-                Assert.Equal("کرج", json.RootElement.GetProperty("city").GetString());
+                Assert.Equal("تهران", json.RootElement.GetProperty("city").GetString());
             }
             using (var subscribers = await userClient.GetAsync("/api/v1/subscribers"))
             {
@@ -324,6 +333,14 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Equal(new[] { subscriberId, paginationSubscriberId, leafSubscriberId }.OrderBy(id => id).ToArray(), json.RootElement.EnumerateArray()
                     .Select(item => item.GetProperty("id").GetInt64()).ToArray());
             }
+            using (var v2Subscribers = await userClient.GetAsync("/api/v2/subscribers?limit=2&offset=0"))
+            {
+                Assert.Equal(HttpStatusCode.OK, v2Subscribers.StatusCode);
+                using var json = JsonDocument.Parse(await v2Subscribers.Content.ReadAsStringAsync());
+                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(2, json.RootElement.GetProperty("limit").GetInt32());
+                Assert.Equal(2, json.RootElement.GetProperty("items").GetArrayLength());
+            }
             using (var foreignSubscriber = await userClient.GetAsync($"/api/v1/subscribers/{siblingSubscriberId}"))
                 Assert.Equal(HttpStatusCode.NotFound, foreignSubscriber.StatusCode);
             using (var invalidContext = new HttpRequestMessage(HttpMethod.Get, "/api/v1/subscribers"))
@@ -331,6 +348,16 @@ public sealed class SubscriberOperatingUnitApiTests
                 invalidContext.Headers.Add("X-Operating-Unit-Id", siblingId.ToString());
                 using var denied = await userClient.SendAsync(invalidContext);
                 Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            }
+            using (var invalidV2Context = new HttpRequestMessage(HttpMethod.Get, "/api/v2/subscribers"))
+            {
+                invalidV2Context.Headers.Add("X-Operating-Unit-Id", siblingId.ToString());
+                using var denied = await userClient.SendAsync(invalidV2Context);
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.Equal("application/problem+json", denied.Content.Headers.ContentType?.MediaType);
+                using var problem = JsonDocument.Parse(await denied.Content.ReadAsStringAsync());
+                Assert.Equal("forbidden", problem.RootElement.GetProperty("code").GetString());
+                Assert.Equal(403, problem.RootElement.GetProperty("status").GetInt32());
             }
             using (var scopedUnits = await userClient.GetAsync("/api/v1/operating-units"))
             {
@@ -416,7 +443,7 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Equal("09125550000", json.RootElement[0].GetProperty("mobilePhone").GetString());
                 Assert.Equal("bale", json.RootElement[0].GetProperty("messagingPlatform").GetString());
             }
-            using (var restore = await admin.PostAsync($"/api/v1/subscribers/{subscriberId}/restore", null))
+            using (var restore = await admin.PatchAsJsonAsync($"/api/v2/subscribers/{subscriberId}", new { isArchived = false }))
                 Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
             using (var activeAgain = await admin.GetAsync($"/api/v1/subscribers/{subscriberId}"))
                 Assert.Equal(HttpStatusCode.OK, activeAgain.StatusCode);

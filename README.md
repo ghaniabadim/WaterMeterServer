@@ -45,7 +45,7 @@ docker compose up --build -d
 docker compose logs -f water-meter-server
 ```
 
-سرویس API مسیر liveness یعنی `/healthz`، مسیر وابستگی DB یعنی `/readyz` و API نسخه‌دار `/api/v1` را ارائه می‌کند؛ TCP و API روی پورت‌های تنظیم‌شده در `.env` گوش می‌دهند. migration در Compose عادی خاموش است. برای دیتابیس خالی و محلی می‌توان `APPLY_DATABASE_MIGRATIONS_ON_STARTUP=true` را صریحاً فعال کرد؛ برای دیتابیسی که قبلاً schema یا داده دارد، ابتدا snapshot و تطبیق مستقل لازم است.
+سرویس API مسیر liveness یعنی `/healthz`، مسیر وابستگی DB یعنی `/readyz` و API نسخه‌دار `/api/v2` را ارائه می‌کند؛ `/api/v1` و `/api` برای سازگاری فعال‌اند. قرارداد اتصال در [راهنمای API فرانت](docs/frontend-api-contract-fa.md) و [OpenAPI v2](docs/openapi-v2.yaml) است. TCP و API روی پورت‌های تنظیم‌شده در `.env` گوش می‌دهند. migration در Compose عادی خاموش است. برای دیتابیس خالی و محلی می‌توان `APPLY_DATABASE_MIGRATIONS_ON_STARTUP=true` را صریحاً فعال کرد؛ برای دیتابیسی که قبلاً schema یا داده دارد، ابتدا snapshot و تطبیق مستقل لازم است.
 
 پاکسازی retention با `Retention:*` تنظیم می‌شود، اما به‌طور پیش‌فرض خاموش است و دوره‌های هر دسته صفر هستند. پیش از فعال‌سازی باید مالک داده مدت نگهداری را برای لاگ‌ها، تله‌متری و رکوردهای خام مشخص کند؛ شرح تنظیم‌ها در [راهنمای Compose تست](docs/local-docker-test-fa.md) آمده است.
 

@@ -19,6 +19,7 @@ public sealed class UserManagementScopeApiTests
         var adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
         string suffix = Guid.NewGuid().ToString("N");
         string roleCode = $"user-manager-{suffix[..10]}";
+        string managedRoleCode = $"managed-user-{suffix[..10]}";
         string managerUsername = $"umgr-{suffix[..10]}";
         string inScopeUsername = $"inside-{suffix[..10]}";
         string outOfUnitUsername = $"unitout-{suffix[..10]}";
@@ -34,6 +35,7 @@ public sealed class UserManagementScopeApiTests
         const string registrationPassword = "Pending-Registration-1!";
         const string managerPassword = "Scoped-Manager-Password-1!";
         long roleId = 0;
+        long managedRoleId = 0;
         long tenantId = 0;
         long otherTenantId = 0;
         long allowedUnitId = 0;
@@ -96,19 +98,30 @@ public sealed class UserManagementScopeApiTests
         admin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
         try
         {
-            using (var roleResponse = await admin.PostAsJsonAsync("/api/v1/roles", new
+            using (var roleResponse = await admin.PostAsJsonAsync("/api/v2/roles", new
                    {
                        code = roleCode,
                        name = "Scoped user manager",
-                       permissions = new[] { "data.read", "users.manage" }
+                       permissions = new[] { "users.manage" }
                    }))
             {
                 Assert.Equal(HttpStatusCode.Created, roleResponse.StatusCode);
                 using var roleJson = JsonDocument.Parse(await roleResponse.Content.ReadAsStringAsync());
                 roleId = roleJson.RootElement.GetProperty("id").GetInt64();
             }
+            using (var managedRoleResponse = await admin.PostAsJsonAsync("/api/v2/roles", new
+                   {
+                       code = managedRoleCode,
+                       name = "Scoped managed user",
+                       permissions = Array.Empty<string>()
+                   }))
+            {
+                Assert.Equal(HttpStatusCode.Created, managedRoleResponse.StatusCode);
+                using var roleJson = JsonDocument.Parse(await managedRoleResponse.Content.ReadAsStringAsync());
+                managedRoleId = roleJson.RootElement.GetProperty("id").GetInt64();
+            }
 
-            using (var managerResponse = await admin.PostAsJsonAsync("/api/v1/users", new
+            using (var managerResponse = await admin.PostAsJsonAsync("/api/v2/users", new
                    {
                        username = managerUsername,
                        role = roleCode,
@@ -123,24 +136,34 @@ public sealed class UserManagementScopeApiTests
                 Assert.Equal(HttpStatusCode.Created, managerResponse.StatusCode);
                 using var managerJson = JsonDocument.Parse(await managerResponse.Content.ReadAsStringAsync());
                 managerId = managerJson.RootElement.GetProperty("id").GetInt64();
+                Assert.Equal($"/api/v2/users/{managerId}", managerResponse.Headers.Location?.OriginalString);
                 var initialPassword = managerJson.RootElement.GetProperty("initialPassword").GetString();
                 Assert.False(string.IsNullOrWhiteSpace(initialPassword));
 
-                using var login = await admin.PostAsJsonAsync("/api/v1/auth/login",
+                using var login = await admin.PostAsJsonAsync("/api/v2/auth/login",
                     new { username = managerUsername, password = initialPassword });
                 Assert.Equal(HttpStatusCode.OK, login.StatusCode);
                 using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
                 using var manager = new HttpClient { BaseAddress = new Uri(baseUrl) };
                 manager.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
                     "Bearer", loginJson.RootElement.GetProperty("accessToken").GetString());
-                using (var changePassword = await manager.PostAsJsonAsync("/api/v1/auth/password",
+                using (var identity = await manager.GetAsync("/api/v2/auth/me"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, identity.StatusCode);
+                    using var identityJson = JsonDocument.Parse(await identity.Content.ReadAsStringAsync());
+                    var permissions = identityJson.RootElement.GetProperty("permissions").EnumerateArray()
+                        .Select(permission => permission.GetString()).ToArray();
+                    Assert.Contains("users.manage", permissions);
+                    Assert.DoesNotContain("data.read", permissions);
+                }
+                using (var changePassword = await manager.PostAsJsonAsync("/api/v2/auth/password",
                            new { newPassword = managerPassword }))
                     Assert.Equal(HttpStatusCode.NoContent, changePassword.StatusCode);
 
-                using (var createInScope = await manager.PostAsJsonAsync("/api/v1/users", new
+                using (var createInScope = await manager.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = inScopeUsername,
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode,
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { allowedUnitId },
@@ -154,10 +177,10 @@ public sealed class UserManagementScopeApiTests
                     inScopeUserId = userJson.RootElement.GetProperty("id").GetInt64();
                 }
 
-                using (var createOutOfUnit = await manager.PostAsJsonAsync("/api/v1/users", new
+                using (var createOutOfUnit = await manager.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = outOfUnitUsername,
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode,
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { otherUnitId },
@@ -167,10 +190,10 @@ public sealed class UserManagementScopeApiTests
                        }))
                     Assert.Equal(HttpStatusCode.Forbidden, createOutOfUnit.StatusCode);
 
-                using (var createOutOfTenant = await manager.PostAsJsonAsync("/api/v1/users", new
+                using (var createOutOfTenant = await manager.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = outOfTenantUsername,
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode = otherTenantCode,
                            tenantCodes = new[] { otherTenantCode },
                            operatingUnitIds = new[] { otherTenantUnitId },
@@ -180,7 +203,7 @@ public sealed class UserManagementScopeApiTests
                        }))
                     Assert.Equal(HttpStatusCode.Forbidden, createOutOfTenant.StatusCode);
 
-                using (var elevateToAdmin = await manager.PostAsJsonAsync("/api/v1/users", new
+                using (var elevateToAdmin = await manager.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = $"elevate-{suffix[..10]}",
                            role = "admin",
@@ -190,10 +213,10 @@ public sealed class UserManagementScopeApiTests
                        }))
                     Assert.Equal(HttpStatusCode.Forbidden, elevateToAdmin.StatusCode);
 
-                using (var createOutsideUnitAsAdmin = await admin.PostAsJsonAsync("/api/v1/users", new
+                using (var createOutsideUnitAsAdmin = await admin.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = outOfUnitUsername,
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode,
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { otherUnitId },
@@ -207,10 +230,10 @@ public sealed class UserManagementScopeApiTests
                     outOfUnitUserId = outsideJson.RootElement.GetProperty("id").GetInt64();
                 }
 
-                using (var createOutsideTenantAsAdmin = await admin.PostAsJsonAsync("/api/v1/users", new
+                using (var createOutsideTenantAsAdmin = await admin.PostAsJsonAsync("/api/v2/users", new
                        {
                            username = outOfTenantUsername,
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode = otherTenantCode,
                            tenantCodes = new[] { otherTenantCode },
                            operatingUnitIds = new[] { otherTenantUnitId },
@@ -224,20 +247,21 @@ public sealed class UserManagementScopeApiTests
                     outOfTenantUserId = outsideJson.RootElement.GetProperty("id").GetInt64();
                 }
 
-                using (var userList = await manager.GetAsync("/api/v1/users"))
+                using (var userList = await manager.GetAsync("/api/v2/users"))
                 {
                     Assert.Equal(HttpStatusCode.OK, userList.StatusCode);
                     using var usersJson = JsonDocument.Parse(await userList.Content.ReadAsStringAsync());
-                    var usernames = usersJson.RootElement.EnumerateArray()
+                    var usernames = usersJson.RootElement.GetProperty("items").EnumerateArray()
                         .Select(item => item.GetProperty("username").GetString()).ToArray();
+                    Assert.True(usersJson.RootElement.GetProperty("total").GetInt32() >= usernames.Length);
                     Assert.Contains(inScopeUsername, usernames);
                     Assert.DoesNotContain(outOfUnitUsername, usernames);
                     Assert.DoesNotContain(outOfTenantUsername, usernames);
                 }
 
-                using (var outOfScopeUpdate = await manager.PutAsJsonAsync($"/api/v1/users/{outOfUnitUserId}", new
+                using (var outOfScopeUpdate = await manager.PutAsJsonAsync($"/api/v2/users/{outOfUnitUserId}", new
                        {
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode,
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { allowedUnitId },
@@ -245,29 +269,29 @@ public sealed class UserManagementScopeApiTests
                        }))
                     Assert.Equal(HttpStatusCode.NotFound, outOfScopeUpdate.StatusCode);
                 using (var outOfScopePasswordReset = await manager.PostAsJsonAsync(
-                           $"/api/v1/users/{outOfTenantUserId}/password", new { password = "Reset-Outside-1!" }))
+                           $"/api/v2/users/{outOfTenantUserId}/password", new { password = "Reset-Outside-1!" }))
                     Assert.Equal(HttpStatusCode.NotFound, outOfScopePasswordReset.StatusCode);
-                using (var outOfScopeArchive = await manager.DeleteAsync($"/api/v1/users/{outOfUnitUserId}"))
+                using (var outOfScopeArchive = await manager.DeleteAsync($"/api/v2/users/{outOfUnitUserId}"))
                     Assert.Equal(HttpStatusCode.NotFound, outOfScopeArchive.StatusCode);
 
-                using (var updateInScope = await manager.PutAsJsonAsync($"/api/v1/users/{inScopeUserId}", new
+                using (var updateInScope = await manager.PutAsJsonAsync($"/api/v2/users/{inScopeUserId}", new
                        {
-                           role = "customer",
+                           role = managedRoleCode,
                            tenantCode,
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { allowedUnitId },
                            isActive = false
                        }))
                     Assert.Equal(HttpStatusCode.OK, updateInScope.StatusCode);
-                using (var resetInScope = await manager.PostAsJsonAsync(
-                           $"/api/v1/users/{inScopeUserId}/password", new { password = "Scoped-Reset-Password-1!" }))
+                using (var resetInScope = await manager.PutAsJsonAsync(
+                           $"/api/v2/users/{inScopeUserId}/password", new { password = "Scoped-Reset-Password-1!" }))
                     Assert.Equal(HttpStatusCode.NoContent, resetInScope.StatusCode);
-                using (var archiveInScope = await manager.DeleteAsync($"/api/v1/users/{inScopeUserId}"))
+                using (var archiveInScope = await manager.DeleteAsync($"/api/v2/users/{inScopeUserId}"))
                     Assert.Equal(HttpStatusCode.OK, archiveInScope.StatusCode);
-                using (var restoreInScope = await manager.PostAsync($"/api/v1/users/{inScopeUserId}/restore", null))
+                using (var restoreInScope = await manager.PatchAsJsonAsync($"/api/v2/users/{inScopeUserId}", new { isArchived = false }))
                     Assert.Equal(HttpStatusCode.OK, restoreInScope.StatusCode);
 
-                using (var pendingResponse = await admin.PostAsJsonAsync("/api/v1/auth/register", new
+                using (var pendingResponse = await admin.PostAsJsonAsync("/api/v2/auth/register", new
                        {
                            username = pendingUsername,
                            password = registrationPassword,
@@ -279,17 +303,18 @@ public sealed class UserManagementScopeApiTests
                     Assert.Equal(HttpStatusCode.Accepted, pendingResponse.StatusCode);
                     using var pendingJson = JsonDocument.Parse(await pendingResponse.Content.ReadAsStringAsync());
                     pendingUserId = pendingJson.RootElement.GetProperty("id").GetInt64();
+                    Assert.Equal($"/api/v2/users/{pendingUserId}", pendingResponse.Headers.Location?.OriginalString);
                 }
                 using (var approvePending = await manager.PostAsJsonAsync(
-                           $"/api/v1/users/{pendingUserId}/review", new
+                           $"/api/v2/users/{pendingUserId}/reviews", new
                            {
                                decision = "approve",
-                               role = "customer",
+                               role = managedRoleCode,
                                operatingUnitIds = new[] { allowedUnitId }
                            }))
                     Assert.Equal(HttpStatusCode.OK, approvePending.StatusCode);
 
-                using (var badPendingResponse = await admin.PostAsJsonAsync("/api/v1/auth/register", new
+                using (var badPendingResponse = await admin.PostAsJsonAsync("/api/v2/auth/register", new
                        {
                            username = badApprovalUsername,
                            password = registrationPassword,
@@ -303,10 +328,10 @@ public sealed class UserManagementScopeApiTests
                     badApprovalUserId = badPendingJson.RootElement.GetProperty("id").GetInt64();
                 }
                 using (var approveOutsideUnit = await manager.PostAsJsonAsync(
-                           $"/api/v1/users/{badApprovalUserId}/review", new
+                           $"/api/v2/users/{badApprovalUserId}/reviews", new
                            {
                                decision = "approve",
-                               role = "customer",
+                               role = managedRoleCode,
                                operatingUnitIds = new[] { otherUnitId }
                            }))
                     Assert.Equal(HttpStatusCode.Forbidden, approveOutsideUnit.StatusCode);
@@ -331,7 +356,12 @@ public sealed class UserManagementScopeApiTests
 
             if (roleId > 0)
             {
-                using var deleteRole = await admin.DeleteAsync($"/api/v1/roles/{roleId}");
+                using var deleteRole = await admin.DeleteAsync($"/api/v2/roles/{roleId}");
+                Assert.Equal(HttpStatusCode.NoContent, deleteRole.StatusCode);
+            }
+            if (managedRoleId > 0)
+            {
+                using var deleteRole = await admin.DeleteAsync($"/api/v2/roles/{managedRoleId}");
                 Assert.Equal(HttpStatusCode.NoContent, deleteRole.StatusCode);
             }
             if (tenantId > 0 || otherTenantId > 0)

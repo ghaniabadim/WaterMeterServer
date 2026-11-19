@@ -19,7 +19,12 @@ public static class UserEndpoints
 
     public static IEndpointRouteBuilder MapUserEndpoints(this IEndpointRouteBuilder endpoints)
     {
-        foreach (var api in new[] { endpoints.MapGroup("/api"), endpoints.MapGroup("/api/v1") })
+        foreach (var (api, isV2) in new[]
+        {
+            (endpoints.MapGroup("/api"), false),
+            (endpoints.MapGroup("/api/v1"), false),
+            (endpoints.MapGroup("/api/v2"), true)
+        })
         {
             api.MapPost("/auth/register", async (
                 HttpContext http, PublicRegistrationRequest request, WaterMeterDbContext db,
@@ -68,10 +73,11 @@ public static class UserEndpoints
                     Timestamp = DateTime.UtcNow
                 });
                 await db.SaveChangesAsync(ct);
-                return Results.Accepted($"/api/v1/users/{user.Id}", new { user.Id, status = "pendingReview" });
+                return Results.Accepted(ApiResourceLocation.For(http, $"users/{user.Id}"),
+                    new { user.Id, status = "pendingReview" });
             }).RequireRateLimiting("api-login");
 
-            api.MapGet("/auth/me", async (
+            Func<HttpContext, WaterMeterDbContext, CancellationToken, Task<IResult>> getCurrentUserAsync = async (
                 HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
             {
                 if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
@@ -147,7 +153,9 @@ public static class UserEndpoints
                     session.ExpiresAt,
                     operatingUnits,
                     scope.ActiveOperatingUnitId));
-            });
+            };
+            api.MapGet("/auth/me", getCurrentUserAsync);
+            if (isV2) api.MapGet("/users/me", getCurrentUserAsync);
 
             api.MapPut("/auth/profile", async (
                 HttpContext http, UpdateOwnProfileRequest request, WaterMeterDbContext db,
@@ -284,6 +292,7 @@ public static class UserEndpoints
                         user.OperatingUnitAssignments.Select(assignment => assignment.OperatingUnitId).ToArray()))
                     .ToListAsync(ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (isV2) return Results.Ok(new ApiPage<UserResponse>(users, total, pageSize, pageOffset));
                 return Results.Ok(users);
             });
 
@@ -372,7 +381,8 @@ public static class UserEndpoints
                         new { userId = user.Id, role = roleDefinition.Code, tenantId }, ct);
                 await db.ApiUserTenants.Where(item => item.ApiUserId == user.Id)
                     .Include(item => item.Tenant).LoadAsync(ct);
-                return Results.Created($"/api/v1/users/{user.Id}", ToResponse(user, initialPassword));
+                return Results.Created(ApiResourceLocation.For(http, $"users/{user.Id}"),
+                    ToResponse(user, initialPassword));
             });
 
             api.MapPut("/users/{id:long}", async (
@@ -477,7 +487,7 @@ public static class UserEndpoints
                 return Results.Ok(ToResponse(user));
             });
 
-            api.MapPost("/users/{id:long}/review", async (
+            Func<HttpContext, long, ReviewUserRequest, WaterMeterDbContext, CancellationToken, Task<IResult>> reviewUserAsync = async (
                 HttpContext http, long id, ReviewUserRequest request, WaterMeterDbContext db,
                 CancellationToken ct) =>
             {
@@ -540,7 +550,9 @@ public static class UserEndpoints
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "user.approve", user.Username,
                     new { userId = id, role = roleDefinition.Code, operatingUnitCount = unitIds.Length }, ct);
                 return Results.Ok(ToResponse(user));
-            });
+            };
+            api.MapPost("/users/{id:long}/review", reviewUserAsync);
+            if (isV2) api.MapPost("/users/{id:long}/reviews", reviewUserAsync);
 
             api.MapDelete("/users/{id:long}", (HttpContext http, long id, WaterMeterDbContext db,
                 CancellationToken ct) => SetUserArchivedAsync(http, id, true, db, ct));
@@ -549,34 +561,24 @@ public static class UserEndpoints
 
             api.MapPost("/users/{id:long}/password", async (
                 HttpContext http, long id, ChangeUserPasswordRequest request, WaterMeterDbContext db,
-                CancellationToken ct) =>
-            {
-                var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
-                if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!IsValidPassword(request.Password))
-                    return Results.BadRequest(new { message = PasswordPolicyMessage });
-
-                await using var transaction = await db.Database.BeginTransactionAsync(ct);
-                var user = await db.ApiUsers.Include(item => item.TenantAssignments)
-                    .Include(item => item.OperatingUnitAssignments)
-                    .AsSplitQuery()
-                    .SingleOrDefaultAsync(item => item.Id == id, ct);
-                if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
-                var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
-                user.PasswordHash = auth.HashPassword(user, request.Password!);
-                user.MustChangePassword = true;
-                user.UpdatedAt = DateTime.UtcNow;
-                await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
-                    .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
-                await db.SaveChangesAsync(ct);
-                await transaction.CommitAsync(ct);
-
-                await ApiAccessContext.AuditSensitiveOperationAsync(
-                    db, http, "user.password_change", user.Username,
-                    new { userId = user.Id, sessionsRevoked = true }, ct);
-                return Results.NoContent();
-            });
+                CancellationToken ct) => await ResetUserPasswordAsync(http, id, request, db, ct));
         }
+
+        // Canonical v2 soft-delete restoration: DELETE archives; PATCH changes the archive state.
+        endpoints.MapPatch("/api/v2/users/{id:long}", async (
+            HttpContext http, long id, SetUserArchiveStateRequest request,
+            WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            if (request.IsArchived is null)
+                return Results.BadRequest(new { message = "فیلد isArchived الزامی است." });
+            if (request.IsArchived.Value)
+                return Results.BadRequest(new { message = "برای آرشیو از DELETE استفاده کنید." });
+            return await SetUserArchivedAsync(http, id, false, db, ct);
+        });
+        endpoints.MapPut("/api/v2/users/{id:long}/password", async (HttpContext http, long id,
+            ChangeUserPasswordRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+            await ResetUserPasswordAsync(http, id, request, db, ct));
+        endpoints.MapPatch("/api/v2/users/me", PatchOwnProfileAsync);
 
         return endpoints;
     }
@@ -684,6 +686,79 @@ public static class UserEndpoints
             archived ? "user.archive" : "user.restore", user.Username,
             new { userId = id, user.IsArchived, user.IsActive }, ct);
         return Results.Ok(new { user.Id, user.IsArchived, user.IsActive });
+    }
+
+    private static async Task<IResult> ResetUserPasswordAsync(HttpContext http, long id,
+        ChangeUserPasswordRequest request, WaterMeterDbContext db, CancellationToken ct)
+    {
+        var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+        if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
+        if (!IsValidPassword(request.Password))
+            return Results.BadRequest(new { message = PasswordPolicyMessage });
+
+        await using var transaction = await db.Database.BeginTransactionAsync(ct);
+        var user = await db.ApiUsers.Include(item => item.TenantAssignments)
+            .Include(item => item.OperatingUnitAssignments)
+            .AsSplitQuery()
+            .SingleOrDefaultAsync(item => item.Id == id, ct);
+        if (user is null || !IsUserWithinManagementScope(user, managementScope)) return Results.NotFound();
+        var auth = http.RequestServices.GetRequiredService<ApiAuthentication>();
+        user.PasswordHash = auth.HashPassword(user, request.Password!);
+        user.MustChangePassword = true;
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.ApiUserSessions.Where(session => session.UserId == id && session.RevokedAt == null)
+            .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, DateTime.UtcNow), ct);
+        await db.SaveChangesAsync(ct);
+        await transaction.CommitAsync(ct);
+
+        await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "user.password_change", user.Username,
+            new { userId = user.Id, sessionsRevoked = true }, ct);
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> PatchOwnProfileAsync(HttpContext http,
+        PatchOwnProfileRequest request, WaterMeterDbContext db, CancellationToken ct)
+    {
+        if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
+        if (request.FullName is null && request.NationalId is null && request.MobilePhone is null &&
+            request.Province is null && request.City is null && request.Address is null)
+            return Results.BadRequest(new { message = "حداقل یک فیلد برای به‌روزرسانی ارسال کنید." });
+
+        var tokenHash = ApiAuthentication.HashAccessToken(token);
+        var session = await db.ApiUserSessions.Include(item => item.User)
+            .SingleOrDefaultAsync(item => item.TokenHash == tokenHash && item.RevokedAt == null &&
+                item.ExpiresAt > DateTime.UtcNow, ct);
+        if (session is null || !session.User.IsActive || session.User.IsPendingReview || session.User.IsArchived)
+            return Results.Unauthorized();
+
+        var user = session.User;
+        string? fullName = request.FullName ?? user.FullName;
+        string? nationalId = request.NationalId ?? user.NationalId;
+        string? mobilePhone = request.MobilePhone ?? user.MobilePhone;
+        string? province = request.Province ?? user.Province;
+        string? city = request.City ?? user.City;
+        string? address = request.Address ?? user.Address;
+        if (!TryValidateProfile(fullName, nationalId, mobilePhone, province, city, address,
+                requireFullName: true, requireMobilePhone: true, out var error))
+            return Results.BadRequest(new { message = error });
+        if (!string.Equals(Normalize(mobilePhone), user.MobilePhone, StringComparison.Ordinal))
+            return Results.Conflict(new
+            {
+                code = "mobile_verification_required",
+                message = "تغییر شمارهٔ همراه تا زمان پیکربندی و تأیید کد پیامکی قابل ثبت نیست."
+            });
+
+        user.FullName = fullName!.Trim();
+        user.NationalId = Normalize(nationalId);
+        user.Province = Normalize(province);
+        user.City = Normalize(city);
+        user.Address = Normalize(address);
+        user.UpdatedAt = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct);
+        await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "auth.profile_update",
+            $"user:{user.Id}", new { userId = user.Id, personalProfileUpdated = true }, ct);
+        return Results.Ok(new UserProfileResponse(user.FullName, user.NationalId,
+            user.MobilePhone!, user.Province, user.City, user.Address));
     }
 
     private static bool TryGetBearer(HttpContext http, out string token)
@@ -889,12 +964,15 @@ public static class UserEndpoints
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
         string? Province = null, string? City = null, string? Address = null, string[]? TenantCodes = null);
     public sealed record ChangeUserPasswordRequest(string? Password);
+    public sealed record SetUserArchiveStateRequest(bool? IsArchived);
     public sealed record PublicRegistrationRequest(string? Username, string? Password,
         string? FullName, string? MobilePhone, string? TenantCode);
     public sealed record ReviewUserRequest(string? Decision, string? Role, long[]? OperatingUnitIds);
     public sealed record ChangeOwnPasswordRequest(string? CurrentPassword, string? NewPassword);
     public sealed record UpdateOwnProfileRequest(string? FullName, string? NationalId,
         string? MobilePhone, string? Province, string? City, string? Address);
+    public sealed record PatchOwnProfileRequest(string? FullName = null, string? NationalId = null,
+        string? MobilePhone = null, string? Province = null, string? City = null, string? Address = null);
     private sealed record UserProfileResponse(string FullName, string? NationalId,
         string MobilePhone, string? Province, string? City, string? Address);
     private sealed record CurrentUserResponse(
