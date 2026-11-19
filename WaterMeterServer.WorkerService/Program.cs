@@ -721,3 +721,4 @@ namespace WorkerService
         private sealed record ApiKeyOptions(string Value, ApiCredentialScope Scope);
     }
 }
+            host.MapAlertEndpoints();
