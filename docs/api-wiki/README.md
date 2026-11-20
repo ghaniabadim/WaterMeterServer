@@ -6,6 +6,7 @@
 
 - [اصول مشترک، احراز هویت و پاسخ خطا](01-اصول-مشترک.md)
 - [فهرست endpointها](02-فهرست-endpointها.md)
+- [فهرست سراسری هشدارها](03-هشدارهای-سراسری.md)
 - [قرارداد OpenAPI v2](../openapi-v2.yaml)
 - [قرارداد OpenAPI v1](../openapi-v1.yaml)
 - [قرارداد alias بدون نسخه](../openapi.yaml)
@@ -22,6 +23,8 @@
 | پایش و هشدار | `/alerts`, `/dashboard`, `/meters/{serialNumber}/monitoring`, `/telemetry`, `/usage`, `/alarms`, `/events` |
 | فرمان و عملیات | `/command-catalog`, `/meters/{serialNumber}/commands`, `/requests`, `/firmware`, `/operations` |
 | ممیزی و سلامت | `/audit/events`, `/healthz`, `/readyz` |
+
+برای راهنمای جزئیات و نمونهٔ مصرف هشدارهای سراسری به [صفحهٔ هشدارها](03-هشدارهای-سراسری.md) مراجعه کنید. قرارداد کامل سایر مسیرها در فایل OpenAPI همان نسخه مرجع است.
 
 پیشوندهای `/api`, `/api/v1` و `/api/v2` برای بسیاری از endpointها در کد ثبت شده‌اند. مسیرها و تفاوت‌های اختصاصی v2 در [فهرست endpointها](02-فهرست-endpointها.md) و `openapi-v2.yaml` مشخص شده‌اند. وجود مسیر در کد، به معنی مستندبودن همه جزئیات قرارداد در OpenAPI نیست.
 
