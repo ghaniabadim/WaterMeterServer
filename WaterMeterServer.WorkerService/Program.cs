@@ -593,6 +593,25 @@ namespace WorkerService
             }
         }
 
+        private static string? NormalizeLoginDigits(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return null;
+            var normalized = new char[value.Length];
+            for (int index = 0; index < value.Length; index++)
+            {
+                char character = value[index];
+                if (character is >= '\u06F0' and <= '\u06F9')
+                    normalized[index] = (char)('0' + character - '\u06F0');
+                else if (character is >= '\u0660' and <= '\u0669')
+                    normalized[index] = (char)('0' + character - '\u0660');
+                else if (char.IsAsciiDigit(character))
+                    normalized[index] = character;
+                else
+                    return null;
+            }
+            return new string(normalized);
+        }
+
         private static async Task<IResult> HandleLoginAsync(
             LoginRequest request,
             ApiAuthentication authentication,
@@ -600,13 +619,33 @@ namespace WorkerService
             WaterMeterDbContext db,
             SystemEventLogger eventLogger)
         {
-            var normalizedUsername = ApiAuthentication.NormalizeUsername(request.Username);
-            var user = await db.ApiUsers.Include(item => item.Tenant)
-                .Include(item => item.RoleDefinition)
-                .SingleOrDefaultAsync(item => item.NormalizedUsername == normalizedUsername,
-                    context.RequestAborted);
+            string identifier = request.Identifier?.Trim() is { Length: > 0 } suppliedIdentifier
+                ? suppliedIdentifier
+                : request.Username?.Trim() ?? string.Empty;
+            string password = request.Password ?? string.Empty;
+            if (identifier.Length == 0 || password.Length == 0)
+            {
+                await ApiAccessContext.AuditAuthenticationEventAsync(
+                    context, eventLogger, "denied", scope: null);
+                return Results.Unauthorized();
+            }
 
-            if (user is null && authentication.ValidateBootstrapCredentials(request.Username, request.Password))
+            var normalizedUsername = ApiAuthentication.NormalizeUsername(identifier);
+            var normalizedDigits = NormalizeLoginDigits(identifier);
+            var matchingUsers = await db.ApiUsers
+                .Where(item => item.NormalizedUsername == normalizedUsername ||
+                    (normalizedDigits != null &&
+                        (item.NationalId == normalizedDigits || item.MobilePhone == normalizedDigits)))
+                .Take(2)
+                .ToListAsync(context.RequestAborted);
+            var user = matchingUsers.Count == 1 ? matchingUsers[0] : null;
+            if (user is not null)
+            {
+                await db.Entry(user).Reference(item => item.Tenant).LoadAsync(context.RequestAborted);
+                await db.Entry(user).Reference(item => item.RoleDefinition).LoadAsync(context.RequestAborted);
+            }
+
+            if (matchingUsers.Count == 0 && authentication.ValidateBootstrapCredentials(identifier, password))
             {
                 ApiAccessScope? bootstrapScope = null;
                 if (authentication.BootstrapScope.Role == WaterMeterServer.Domain.Models.ApiRole.SystemAdministrator)
@@ -622,7 +661,7 @@ namespace WorkerService
                         context.RequestAborted);
                     user = new WaterMeterServer.Domain.Entities.ApiUser
                     {
-                        Username = request.Username.Trim(),
+                        Username = identifier,
                         NormalizedUsername = normalizedUsername,
                         PasswordHash = string.Empty,
                         Role = bootstrapScope.Role,
@@ -637,7 +676,7 @@ namespace WorkerService
                         CreatedAt = DateTime.UtcNow,
                         UpdatedAt = DateTime.UtcNow
                     };
-                    user.PasswordHash = authentication.HashPassword(user, request.Password);
+                    user.PasswordHash = authentication.HashPassword(user, password);
                     db.ApiUsers.Add(user);
                     try
                     {
@@ -658,7 +697,7 @@ namespace WorkerService
             }
 
             if (user is not null && user.RoleDefinitionId is null &&
-                authentication.ValidateBootstrapCredentials(request.Username, request.Password))
+                authentication.ValidateBootstrapCredentials(identifier, password))
             {
                 var bootstrapRoleDefinition = await db.RoleDefinitions.SingleOrDefaultAsync(
                     role => role.Code == GetBootstrapRoleCode(authentication.BootstrapScope.Role),
@@ -670,14 +709,14 @@ namespace WorkerService
                 }
             }
 
-            if (user is null || !user.IsActive || user.IsPendingReview || user.IsArchived || string.IsNullOrEmpty(request.Password))
+            if (matchingUsers.Count > 1 || user is null || !user.IsActive || user.IsPendingReview || user.IsArchived)
             {
                 await ApiAccessContext.AuditAuthenticationEventAsync(
                     context, eventLogger, "denied", scope: null);
                 return Results.Unauthorized();
             }
 
-            var verification = authentication.VerifyPassword(user, request.Password);
+            var verification = authentication.VerifyPassword(user, password);
             if (verification == PasswordVerificationResult.Failed)
             {
                 await ApiAccessContext.AuditAuthenticationEventAsync(
@@ -705,7 +744,7 @@ namespace WorkerService
             }
 
             if (verification == PasswordVerificationResult.SuccessRehashNeeded)
-                user.PasswordHash = authentication.HashPassword(user, request.Password);
+                user.PasswordHash = authentication.HashPassword(user, password);
             user.LastLoginAt = DateTime.UtcNow;
             user.UpdatedAt = DateTime.UtcNow;
             var issued = authentication.CreateAccessToken();

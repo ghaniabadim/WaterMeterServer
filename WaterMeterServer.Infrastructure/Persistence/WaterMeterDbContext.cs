@@ -121,6 +121,8 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Role).HasConversion<int>();
                 entity.HasIndex(x => x.RoleDefinitionId);
                 entity.HasIndex(x => x.NormalizedUsername).IsUnique();
+                entity.HasIndex(x => x.NationalId).HasFilter("\"NationalId\" IS NOT NULL");
+                entity.HasIndex(x => x.MobilePhone).HasFilter("\"MobilePhone\" IS NOT NULL");
                 entity.HasIndex(x => x.TenantId);
                 entity.HasOne(x => x.Tenant)
                     .WithMany(x => x.ApiUsers)

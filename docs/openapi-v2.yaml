@@ -71,9 +71,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [username, password]
+              required: [password]
+              anyOf:
+                - required: [identifier]
+                - required: [username]
               properties:
-                username: { type: string }
+                identifier: { type: string, description: "نام کاربری، کد ملی یا شمارهٔ همراه؛ برای سازگاری فیلد username نیز پذیرفته می‌شود." }
+                username: { type: string, deprecated: true }
                 password: { type: string, format: password }
       responses:
         '200':
@@ -249,6 +253,24 @@ paths:
         - name: role
           in: query
           schema: { type: string, maxLength: 64 }
+        - name: roles
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی نقش؛ پارامتر roles را برای هر کد نقش تکرار کنید.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
+        - name: tenantCodes
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی Tenant؛ فقط مقادیر مجاز در محدودهٔ مدیریت پذیرفته می‌شوند.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
+        - name: operatingUnitIds
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی واحدهای مجاز؛ پارامتر را برای هر شناسه تکرار کنید.
+          schema: { type: array, maxItems: 50, items: { type: integer, format: int64, minimum: 1 } }
         - name: isActive
           in: query
           schema: { type: boolean }
@@ -259,6 +281,16 @@ paths:
           in: query
           description: به‌طور پیش‌فرض false است؛ برای فهرست آرشیو true بفرستید.
           schema: { type: boolean, default: false }
+        - name: archiveState
+          in: query
+          description: فیلتر سازگار با پنل؛ active، archived یا all. آرشیو همچنان در محدودهٔ مدیریت اعمال می‌شود.
+          schema: { type: string, enum: [active, archived, all], default: active }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [username, fullName, name, nationalId, identityNumber, role, createdAt, isActive, active, mobilePhone, phone, organization, organizations], default: username }
+        - name: sortDirection
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
       responses:
         '200':
           description: صفحهٔ کاربران بدون اطلاعات گذرواژه؛ تعداد کل در envelope و X-Total-Count
@@ -640,8 +672,46 @@ paths:
       parameters:
         - name: search
           in: query
-          description: جست‌وجو در نام، کد ملی، تلفن و شمارهٔ اشتراک
+          description: جست‌وجو در نام، کد ملی، تلفن، شمارهٔ اشتراک و سریال کنتور فعالِ متصل به اشتراک
           schema: { type: string, maxLength: 100 }
+        - name: operatingUnitIds
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی واحدها؛ هر شناسه به‌صورت پارامتر تکراری ارسال شود و همه باید در scope کاربر باشند.
+          schema: { type: array, maxItems: 50, items: { type: integer, format: int64, minimum: 1 } }
+        - name: provinces
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی استان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
+        - name: cities
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی شهر؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
+        - name: nationalIds
+          in: query
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
+        - name: names
+          in: query
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 256 } }
+        - name: messagingPlatforms
+          in: query
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
+        - name: meterSerialNumbers
+          in: query
+          style: form
+          explode: true
+          schema: { type: array, maxItems: 50, items: { type: string, pattern: '^[0-9]{12}$' } }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
@@ -664,6 +734,16 @@ paths:
           in: query
           description: true فقط بایگانی‌شده‌ها؛ در حالت پیش‌فرض فقط فعال‌ها
           schema: { type: boolean, default: false }
+        - name: archiveState
+          in: query
+          description: active، archived یا all؛ آرشیوها فقط در دسترسی مجاز قابل مشاهده‌اند.
+          schema: { type: string, enum: [active, archived, all], default: active }
+        - name: sortBy
+          in: query
+          schema: { type: string, enum: [name, nationalId, identityNumber, province, city, createdAt, landline, landlinePhone, mobile, mobilePhone, messenger, messagingPlatform, address, subscriptions, accountNumber, meters, meterSerialNumber], default: name }
+        - name: sortDirection
+          in: query
+          schema: { type: string, enum: [asc, desc], default: asc }
       responses:
         '200':
           description: صفحهٔ مشترکین؛ تعداد کل پس از فیلتر در envelope و X-Total-Count بازگردانده می‌شود
@@ -678,6 +758,7 @@ paths:
     post:
       tags: [Subscribers]
       summary: ایجاد مشترک و اشتراک‌های اولیه
+      description: اشتراک‌های اولیه در همان درخواست و به‌صورت اتمیک همراه مشترک ایجاد می‌شوند. پس از دریافت شناسهٔ اشتراک و ایجاد/انتخاب کنتور، اتصال کنتور با PUT /api/v2/meters/{serialNumber}/assignment انجام می‌شود؛ فهرست مستقلی از اشتراک‌های ثبت‌نشده وجود ندارد.
       requestBody:
         required: true
         content:
@@ -989,6 +1070,8 @@ paths:
           in: query
           description: در صورت حذف، ریشه‌های محدودهٔ کاربر برگردانده می‌شوند
           schema: { type: integer, format: int64, minimum: 1 }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
         - name: search
           in: query
           schema: { type: string, maxLength: 200 }
@@ -998,13 +1081,33 @@ paths:
         - name: city
           in: query
           schema: { type: string, maxLength: 100 }
+        - name: contactName
+          in: query
+          description: فیلتر بر اساس نام رابط انتخاب‌شده از کاربران
+          schema: { type: string, maxLength: 100 }
+        - name: minimumChildCount
+          in: query
+          schema: { type: integer, minimum: 0 }
+        - name: maximumChildCount
+          in: query
+          schema: { type: integer, minimum: 0 }
+        - name: minimumMeterCount
+          in: query
+          schema: { type: integer, minimum: 0 }
+        - name: maximumMeterCount
+          in: query
+          schema: { type: integer, minimum: 0 }
         - name: archived
           in: query
           description: فهرست آرشیو فقط برای مدیر سیستم
           schema: { type: boolean, default: false }
+        - name: archiveState
+          in: query
+          description: active، archived یا all؛ شامل‌کردن آرشیو فقط برای مدیر سیستم مجاز است.
+          schema: { type: string, enum: [active, archived, all], default: active }
         - name: sortBy
           in: query
-          schema: { type: string, enum: [name, meterCount, recentlySeen, createdAt], default: name }
+          schema: { type: string, enum: [name, meterCount, totalMeters, children, childCount, recentlySeen, createdAt], default: name }
         - name: sortOrder
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -1013,10 +1116,19 @@ paths:
           schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
-          description: واحدهای در محدودهٔ کاربر به همراه شمار کنتورها و شمار کنتورهای دیده‌شدهٔ اخیر
+          description: صفحهٔ واحدهای ریشه یا فرزندان والد انتخاب‌شده به همراه شمار مستقیم کنتورها
           content:
             application/json:
-              schema: { type: array, items: { $ref: '#/components/schemas/OperatingUnit' } }
+              schema:
+                type: object
+                required: [items, total, limit, offset]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/OperatingUnit' }
+                  total: { type: integer, minimum: 0 }
+                  limit: { type: integer, minimum: 1, maximum: 200 }
+                  offset: { type: integer, minimum: 0 }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
           description: فهرست آرشیو فقط برای مدیر سیستم است
@@ -1206,6 +1318,47 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/dashboard/map:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: نقاط نصب کنتورها برای نقشهٔ داشبورد
+      description: فقط کنتورهای دارای مختصات نصب و در محدودهٔ دسترسی؛ فیلتر محدودهٔ جغرافیایی اختیاری و صفحه‌بندی تا ۵۰۰۰ نقطه در هر درخواست.
+      parameters:
+        - name: operatingUnitId
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+        - name: south
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: west
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: north
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: east
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: hasAlert
+          in: query
+          schema: { type: boolean }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 5000, default: 5000 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: صفحهٔ نقاط نصب با شمار کل پس از فیلتر
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeterMapPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v2/dashboard:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -1214,7 +1367,7 @@ paths:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
       operationId: getDashboard
-      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. recentlySeenMeters به معنی اتصال TCP فعال نیست. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
+      description: تعداد meterهای محدوده، شمار وضعیت‌های اتصال بر اساس lastSeenAt و آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. stableConnectionMeters برابر اخیراً دیده‌شده‌ها است؛ unstableConnectionMeters آخرین مشاهدهٔ قدیمی‌تر از آستانه و unknownConnectionMeters فاقد lastSeenAt است. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. این شاخص‌ها اتصال TCP فعال یا کیفیت ارتباط را تضمین نمی‌کنند. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
       parameters:
         - name: from
           in: query
@@ -1299,21 +1452,57 @@ paths:
         - name: status
           in: query
           schema: { type: integer, format: int32 }
+        - name: statuses
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی وضعیت عملیاتی کنتور؛ پارامتر را برای هر مقدار ۰ تا ۳ تکرار کنید.
+          schema: { type: array, maxItems: 50, items: { type: integer, minimum: 0, maximum: 3 } }
         - name: operatingUnitId
           in: query
           schema: { type: integer, format: int64, minimum: 1 }
+        - name: operatingUnitIds
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی واحدها؛ تمام واحدها باید در scope کاربر باشند.
+          schema: { type: array, maxItems: 50, items: { type: integer, format: int64, minimum: 1 } }
         - name: subscriberId
           in: query
           schema: { type: integer, format: int64 }
+        - name: subscriberIds
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی مشترکین.
+          schema: { type: array, maxItems: 50, items: { type: integer, format: int64, minimum: 1 } }
         - name: communicationModuleCode
           in: query
           schema: { type: string, enum: [2g, 4g, nb-iot] }
+        - name: communicationModuleCodes
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی از کاتالوگ ماژول‌های ارتباطی فعال.
+          schema: { type: array, maxItems: 50, items: { type: string, enum: [2g, 4g, nb-iot] } }
         - name: modelCode
           in: query
           schema: { type: string, maxLength: 64 }
+        - name: modelCodes
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی کد مدل‌های کنتور.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
         - name: simOperator
           in: query
           schema: { type: string, maxLength: 64 }
+        - name: simOperators
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی اپراتور سیم‌کارت.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 64 } }
         - name: lastReadingFrom
           in: query
           description: آخرین قرائت در یا پس از این زمان UTC
@@ -1332,6 +1521,14 @@ paths:
           in: query
           description: فهرست آرشیو فقط برای مدیر سیستم
           schema: { type: boolean, default: false }
+        - name: hasAlert
+          in: query
+          description: وجود حداقل یک هشدار فعال در snapshot جاری کنتور
+          schema: { type: boolean }
+        - name: archiveState
+          in: query
+          description: active، archived یا all؛ شامل‌کردن آرشیو فقط برای مدیر سیستم مجاز است.
+          schema: { type: string, enum: [active, archived, all], default: active }
         - name: recentlySeen
           in: query
           description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
@@ -1340,9 +1537,17 @@ paths:
           in: query
           description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
           schema: { type: integer, minimum: 1, maximum: 10080 }
+        - name: connectionStatuses
+          in: query
+          description: فیلتر چندانتخابی وضعیت اتصال بر پایهٔ lastSeenAt؛ مقادیر stable و unstable به آستانهٔ صریح یا تنظیم‌شده نیاز دارند. unknown در نبود آستانه همهٔ موارد را شامل می‌شود.
+          schema:
+            type: array
+            maxItems: 3
+            uniqueItems: true
+            items: { type: string, enum: [stable, unstable, unknown] }
         - name: sortBy
           in: query
-          schema: { type: string, enum: [serialNumber, status, lastSeenAt, modelCode, simOperator, alertCount], default: serialNumber }
+          schema: { type: string, enum: [serialNumber, status, lastSeenAt, readingAt, modelCode, meterType, simOperator, simNumber, customer, subscriber, subscription, region, operatingUnit, consumption, positiveCumulative, alertCount], default: serialNumber }
         - name: sortDirection
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -1403,6 +1608,11 @@ paths:
       tags: [Meters]
       summary: جزئیات پایهٔ کنتور
       operationId: getMeter
+      parameters:
+        - name: recentWithinMinutes
+          in: query
+          description: آستانهٔ اتصال اخیر؛ در صورت حذف، Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. اگر هیچ‌کدام تنظیم نشده باشد connectionStatus برابر unknown است.
+          schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
           description: جزئیات پایه و انتساب کنتور
@@ -1794,6 +2004,33 @@ paths:
                 $ref: '#/components/schemas/CommandRequest'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/requests/{id}/cancellation:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: integer, format: int64, minimum: 1 }
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    put:
+      tags: [Commands]
+      summary: لغو idempotent درخواست فرمانی که هنوز از صف خارج نشده است
+      description: فقط درخواست Pending با attemptCount=0، sentAt=null و بدون تلاش ثبت‌شده قابل لغو است. اگر آماده‌سازی/ارسال شروع شده باشد یا درخواست نهایی شده باشد، 409 برمی‌گردد. نیازمند مجوز commands.write است؛ لغو درخواست قبلاً لغوشده موفق و بدون اثر تکراری است.
+      operationId: cancelQueuedRequest
+      responses:
+        '200':
+          description: درخواست لغوشده یا قبلاً لغوشده
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommandCancellationResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: درخواست از صف خارج شده، نهایی شده یا هم‌زمان تغییر کرده است
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CommandConflict' }
   /api/v2/audit/events:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -1997,6 +2234,11 @@ components:
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ProblemDetails' }
+    Forbidden:
+      description: دسترسی به منبع یا محدودهٔ درخواست‌شده مجاز نیست
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetails' }
   schemas:
     LoginResponse:
       type: object
@@ -2086,8 +2328,11 @@ components:
         province: { type: string, nullable: true, maxLength: 100 }
         city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
+        contactUserName: { type: string, nullable: true }
+        contactUserMobilePhone: { type: string, nullable: true, maxLength: 32 }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072, description: GeoJSON Polygon معتبر }
         meterCount: { type: integer, nullable: true, minimum: 0 }
+        childCount: { type: integer, nullable: true, minimum: 0 }
         recentlySeenMeterCount: { type: integer, nullable: true, minimum: 0 }
         recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080 }
         isArchived: { type: boolean }
@@ -2197,12 +2442,16 @@ components:
         operatingUnitId: { type: integer, format: int64, nullable: true }
     Subscription:
       type: object
-      required: [id, accountNumber, isActive]
+      required: [id, accountNumber, isActive, meterSerialNumbers]
       properties:
         id: { type: integer, format: int64 }
         accountNumber: { type: string }
         isActive: { type: boolean }
         operatingUnitId: { type: integer, format: int64, nullable: true }
+        meterSerialNumbers:
+          type: array
+          description: شماره‌سریال کنتورهای غیرآرشیوشدهٔ متصل به این اشتراک.
+          items: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
     CreateSubscription:
       type: object
       required: [accountNumber, isActive]
@@ -2355,7 +2604,7 @@ components:
         newPassword: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
     Meter:
       type: object
-      required: [id, serialNumber, status, hasPendingCommands, isArchived, model]
+      required: [id, serialNumber, status, hasPendingCommands, connectionStatus, isArchived, model]
       properties:
         id: { type: integer, format: int64 }
         serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
@@ -2370,6 +2619,8 @@ components:
         accountNumber: { type: string, nullable: true }
         operatingUnitName: { type: string, nullable: true }
         recentlySeen: { type: boolean, nullable: true, description: null when no threshold was requested; this does not prove a live TCP session }
+        connectionStatus: { type: string, enum: [stable, unstable, unknown], description: stable when lastSeenAt is within recentWithinMinutes; unstable when it is older; unknown when lastSeenAt or the effective threshold is unavailable. This is a last-seen classification, not live TCP connectivity or link quality. }
+        recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080, description: Effective connection threshold from query or Dashboard:RecentlySeenWithinMinutes; null when not configured. }
         positiveCumulative: { type: number, nullable: true, description: مترمکعب }
         reverseCumulative: { type: number, nullable: true, description: مترمکعب }
         instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
@@ -2588,11 +2839,14 @@ components:
         description: { type: string, nullable: true }
     Dashboard:
       type: object
-      required: [operatingUnitId, totalMeters, recentlySeenMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
+      required: [operatingUnitId, totalMeters, recentlySeenMeters, stableConnectionMeters, unstableConnectionMeters, unknownConnectionMeters, recentWithinMinutes, activeAlarmCount, granularity, from, to, consumption, recentAlarms, recentOperations]
       properties:
         operatingUnitId: { type: integer, format: int64, nullable: true }
         totalMeters: { type: integer, minimum: 0 }
         recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the effective interval; this does not prove a live TCP session }
+        stableConnectionMeters: { type: integer, minimum: 0, description: Same time-window count as recentlySeenMeters; based on LastSeenAt, not live TCP connectivity }
+        unstableConnectionMeters: { type: integer, minimum: 0, description: Meters with LastSeenAt older than the effective threshold }
+        unknownConnectionMeters: { type: integer, minimum: 0, description: Meters with no LastSeenAt }
         recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }
         activeAlarmCount: { type: integer, minimum: 0, description: Sum of currently active B070 alarm flags for in-scope meters }
         granularity: { type: string, enum: [hourly, daily, monthly] }
@@ -2630,6 +2884,30 @@ components:
               requestedBy: { type: string, nullable: true }
               createdAt: { type: string, format: date-time }
               respondedAt: { type: string, format: date-time, nullable: true }
+    MeterMapPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MeterMapPoint' }
+        total: { type: integer, minimum: 0 }
+        limit: { type: integer, minimum: 1, maximum: 5000 }
+        offset: { type: integer, minimum: 0 }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+    MeterMapPoint:
+      type: object
+      required: [serialNumber, latitude, longitude, hasAlert]
+      properties:
+        serialNumber: { type: string, pattern: '^[0-9]{12}$' }
+        subscriberName: { type: string, nullable: true }
+        accountNumber: { type: string, nullable: true }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        hasAlert: { type: boolean }
+        operatingUnitId: { type: integer, format: int64, nullable: true }
+        operatingUnitName: { type: string, nullable: true }
+        lastSeenAt: { type: string, format: date-time, nullable: true }
     OperationPage:
       allOf:
         - $ref: '#/components/schemas/PageMetadata'
@@ -2645,7 +2923,7 @@ components:
         id: { type: integer, format: int64 }
         functionCode: { type: integer, minimum: 0, maximum: 255 }
         commandId: { type: integer, minimum: 0, maximum: 65535 }
-        status: { type: string }
+        status: { type: string, enum: [Pending, Succeeded, Failed, Timeout, Disconnected, Cancelled, DuplicateResponse, SequenceMismatch, QueueExpired], description: Internal terminal/working status. Pending is mapped to the frontend lifecycle using sentAt and attempts. }
         attemptCount: { type: integer, minimum: 0 }
         requestedBy: { type: string, nullable: true }
         resultSummary: { type: string, nullable: true }
@@ -2730,15 +3008,18 @@ components:
           items: { $ref: '#/components/schemas/CommandItem' }
     CommandRequestSummary:
       type: object
+      required: [id, functionCode, commandId, status, attemptCount, createdAt]
       properties:
         id: { type: integer, format: int64 }
         functionCode: { type: integer, format: int32 }
         commandId: { type: integer }
-        status: { type: string }
+        status: { type: string, enum: [Pending, Succeeded, Failed, Timeout, Disconnected, Cancelled, DuplicateResponse, SequenceMismatch, QueueExpired], description: Internal terminal/working status. Pending is mapped to the frontend lifecycle using sentAt and attempts. }
+        attemptCount: { type: integer, minimum: 0 }
         executionResult: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
         sentAt: { type: string, format: date-time, nullable: true }
         respondedAt: { type: string, format: date-time, nullable: true }
+        nextActionAt: { type: string, format: date-time, nullable: true }
     CommandRequest:
       allOf:
         - $ref: '#/components/schemas/CommandRequestSummary'
@@ -2747,6 +3028,32 @@ components:
             serialNumber: { type: string }
             requestPayload: { type: string, format: byte }
             responsePayload: { type: string, format: byte, nullable: true }
+            attempts:
+              type: array
+              items:
+                type: object
+                required: [attemptNumber, sessionId, sequenceNumber, preparedAt, outcome]
+                properties:
+                  attemptNumber: { type: integer, minimum: 1 }
+                  sessionId: { type: integer, format: int64, minimum: 0 }
+                  sequenceNumber: { type: integer, minimum: 0, maximum: 65535 }
+                  preparedAt: { type: string, format: date-time }
+                  sentAt: { type: string, format: date-time, nullable: true }
+                  outcome: { type: string, enum: [Prepared, Sent, WriteFailedUnknown] }
+                  error: { type: string, nullable: true }
+    CommandCancellationResult:
+      type: object
+      required: [id, status, alreadyCancelled]
+      properties:
+        id: { type: integer, format: int64 }
+        status: { type: string, enum: [Cancelled] }
+        alreadyCancelled: { type: boolean, description: True when this request was already cancelled before this call. }
+    CommandConflict:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, enum: [command_not_pending, command_already_dispatched, command_state_changed] }
+        message: { type: string }
     MeterSetting:
       type: object
       required: [objectId, name, title, value, valueType, observedAt]

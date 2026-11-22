@@ -27,6 +27,7 @@ public sealed class UserManagementScopeApiTests
         string pendingUsername = $"pending-{suffix[..10]}";
         string badApprovalUsername = $"badappr-{suffix[..10]}";
         string managerPhone = MobilePhone();
+        string managerNationalId = (DateTime.UtcNow.Ticks % 10_000_000_000L).ToString("D10");
         string inScopePhone = MobilePhone();
         string outOfUnitPhone = MobilePhone();
         string outOfTenantPhone = MobilePhone();
@@ -129,6 +130,7 @@ public sealed class UserManagementScopeApiTests
                        tenantCodes = new[] { tenantCode },
                        operatingUnitIds = new[] { allowedUnitId },
                        fullName = "Scoped user manager",
+                       nationalId = managerNationalId,
                        mobilePhone = managerPhone,
                        isActive = true
                    }))
@@ -143,6 +145,18 @@ public sealed class UserManagementScopeApiTests
                 using var login = await admin.PostAsJsonAsync("/api/v2/auth/login",
                     new { username = managerUsername, password = initialPassword });
                 Assert.Equal(HttpStatusCode.OK, login.StatusCode);
+
+                using (var nationalIdLogin = await admin.PostAsJsonAsync("/api/v2/auth/login",
+                           new { identifier = managerNationalId, password = initialPassword }))
+                    Assert.Equal(HttpStatusCode.OK, nationalIdLogin.StatusCode);
+                using (var mobileLogin = await admin.PostAsJsonAsync("/api/v2/auth/login",
+                           new { identifier = managerPhone, password = initialPassword }))
+                    Assert.Equal(HttpStatusCode.OK, mobileLogin.StatusCode);
+                string persianNationalId = new(managerNationalId.Select(digit => "۰۱۲۳۴۵۶۷۸۹"[digit - '0']).ToArray());
+                using (var persianNationalIdLogin = await admin.PostAsJsonAsync("/api/v2/auth/login",
+                           new { identifier = persianNationalId, password = initialPassword }))
+                    Assert.Equal(HttpStatusCode.OK, persianNationalIdLogin.StatusCode);
+
                 using var loginJson = JsonDocument.Parse(await login.Content.ReadAsStringAsync());
                 using var manager = new HttpClient { BaseAddress = new Uri(baseUrl) };
                 manager.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
@@ -168,6 +182,7 @@ public sealed class UserManagementScopeApiTests
                            tenantCodes = new[] { tenantCode },
                            operatingUnitIds = new[] { allowedUnitId },
                            fullName = "In scope customer",
+                           nationalId = managerNationalId,
                            mobilePhone = inScopePhone,
                            isActive = true
                        }))
@@ -176,6 +191,9 @@ public sealed class UserManagementScopeApiTests
                     using var userJson = JsonDocument.Parse(await createInScope.Content.ReadAsStringAsync());
                     inScopeUserId = userJson.RootElement.GetProperty("id").GetInt64();
                 }
+                using (var ambiguousNationalIdLogin = await admin.PostAsJsonAsync("/api/v2/auth/login",
+                           new { identifier = managerNationalId, password = initialPassword }))
+                    Assert.Equal(HttpStatusCode.Unauthorized, ambiguousNationalIdLogin.StatusCode);
 
                 using (var createOutOfUnit = await manager.PostAsJsonAsync("/api/v2/users", new
                        {
@@ -258,6 +276,22 @@ public sealed class UserManagementScopeApiTests
                     Assert.DoesNotContain(outOfUnitUsername, usernames);
                     Assert.DoesNotContain(outOfTenantUsername, usernames);
                 }
+                using (var filteredUsers = await manager.GetAsync(
+                           $"/api/v2/users?roles={managedRoleCode}&tenantCodes={tenantCode}" +
+                           $"&operatingUnitIds={allowedUnitId}&sortBy=fullName&sortDirection=desc"))
+                {
+                    Assert.Equal(HttpStatusCode.OK, filteredUsers.StatusCode);
+                    using var usersJson = JsonDocument.Parse(await filteredUsers.Content.ReadAsStringAsync());
+                    Assert.Equal(1, usersJson.RootElement.GetProperty("total").GetInt32());
+                    Assert.Equal(inScopeUsername,
+                        usersJson.RootElement.GetProperty("items")[0].GetProperty("username").GetString());
+                }
+                using (var forbiddenUnitFilter = await manager.GetAsync(
+                           $"/api/v2/users?operatingUnitIds={otherUnitId}"))
+                    Assert.Equal(HttpStatusCode.Forbidden, forbiddenUnitFilter.StatusCode);
+                using (var forbiddenTenantFilter = await manager.GetAsync(
+                           $"/api/v2/users?tenantCodes={otherTenantCode}"))
+                    Assert.Equal(HttpStatusCode.Forbidden, forbiddenTenantFilter.StatusCode);
 
                 using (var outOfScopeUpdate = await manager.PutAsJsonAsync($"/api/v2/users/{outOfUnitUserId}", new
                        {

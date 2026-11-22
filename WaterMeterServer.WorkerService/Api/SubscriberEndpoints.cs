@@ -21,20 +21,74 @@ public static class SubscriberEndpoints
         {
             api.MapGet("/subscribers", async (HttpContext http, WaterMeterDbContext db,
                 string? search, string? province, string? city, long? operatingUnitId,
-                bool? messagingEnabled, bool? archived, int? limit, int? offset, CancellationToken ct) =>
+                bool? messagingEnabled, bool? archived, string? archiveState, int? limit, int? offset,
+                long[]? operatingUnitIds, string[]? provinces, string[]? cities,
+                string[]? nationalIds, string[]? names, string[]? messagingPlatforms, string[]? meterSerialNumbers,
+                string? sortBy, string? sortDirection, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
                 int pageSize = limit ?? 100;
                 int pageOffset = offset ?? 0;
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+                string sortDirectionValue = string.IsNullOrWhiteSpace(sortDirection)
+                    ? "asc" : sortDirection.Trim().ToLowerInvariant();
+                string sort = string.IsNullOrWhiteSpace(sortBy) ? "name" : sortBy.Trim().ToLowerInvariant();
+                string archiveFilter = string.IsNullOrWhiteSpace(archiveState)
+                    ? archived == true ? "archived" : "active"
+                    : archiveState.Trim().ToLowerInvariant();
+                if (operatingUnitIds is { Length: > 50 } || provinces is { Length: > 50 } ||
+                    cities is { Length: > 50 } || nationalIds is { Length: > 50 } || names is { Length: > 50 } ||
+                    messagingPlatforms is { Length: > 50 } || meterSerialNumbers is { Length: > 50 } ||
+                    sort is not ("name" or "nationalid" or "identitynumber" or "province" or "city" or "createdat" or
+                        "landline" or "landlinephone" or "mobile" or "mobilephone" or "messenger" or "messagingplatform" or
+                        "address" or "subscriptions" or "accountnumber" or "meters" or "meterserialnumber") ||
+                    archiveFilter is not ("active" or "archived" or "all") ||
+                    provinces?.Any(value => value.Length > 100) == true ||
+                    cities?.Any(value => value.Length > 100) == true ||
+                    nationalIds?.Any(value => value.Length > 64) == true || names?.Any(value => value.Length > 256) == true ||
+                    messagingPlatforms?.Any(value => value.Length > 64) == true ||
+                    meterSerialNumbers?.Any(value => value.Length != 12 || value.Any(character => !char.IsAsciiDigit(character))) == true ||
+                    sortDirectionValue is not ("asc" or "desc"))
+                    return Results.BadRequest(new { message = "فیلتر چندانتخابی یا مرتب‌سازی مشترکین نامعتبر است." });
 
-                var query = ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(), scope)
-                    .Where(subscriber => archived == true ? subscriber.IsArchived : !subscriber.IsArchived);
+                var query = ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(), scope);
+                if (archiveFilter != "all")
+                    query = query.Where(subscriber => subscriber.IsArchived == (archiveFilter == "archived"));
                 if (!string.IsNullOrWhiteSpace(province))
                     query = query.Where(subscriber => subscriber.Province == province.Trim());
                 if (!string.IsNullOrWhiteSpace(city))
                     query = query.Where(subscriber => subscriber.City == city.Trim());
+                if (provinces is { Length: > 0 })
+                {
+                    var selected = provinces.Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Select(value => value.Trim()).Distinct().ToArray();
+                    query = query.Where(subscriber => subscriber.Province != null && selected.Contains(subscriber.Province));
+                }
+                if (cities is { Length: > 0 })
+                {
+                    var selected = cities.Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Select(value => value.Trim()).Distinct().ToArray();
+                    query = query.Where(subscriber => subscriber.City != null && selected.Contains(subscriber.City));
+                }
+                if (nationalIds is { Length: > 0 })
+                    query = query.Where(subscriber => subscriber.NationalId != null && nationalIds.Contains(subscriber.NationalId));
+                if (names is { Length: > 0 })
+                    query = query.Where(subscriber => names.Contains(subscriber.Name));
+                if (messagingPlatforms is { Length: > 0 })
+                    query = query.Where(subscriber => subscriber.MessagingPlatform != null &&
+                        messagingPlatforms.Contains(subscriber.MessagingPlatform));
+                if (meterSerialNumbers is { Length: > 0 })
+                    query = query.Where(subscriber => subscriber.Subscriptions.Any(subscription =>
+                        subscription.Devices.Any(device => !device.IsArchived &&
+                            meterSerialNumbers.Contains(device.SerialNumber))));
+                if (operatingUnitIds is { Length: > 0 })
+                {
+                    if (operatingUnitIds.Any(id => id < 1 || !ApiAccessContext.CanAccessOperatingUnit(scope, id)))
+                        return Results.Forbid();
+                    query = query.Where(subscriber => subscriber.OperatingUnitId.HasValue &&
+                        operatingUnitIds.Contains(subscriber.OperatingUnitId.Value));
+                }
                 if (operatingUnitId is long requestedUnit)
                 {
                     if (!ApiAccessContext.CanAccessOperatingUnit(scope, requestedUnit)) return Results.Forbid();
@@ -52,21 +106,60 @@ public static class SubscriberEndpoints
                         subscriber.Phone != null && EF.Functions.ILike(subscriber.Phone, $"%{term}%") ||
                         subscriber.LandlinePhone != null && EF.Functions.ILike(subscriber.LandlinePhone, $"%{term}%") ||
                         subscriber.MobilePhone != null && EF.Functions.ILike(subscriber.MobilePhone, $"%{term}%") ||
-                        subscriber.Subscriptions.Any(subscription => (archived == true ? subscription.IsArchived : !subscription.IsArchived) &&
-                            EF.Functions.ILike(subscription.AccountNumber, $"%{term}%")));
+                        subscriber.MessagingPlatform != null && EF.Functions.ILike(subscriber.MessagingPlatform, $"%{term}%") ||
+                        subscriber.Subscriptions.Any(subscription => (archiveFilter == "all" || subscription.IsArchived == (archiveFilter == "archived")) &&
+                            (EF.Functions.ILike(subscription.AccountNumber, $"%{term}%") ||
+                             subscription.Devices.Any(device => !device.IsArchived &&
+                                 EF.Functions.ILike(device.SerialNumber, $"%{term}%")))));
                 }
                 int total = await query.CountAsync(ct);
-                var result = await query.OrderBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id)
+                IOrderedQueryable<Subscriber> ordered = (sort, sortDirectionValue) switch
+                {
+                    ("name", "desc") => query.OrderByDescending(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("identitynumber" or "nationalid", "asc") => query.OrderBy(subscriber => subscriber.NationalId).ThenBy(subscriber => subscriber.Id),
+                    ("identitynumber" or "nationalid", "desc") => query.OrderByDescending(subscriber => subscriber.NationalId).ThenBy(subscriber => subscriber.Id),
+                    ("landline" or "landlinephone", "asc") => query.OrderBy(subscriber => subscriber.LandlinePhone).ThenBy(subscriber => subscriber.Id),
+                    ("landline" or "landlinephone", "desc") => query.OrderByDescending(subscriber => subscriber.LandlinePhone).ThenBy(subscriber => subscriber.Id),
+                    ("mobile" or "mobilephone", "asc") => query.OrderBy(subscriber => subscriber.MobilePhone).ThenBy(subscriber => subscriber.Id),
+                    ("mobile" or "mobilephone", "desc") => query.OrderByDescending(subscriber => subscriber.MobilePhone).ThenBy(subscriber => subscriber.Id),
+                    ("messenger" or "messagingplatform", "asc") => query.OrderBy(subscriber => subscriber.MessagingPlatform).ThenBy(subscriber => subscriber.Id),
+                    ("messenger" or "messagingplatform", "desc") => query.OrderByDescending(subscriber => subscriber.MessagingPlatform).ThenBy(subscriber => subscriber.Id),
+                    ("address", "asc") => query.OrderBy(subscriber => subscriber.Address).ThenBy(subscriber => subscriber.Id),
+                    ("address", "desc") => query.OrderByDescending(subscriber => subscriber.Address).ThenBy(subscriber => subscriber.Id),
+                    ("subscriptions" or "accountnumber", "asc") => query.OrderBy(subscriber => subscriber.Subscriptions
+                        .Where(item => archiveFilter == "all" || item.IsArchived == (archiveFilter == "archived"))
+                        .OrderBy(item => item.AccountNumber).Select(item => item.AccountNumber).FirstOrDefault()).ThenBy(subscriber => subscriber.Id),
+                    ("subscriptions" or "accountnumber", "desc") => query.OrderByDescending(subscriber => subscriber.Subscriptions
+                        .Where(item => archiveFilter == "all" || item.IsArchived == (archiveFilter == "archived"))
+                        .OrderBy(item => item.AccountNumber).Select(item => item.AccountNumber).FirstOrDefault()).ThenBy(subscriber => subscriber.Id),
+                    ("meters" or "meterserialnumber", "asc") => query.OrderBy(subscriber => subscriber.Subscriptions
+                        .SelectMany(item => item.Devices).Where(device => !device.IsArchived).OrderBy(device => device.SerialNumber)
+                        .Select(device => device.SerialNumber).FirstOrDefault()).ThenBy(subscriber => subscriber.Id),
+                    ("meters" or "meterserialnumber", "desc") => query.OrderByDescending(subscriber => subscriber.Subscriptions
+                        .SelectMany(item => item.Devices).Where(device => !device.IsArchived).OrderBy(device => device.SerialNumber)
+                        .Select(device => device.SerialNumber).FirstOrDefault()).ThenBy(subscriber => subscriber.Id),
+                    ("province", "asc") => query.OrderBy(subscriber => subscriber.Province).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("province", "desc") => query.OrderByDescending(subscriber => subscriber.Province).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("city", "asc") => query.OrderBy(subscriber => subscriber.City).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("city", "desc") => query.OrderByDescending(subscriber => subscriber.City).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("createdat", "asc") => query.OrderBy(subscriber => subscriber.CreatedAt).ThenBy(subscriber => subscriber.Id),
+                    ("createdat", "desc") => query.OrderByDescending(subscriber => subscriber.CreatedAt).ThenBy(subscriber => subscriber.Id),
+                    (_, "desc") => query.OrderByDescending(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    _ => query.OrderBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id)
+                };
+                var result = await ordered
                     .Skip(pageOffset).Take(pageSize)
                     .Select(subscriber => new SubscriberResponse(subscriber.Id, subscriber.Name,
                         subscriber.NationalId, subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
                         subscriber.MessagingPlatform, subscriber.MessagingEnabled,
                         subscriber.Province, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
-                        subscriber.Subscriptions.Where(item => archived == true ? item.IsArchived : !item.IsArchived)
+                        subscriber.Subscriptions.Where(item => archiveFilter == "all" ||
+                                item.IsArchived == (archiveFilter == "archived"))
                             .OrderBy(item => item.AccountNumber).ThenBy(item => item.Id)
                             .Select(item => new SubscriptionResponse(item.Id, item.AccountNumber,
-                                item.IsActive, item.OperatingUnitId)).ToArray()))
+                                item.IsActive, item.OperatingUnitId, Array.Empty<string>())).ToArray()))
                     .ToListAsync(ct);
+                result = await AttachMeterSerialNumbersAsync(db, result, scope, ct);
                 http.Response.Headers["X-Total-Count"] = total.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 if (isV2) return Results.Ok(new ApiPage<SubscriberResponse>(result, total, pageSize, pageOffset));
                 return Results.Ok(result);
@@ -75,8 +168,8 @@ public static class SubscriberEndpoints
             api.MapGet("/subscribers/{id:long}", async (HttpContext http, long id,
                 WaterMeterDbContext db, CancellationToken ct) =>
             {
-                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(),
-                        ApiAccessContext.Get(http))
+                var scope = ApiAccessContext.Get(http);
+                var subscriber = await ApiAccessContext.WithinScope(db.Subscribers.AsNoTracking(), scope)
                     .Where(item => item.Id == id && !item.IsArchived)
                     .Select(item => new SubscriberResponse(item.Id, item.Name, item.NationalId,
                         item.Phone, item.LandlinePhone, item.MobilePhone, item.MessagingPlatform,
@@ -84,9 +177,11 @@ public static class SubscriberEndpoints
                         item.OperatingUnitId, item.Subscriptions.Where(sub => !sub.IsArchived)
                             .OrderBy(sub => sub.AccountNumber)
                             .Select(sub => new SubscriptionResponse(sub.Id, sub.AccountNumber,
-                                sub.IsActive, sub.OperatingUnitId)).ToArray()))
+                                sub.IsActive, sub.OperatingUnitId, Array.Empty<string>())).ToArray()))
                     .SingleOrDefaultAsync(ct);
-                return subscriber is null ? Results.NotFound() : Results.Ok(subscriber);
+                if (subscriber is null) return Results.NotFound();
+                var withMeters = (await AttachMeterSerialNumbersAsync(db, [subscriber], scope, ct))[0];
+                return Results.Ok(withMeters);
             });
 
             api.MapPost("/subscribers", async (HttpContext http, CreateSubscriberRequest request,
@@ -272,7 +367,7 @@ public static class SubscriberEndpoints
                 return Results.Created(ApiResourceLocation.For(http,
                         $"subscribers/{id}/subscriptions/{subscription.Id}"),
                     new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
-                        subscription.IsActive, subscription.OperatingUnitId));
+                        subscription.IsActive, subscription.OperatingUnitId, []));
             });
 
             api.MapPut("/subscribers/{id:long}/subscriptions/{subscriptionId:long}", async (
@@ -297,8 +392,9 @@ public static class SubscriberEndpoints
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "subscription.update",
                     $"subscription:{subscriptionId}", new { subscription.Id, subscription.SubscriberId }, ct);
+                var serialNumbers = await GetMeterSerialNumbersAsync(db, subscription.Id, scope, ct);
                 return Results.Ok(new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
-                    subscription.IsActive, subscription.OperatingUnitId));
+                    subscription.IsActive, subscription.OperatingUnitId, serialNumbers));
             });
 
             api.MapDelete("/subscribers/{id:long}/subscriptions/{subscriptionId:long}", async (
@@ -410,7 +506,40 @@ public static class SubscriberEndpoints
         item.MessagingPlatform, item.MessagingEnabled, item.Province, item.City,
         item.Address, item.OperatingUnitId, item.Subscriptions.Select(subscription =>
             new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
-                subscription.IsActive, subscription.OperatingUnitId)).ToArray());
+                subscription.IsActive, subscription.OperatingUnitId, [])).ToArray());
+
+    private static async Task<List<SubscriberResponse>> AttachMeterSerialNumbersAsync(
+        WaterMeterDbContext db, List<SubscriberResponse> subscribers,
+        ApiAccessScope scope, CancellationToken ct)
+    {
+        var subscriptionIds = subscribers.SelectMany(item => item.Subscriptions)
+            .Select(item => item.Id).Distinct().ToArray();
+        if (subscriptionIds.Length == 0) return subscribers;
+
+        var linkedMeters = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope)
+            .Where(device => device.SubscriptionId.HasValue &&
+                subscriptionIds.Contains(device.SubscriptionId.Value) && !device.IsArchived)
+            .OrderBy(device => device.SerialNumber)
+            .Select(device => new { SubscriptionId = device.SubscriptionId!.Value, device.SerialNumber })
+            .ToListAsync(ct);
+        var metersBySubscription = linkedMeters.GroupBy(item => item.SubscriptionId)
+            .ToDictionary(group => group.Key, group => group.Select(item => item.SerialNumber).ToArray());
+        return subscribers.Select(subscriber => subscriber with
+        {
+            Subscriptions = subscriber.Subscriptions.Select(subscription => subscription with
+            {
+                MeterSerialNumbers = metersBySubscription.GetValueOrDefault(subscription.Id) ?? []
+            }).ToArray()
+        }).ToList();
+    }
+
+    private static Task<string[]> GetMeterSerialNumbersAsync(
+        WaterMeterDbContext db, long subscriptionId, ApiAccessScope scope, CancellationToken ct) =>
+        ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope)
+            .Where(device => device.SubscriptionId == subscriptionId && !device.IsArchived)
+            .OrderBy(device => device.SerialNumber)
+            .Select(device => device.SerialNumber)
+            .ToArrayAsync(ct);
 
     public sealed record SubscriptionInput(string AccountNumber, bool IsActive, long? OperatingUnitId = null);
     public sealed record SetArchiveStateRequest(bool? IsArchived);
@@ -427,5 +556,6 @@ public static class SubscriberEndpoints
         string? LandlinePhone, string? MobilePhone, string? MessagingPlatform, bool MessagingEnabled,
         string? Province, string? City, string? Address, long? OperatingUnitId,
         SubscriptionResponse[] Subscriptions);
-    public sealed record SubscriptionResponse(long Id, string AccountNumber, bool IsActive, long? OperatingUnitId);
+    public sealed record SubscriptionResponse(long Id, string AccountNumber, bool IsActive,
+        long? OperatingUnitId, string[] MeterSerialNumbers);
 }

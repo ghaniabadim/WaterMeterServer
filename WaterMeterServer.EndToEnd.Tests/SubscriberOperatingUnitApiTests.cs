@@ -126,12 +126,14 @@ public sealed class SubscriberOperatingUnitApiTests
             }))
                 Assert.Equal(HttpStatusCode.BadRequest, cycle.StatusCode);
 
-            subscriberId = await CreateSubscriberAsync(admin, tenantCode, childId, "حساب-یک");
-            siblingSubscriberId = await CreateSubscriberAsync(admin, tenantCode, siblingId, "حساب-دو");
-            paginationSubscriberId = await CreateSubscriberAsync(admin, tenantCode, childId,
-                $"stable-page-{suffix}");
-            leafSubscriberId = await CreateSubscriberAsync(admin, tenantCode, leafId,
-                $"leaf-account-{suffix}");
+            var createdSubscriber = await CreateSubscriberAsync(admin, tenantCode, childId, "حساب-یک");
+            subscriberId = createdSubscriber.SubscriberId;
+            siblingSubscriberId = (await CreateSubscriberAsync(admin, tenantCode, siblingId, "حساب-دو")).SubscriberId;
+            paginationSubscriberId = (await CreateSubscriberAsync(admin, tenantCode, childId,
+                $"stable-page-{suffix}")).SubscriberId;
+            leafSubscriberId = (await CreateSubscriberAsync(admin, tenantCode, leafId,
+                $"leaf-account-{suffix}")).SubscriberId;
+
             using (var firstPage = await admin.GetAsync(
                        $"/api/v1/subscribers?operatingUnitId={childId}&search={Uri.EscapeDataString("مشترک آزمایشی")}&limit=1&offset=0"))
             {
@@ -153,6 +155,40 @@ public sealed class SubscriberOperatingUnitApiTests
                 using var json = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
                 Assert.Equal(3, json.RootElement.GetArrayLength());
             }
+            long firstUnitPageId;
+            using (var firstUnitPage = await admin.GetAsync(
+                       $"/api/v2/operating-units?parentId={rootId}&limit=1&offset=0&sortBy=name"))
+            {
+                Assert.Equal(HttpStatusCode.OK, firstUnitPage.StatusCode);
+                using var json = JsonDocument.Parse(await firstUnitPage.Content.ReadAsStringAsync());
+                Assert.Equal(3, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("limit").GetInt32());
+                Assert.Equal(0, json.RootElement.GetProperty("offset").GetInt32());
+                var items = json.RootElement.GetProperty("items");
+                Assert.Single(items.EnumerateArray());
+                Assert.Equal(rootId, items[0].GetProperty("parentId").GetInt64());
+                firstUnitPageId = items[0].GetProperty("id").GetInt64();
+            }
+            using (var secondUnitPage = await admin.GetAsync(
+                       $"/api/v2/operating-units?parentId={rootId}&limit=1&offset=1&sortBy=name"))
+            {
+                Assert.Equal(HttpStatusCode.OK, secondUnitPage.StatusCode);
+                using var second = JsonDocument.Parse(await secondUnitPage.Content.ReadAsStringAsync());
+                Assert.NotEqual(firstUnitPageId,
+                    second.RootElement.GetProperty("items")[0].GetProperty("id").GetInt64());
+            }
+            using (var childCountFilter = await admin.GetAsync(
+                       $"/api/v2/operating-units?parentId={rootId}&minimumChildCount=1&maximumChildCount=1&sortBy=children"))
+            {
+                Assert.Equal(HttpStatusCode.OK, childCountFilter.StatusCode);
+                using var json = JsonDocument.Parse(await childCountFilter.Content.ReadAsStringAsync());
+                Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+                Assert.Equal(1, json.RootElement.GetProperty("items")[0].GetProperty("childCount").GetInt32());
+                Assert.Equal(childId, json.RootElement.GetProperty("items")[0].GetProperty("id").GetInt64());
+            }
+            using (var invalidUnitPage = await admin.GetAsync(
+                       $"/api/v2/operating-units?parentId={rootId}&limit=201"))
+                Assert.Equal(HttpStatusCode.BadRequest, invalidUnitPage.StatusCode);
 
             using var createUser = await admin.PostAsJsonAsync("/api/v1/users", new
             {
@@ -259,7 +295,8 @@ public sealed class SubscriberOperatingUnitApiTests
             {
                 activeMeterRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
                 using var activeMeters = await userClient.SendAsync(activeMeterRequest);
-                Assert.Equal(HttpStatusCode.OK, activeMeters.StatusCode);
+                Assert.True(activeMeters.IsSuccessStatusCode,
+                    await activeMeters.Content.ReadAsStringAsync());
                 using var json = JsonDocument.Parse(await activeMeters.Content.ReadAsStringAsync());
                 Assert.Equal(2, json.RootElement.GetProperty("total").GetInt32());
                 var visibleSerials = json.RootElement.GetProperty("items").EnumerateArray()
@@ -447,6 +484,24 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Equal(HttpStatusCode.NoContent, restore.StatusCode);
             using (var activeAgain = await admin.GetAsync($"/api/v1/subscribers/{subscriberId}"))
                 Assert.Equal(HttpStatusCode.OK, activeAgain.StatusCode);
+
+            using (var assignCreatedSubscription = await admin.PutAsJsonAsync(
+                       $"/api/v2/meters/{meterSerials[0]}/assignment", new
+                       {
+                           subscriptionId = createdSubscriber.SubscriptionId, operatingUnitId = childId,
+                           installationLatitude = 35.7, installationLongitude = 51.4,
+                           installationAddress = "نشانی آزمون"
+                       }))
+                Assert.Equal(HttpStatusCode.OK, assignCreatedSubscription.StatusCode);
+            using (var subscriberWithMeter = await admin.GetAsync($"/api/v2/subscribers/{subscriberId}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, subscriberWithMeter.StatusCode);
+                using var json = JsonDocument.Parse(await subscriberWithMeter.Content.ReadAsStringAsync());
+                var subscription = Assert.Single(json.RootElement.GetProperty("subscriptions").EnumerateArray());
+                Assert.Equal("حساب-یک", subscription.GetProperty("accountNumber").GetString());
+                Assert.Contains(meterSerials[0], subscription.GetProperty("meterSerialNumbers")
+                    .EnumerateArray().Select(value => value.GetString()!));
+            }
         }
         finally
         {
@@ -485,7 +540,8 @@ public sealed class SubscriberOperatingUnitApiTests
         return json.RootElement.GetProperty("id").GetInt64();
     }
 
-    private static async Task<long> CreateSubscriberAsync(HttpClient admin, string tenantCode, long operatingUnitId,
+    private static async Task<(long SubscriberId, long SubscriptionId)> CreateSubscriberAsync(
+        HttpClient admin, string tenantCode, long operatingUnitId,
         string accountNumber)
     {
         using var response = await admin.PostAsJsonAsync("/api/v1/subscribers", new
@@ -497,7 +553,9 @@ public sealed class SubscriberOperatingUnitApiTests
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return json.RootElement.GetProperty("id").GetInt64();
+        var subscription = Assert.Single(json.RootElement.GetProperty("subscriptions").EnumerateArray());
+        Assert.Equal(accountNumber, subscription.GetProperty("accountNumber").GetString());
+        return (json.RootElement.GetProperty("id").GetInt64(), subscription.GetProperty("id").GetInt64());
     }
 
     private static async Task CreateMeterAsync(HttpClient admin, string tenantCode, long operatingUnitId,

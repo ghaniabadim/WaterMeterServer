@@ -72,7 +72,7 @@ async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 ## جریان نشست و ورود
 
-1. `POST /auth/login` با `{ username, password }`؛ پاسخ موفق شامل `accessToken`, `expiresAt` و اطلاعات نقش/scope است.
+1. `POST /auth/login` با `{ identifier, password }`؛ `identifier` نام کاربری، کد ملی یا شمارهٔ همراه ثبت‌شده است. فیلد `username` برای سازگاری پذیرفته می‌شود؛ ارقام فارسی/عربی ورودی کد ملی و همراه نرمال می‌شوند.
 2. بلافاصله `GET /users/me` را بزنید و پروفایل، `mustChangePassword`، `permissions`، tenantها و واحدهای مجاز را بارگذاری کنید. `/auth/me` alias سازگار است.
 3. اگر `mustChangePassword` برابر true است، کاربر را به جریان تغییر رمز ببرید و تا موفقیت آن، بخش‌های دیگر را باز نکنید. `POST /auth/password` برای تغییر رمز استفاده شود.
 4. خروج با `POST /auth/logout` انجام شود؛ در هر `401` نشست محلی پاک و کاربر به ورود هدایت شود.

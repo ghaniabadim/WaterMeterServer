@@ -20,7 +20,9 @@ services:
       Auth__InitialRole: ${AUTH_INITIAL_ROLE:-SystemAdministrator}
       Auth__InitialTenantCode: ${AUTH_INITIAL_TENANT_CODE:-}
       Api__AllowedOrigins__0: ${API_ALLOWED_ORIGINS:?Set API_ALLOWED_ORIGINS in .env.server}
-      Api__Listen: http://0.0.0.0
+      # The API is intended to be reached through the host Nginx reverse proxy.
+      # Keep the HTTP listener on loopback; TCP meter traffic remains separately available.
+      Api__Listen: http://127.0.0.1
       Api__Port: ${API_PORT:-5080}
       TcpServer__Port: ${TCP_PORT:-502}
       TcpServer__MaxConnections: ${TCP_MAX_CONNECTIONS:-1000}

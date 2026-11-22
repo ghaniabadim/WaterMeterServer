@@ -6,7 +6,7 @@ using WaterMeterServer.Domain.Models;
 
 namespace WorkerService.Api;
 
-public sealed record LoginRequest(string Username, string Password);
+public sealed record LoginRequest(string? Username, string? Password, string? Identifier = null);
 public sealed record LoginResponse(
     string AccessToken,
     DateTimeOffset ExpiresAt,

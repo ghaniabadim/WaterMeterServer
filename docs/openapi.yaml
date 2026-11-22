@@ -72,9 +72,13 @@ paths:
           application/json:
             schema:
               type: object
-              required: [username, password]
+              required: [password]
+              anyOf:
+                - required: [identifier]
+                - required: [username]
               properties:
-                username: { type: string }
+                identifier: { type: string, description: "نام کاربری، کد ملی یا شمارهٔ همراه؛ برای سازگاری فیلد username نیز پذیرفته می‌شود." }
+                username: { type: string, deprecated: true }
                 password: { type: string, format: password }
       responses:
         '200':

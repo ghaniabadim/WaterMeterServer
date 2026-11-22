@@ -18,23 +18,43 @@ public static class OperatingUnitEndpoints
         {
             api.MapGet("/operating-units", async (
                 HttpContext http, WaterMeterDbContext db, IConfiguration configuration,
-                long? parentId, string? search, string? province, string? city, string? sortBy,
-                string? sortOrder, bool? archived, int? recentWithinMinutes, CancellationToken ct) =>
+                long? parentId, string? search, string? province, string? city, string? contactName,
+                int? minimumChildCount, int? maximumChildCount, int? minimumMeterCount, int? maximumMeterCount,
+                string? sortBy, string? sortOrder, bool? archived, string? archiveState, int? recentWithinMinutes,
+                int? limit, int? offset, CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
-                bool includeArchived = archived ?? false;
+                bool versionTwo = http.Request.Path.Value?.StartsWith(
+                    "/api/v2/", StringComparison.OrdinalIgnoreCase) == true;
+                int take = limit ?? 100;
+                int skip = offset ?? 0;
+                string archiveFilter = string.IsNullOrWhiteSpace(archiveState)
+                    ? archived == true ? "archived" : "active"
+                    : archiveState.Trim().ToLowerInvariant();
+                bool includeArchived = archiveFilter is "archived" or "all";
+                if (archiveFilter is not ("active" or "archived" or "all") ||
+                    minimumChildCount is < 0 || maximumChildCount is < 0 ||
+                    minimumMeterCount is < 0 || maximumMeterCount is < 0 ||
+                    minimumChildCount is int minChildren && maximumChildCount is int maxChildren && minChildren > maxChildren ||
+                    minimumMeterCount is int minMeters && maximumMeterCount is int maxMeters && minMeters > maxMeters)
+                    return Results.BadRequest(new { message = "فیلتر آرشیو یا بازهٔ شمار زیرمجموعه/کنتور نامعتبر است." });
                 if (includeArchived && !scope.IsSystemAdministrator)
                     return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (search?.Length > 200 || province?.Length > 100 || city?.Length > 100 ||
-                    sortBy is not null && !new[] { "name", "metercount", "recentlyseen", "createdat" }
+                if (search?.Length > 200 || province?.Length > 100 || city?.Length > 100 || contactName?.Length > 100 ||
+                    (versionTwo && (take is < 1 or > 200 || skip < 0)) ||
+                    sortBy is not null && !new[] { "name", "metercount", "totalmeters", "children", "childcount", "recentlyseen", "createdat" }
                         .Contains(sortBy.Trim(), StringComparer.OrdinalIgnoreCase) ||
                     sortOrder is not null && !new[] { "asc", "desc" }
                         .Contains(sortOrder.Trim(), StringComparer.OrdinalIgnoreCase))
                     return Results.BadRequest(new { message = "فیلتر یا مرتب‌سازی واحد بهره‌برداری نامعتبر است." });
-                var baseQuery = includeArchived
-                    ? db.OperatingUnits.AsNoTracking().Where(unit => unit.IsArchived &&
-                        unit.Tenant.Status == TenantStatus.Active)
-                    : ApiAccessContext.WithinScope(db.OperatingUnits.AsNoTracking(), scope);
+                var allUnitsQuery = db.OperatingUnits.AsNoTracking()
+                    .Where(unit => unit.Tenant.Status == TenantStatus.Active);
+                var baseQuery = archiveFilter switch
+                {
+                    "archived" => allUnitsQuery.Where(unit => unit.IsArchived),
+                    "all" when scope.IsSystemAdministrator => allUnitsQuery,
+                    _ => ApiAccessContext.WithinScope(allUnitsQuery.Where(unit => !unit.IsArchived), scope)
+                };
                 var query = baseQuery;
                 int defaultRecentMinutes = configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes") ?? 45;
                 int effectiveRecentMinutes = recentWithinMinutes ?? defaultRecentMinutes;
@@ -45,7 +65,11 @@ public static class OperatingUnitEndpoints
                     string term = search.Trim().ToLowerInvariant();
                     query = query.Where(unit => unit.Name.ToLower().Contains(term) ||
                         (unit.OfficeAddress != null && unit.OfficeAddress.ToLower().Contains(term)) ||
-                        (unit.Phone != null && unit.Phone.Contains(term)));
+                        (unit.Phone != null && unit.Phone.Contains(term)) ||
+                        (unit.ContactUser != null && unit.ContactUser.FullName != null &&
+                            unit.ContactUser.FullName.ToLower().Contains(term)) ||
+                        (unit.ContactUser != null && unit.ContactUser.MobilePhone != null &&
+                            unit.ContactUser.MobilePhone.Contains(term)));
                 }
                 if (!string.IsNullOrWhiteSpace(province))
                 {
@@ -57,25 +81,78 @@ public static class OperatingUnitEndpoints
                     string value = city.Trim().ToLowerInvariant();
                     query = query.Where(unit => unit.City != null && unit.City.ToLower() == value);
                 }
+                if (!string.IsNullOrWhiteSpace(contactName))
+                {
+                    string value = contactName.Trim();
+                    query = query.Where(unit => unit.ContactUser != null &&
+                        unit.ContactUser.FullName != null && EF.Functions.ILike(unit.ContactUser.FullName, $"%{value}%"));
+                }
+                if (minimumChildCount is int childMinimum)
+                    query = query.Where(unit => db.OperatingUnits.Count(child => child.ParentId == unit.Id && !child.IsArchived) >= childMinimum);
+                if (maximumChildCount is int childMaximum)
+                    query = query.Where(unit => db.OperatingUnits.Count(child => child.ParentId == unit.Id && !child.IsArchived) <= childMaximum);
+                if (minimumMeterCount is int meterMinimum)
+                    query = query.Where(unit => db.Devices.Count(device => device.OperatingUnitId == unit.Id && !device.IsArchived) >= meterMinimum);
+                if (maximumMeterCount is int meterMaximum)
+                    query = query.Where(unit => db.Devices.Count(device => device.OperatingUnitId == unit.Id && !device.IsArchived) <= meterMaximum);
                 if (parentId is long requestedParent)
                 {
                     if (!await baseQuery.AnyAsync(unit => unit.Id == requestedParent, ct))
                         return Results.NotFound();
                     query = query.Where(unit => unit.ParentId == requestedParent);
                 }
-                else if (!includeArchived)
+                else if (archiveFilter != "archived")
                 {
-                    var visibleParents = includeArchived
-                        ? db.OperatingUnits.AsNoTracking().Where(unit => unit.IsArchived &&
-                            unit.Tenant.Status == TenantStatus.Active)
-                        : ApiAccessContext.WithinScope(db.OperatingUnits.AsNoTracking(), scope);
+                    var visibleParents = baseQuery;
                     query = query.Where(unit => unit.ParentId == null ||
                         !visibleParents.Any(parent => parent.Id == unit.ParentId));
                 }
 
-                var units = await query.ToListAsync(ct);
-                var unitIds = units.Select(unit => unit.Id).ToArray();
+                int total = await query.CountAsync(ct);
                 var cutoff = SystemClock.Instance.GetCurrentInstant() - Duration.FromMinutes(effectiveRecentMinutes);
+                bool descending = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
+                var orderedQuery = query;
+                switch (sortBy?.Trim().ToLowerInvariant())
+                {
+                    case "metercount":
+                    case "totalmeters":
+                        orderedQuery = descending
+                            ? query.OrderByDescending(unit => db.Devices.AsNoTracking().Count(device =>
+                                !device.IsArchived && device.OperatingUnitId == unit.Id)).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id)
+                            : query.OrderBy(unit => db.Devices.AsNoTracking().Count(device =>
+                                !device.IsArchived && device.OperatingUnitId == unit.Id)).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id);
+                        break;
+                    case "children":
+                    case "childcount":
+                        orderedQuery = descending
+                            ? query.OrderByDescending(unit => db.OperatingUnits.Count(child => child.ParentId == unit.Id && !child.IsArchived)).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id)
+                            : query.OrderBy(unit => db.OperatingUnits.Count(child => child.ParentId == unit.Id && !child.IsArchived)).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id);
+                        break;
+                    case "recentlyseen":
+                        orderedQuery = descending
+                            ? query.OrderByDescending(unit => db.Devices.AsNoTracking().Count(device =>
+                                !device.IsArchived && device.OperatingUnitId == unit.Id && device.LastSeenAt >= cutoff))
+                                .ThenBy(unit => unit.Name).ThenBy(unit => unit.Id)
+                            : query.OrderBy(unit => db.Devices.AsNoTracking().Count(device =>
+                                !device.IsArchived && device.OperatingUnitId == unit.Id && device.LastSeenAt >= cutoff))
+                                .ThenBy(unit => unit.Name).ThenBy(unit => unit.Id);
+                        break;
+                    case "createdat":
+                        orderedQuery = descending
+                            ? query.OrderByDescending(unit => unit.CreatedAt).ThenBy(unit => unit.Id)
+                            : query.OrderBy(unit => unit.CreatedAt).ThenBy(unit => unit.Id);
+                        break;
+                    default:
+                        orderedQuery = descending
+                            ? query.OrderByDescending(unit => unit.Name).ThenBy(unit => unit.Id)
+                            : query.OrderBy(unit => unit.Name).ThenBy(unit => unit.Id);
+                        break;
+                }
+                var unitsQuery = versionTwo
+                    ? orderedQuery.Skip(skip).Take(take)
+                    : orderedQuery;
+                var units = await unitsQuery.Include(unit => unit.ContactUser).ToListAsync(ct);
+                var unitIds = units.Select(unit => unit.Id).ToArray();
                 var counts = unitIds.Length == 0
                     ? new Dictionary<long, (int Total, int RecentlySeen)>()
                     : await db.Devices.AsNoTracking().Where(device => !device.IsArchived && device.OperatingUnitId.HasValue &&
@@ -85,22 +162,20 @@ public static class OperatingUnitEndpoints
                             RecentlySeen = group.Count(device => device.LastSeenAt >= cutoff) })
                         .ToDictionaryAsync(item => item.OperatingUnitId,
                             item => (item.Total, item.RecentlySeen), ct);
-                IEnumerable<OperatingUnit> ordered = units;
-                bool descending = string.Equals(sortOrder, "desc", StringComparison.OrdinalIgnoreCase);
-                ordered = (sortBy?.Trim().ToLowerInvariant(), descending) switch
-                {
-                    ("metercount", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
-                    ("metercount", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).Total).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
-                    ("recentlyseen", false) => ordered.OrderBy(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
-                    ("recentlyseen", true) => ordered.OrderByDescending(unit => counts.GetValueOrDefault(unit.Id).RecentlySeen).ThenBy(unit => unit.Name).ThenBy(unit => unit.Id),
-                    ("createdat", false) => ordered.OrderBy(unit => unit.CreatedAt).ThenBy(unit => unit.Id),
-                    ("createdat", true) => ordered.OrderByDescending(unit => unit.CreatedAt).ThenBy(unit => unit.Id),
-                    (_, true) => ordered.OrderByDescending(unit => unit.Name).ThenBy(unit => unit.Id),
-                    _ => ordered.OrderBy(unit => unit.Name).ThenBy(unit => unit.Id)
-                };
-                return Results.Ok(ordered.Select(unit => ToResponse(unit,
+                var childCounts = unitIds.Length == 0
+                    ? new Dictionary<long, int>()
+                    : await db.OperatingUnits.AsNoTracking().Where(child => !child.IsArchived &&
+                            child.ParentId.HasValue && unitIds.Contains(child.ParentId.Value))
+                        .GroupBy(child => child.ParentId!.Value)
+                        .Select(group => new { ParentId = group.Key, Count = group.Count() })
+                        .ToDictionaryAsync(item => item.ParentId, item => item.Count, ct);
+                var items = units.Select(unit => ToResponse(unit,
                     counts.GetValueOrDefault(unit.Id).Total,
-                    counts.GetValueOrDefault(unit.Id).RecentlySeen, effectiveRecentMinutes)).ToArray());
+                    counts.GetValueOrDefault(unit.Id).RecentlySeen, effectiveRecentMinutes,
+                    childCounts.GetValueOrDefault(unit.Id))).ToArray();
+                if (versionTwo)
+                    return Results.Ok(new OperatingUnitPageResponse(items, total, take, skip));
+                return Results.Ok(items);
             });
 
             api.MapGet("/operating-units/{id:long}", async (
@@ -108,6 +183,7 @@ public static class OperatingUnitEndpoints
             {
                 var item = await ApiAccessContext.WithinScope(
                         db.OperatingUnits.AsNoTracking(), ApiAccessContext.Get(http))
+                    .Include(unit => unit.ContactUser)
                     .SingleOrDefaultAsync(unit => unit.Id == id, ct);
                 var unit = item is null ? null : ToResponse(item);
                 return unit is null ? Results.NotFound() : Results.Ok(unit);
@@ -152,6 +228,7 @@ public static class OperatingUnitEndpoints
                 };
                 db.OperatingUnits.Add(unit);
                 await db.SaveChangesAsync(ct);
+                await db.Entry(unit).Reference(item => item.ContactUser).LoadAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "operating_unit.create", $"operating_unit:{unit.Id}",
                     new { unit.Id, unit.TenantId, unit.ParentId }, ct);
@@ -195,6 +272,7 @@ public static class OperatingUnitEndpoints
                 unit.BoundaryGeoJson = NormalizeOptional(request.BoundaryGeoJson);
                 unit.UpdatedAt = DateTime.UtcNow;
                 await db.SaveChangesAsync(ct);
+                await db.Entry(unit).Reference(item => item.ContactUser).LoadAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(
                     db, http, "operating_unit.update", $"operating_unit:{id}",
                     new { unit.Id, unit.TenantId, unit.ParentId }, ct);
@@ -322,10 +400,11 @@ public static class OperatingUnitEndpoints
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private static OperatingUnitResponse ToResponse(OperatingUnit unit, int? meterCount = null,
-        int? recentlySeenMeterCount = null, int? recentWithinMinutes = null) => new(
+        int? recentlySeenMeterCount = null, int? recentWithinMinutes = null, int? childCount = null) => new(
         unit.Id, unit.TenantId, unit.Name, unit.ParentId, unit.OfficeAddress, unit.Phone,
-        unit.Province, unit.City, unit.ContactUserId, unit.BoundaryGeoJson,
-        meterCount, recentlySeenMeterCount, recentWithinMinutes, unit.IsArchived, unit.CreatedAt, unit.UpdatedAt);
+        unit.Province, unit.City, unit.ContactUserId, unit.ContactUser?.FullName, unit.ContactUser?.MobilePhone,
+        unit.BoundaryGeoJson, meterCount, childCount, recentlySeenMeterCount, recentWithinMinutes,
+        unit.IsArchived, unit.CreatedAt, unit.UpdatedAt);
 
     public sealed record CreateOperatingUnitRequest(
         string? Name, long? ParentId, string? TenantCode, string? OfficeAddress,
@@ -338,9 +417,12 @@ public static class OperatingUnitEndpoints
     public sealed record SetArchiveStateRequest(bool? IsArchived);
     public sealed record OperatingUnitResponse(
         long Id, long TenantId, string Name, long? ParentId, string? OfficeAddress,
-        string? Phone, string? Province, string? City, long? ContactUserId, string? BoundaryGeoJson,
-        int? MeterCount, int? RecentlySeenMeterCount, int? RecentWithinMinutes, bool IsArchived,
+        string? Phone, string? Province, string? City, long? ContactUserId,
+        string? ContactUserName, string? ContactUserMobilePhone, string? BoundaryGeoJson,
+        int? MeterCount, int? ChildCount, int? RecentlySeenMeterCount, int? RecentWithinMinutes, bool IsArchived,
         DateTime CreatedAt, DateTime UpdatedAt);
+    public sealed record OperatingUnitPageResponse(
+        IReadOnlyList<OperatingUnitResponse> Items, int Total, int Limit, int Offset);
 
     private static class GeoJsonPolygon
     {

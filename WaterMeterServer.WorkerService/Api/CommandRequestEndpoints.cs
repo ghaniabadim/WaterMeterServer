@@ -113,6 +113,61 @@ public static class CommandRequestEndpoints
                 });
         });
 
+        api.MapPut("/requests/{id:long}/cancellation", async (
+            HttpContext http, long id, WaterMeterDbContext db, CancellationToken ct) =>
+        {
+            var accessScope = ApiAccessContext.Get(http);
+            if (!accessScope.HasPermission("commands.write"))
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+            await using var transaction = await db.Database.BeginTransactionAsync(ct);
+            var command = await ApiAccessContext.WithinScope(
+                    db.DeviceCommandLogs.Include(item => item.Device).Include(item => item.Attempts), accessScope)
+                .SingleOrDefaultAsync(item => item.Id == id, ct);
+            if (command is null)
+                return Results.NotFound(new { message = "درخواست پیدا نشد." });
+
+            if (command.Status == DeviceCommandStatus.Cancelled)
+                return Results.Ok(new CommandCancellationResult(command.Id, "Cancelled", true));
+
+            if (command.Status != DeviceCommandStatus.Pending)
+                return Results.Conflict(new
+                {
+                    code = "command_not_pending",
+                    message = "فقط درخواست در صف قابل لغو است؛ وضعیت این درخواست نهایی شده است."
+                });
+
+            if (command.AttemptCount != 0 || command.SentAt != Instant.MaxValue || command.Attempts.Count != 0)
+                return Results.Conflict(new
+                {
+                    code = "command_already_dispatched",
+                    message = "ارسال یا آماده‌سازی این درخواست آغاز شده و دیگر قابل لغو نیست."
+                });
+
+            command.Status = DeviceCommandStatus.Cancelled;
+            command.ExecutionResult = "Cancelled before dispatch.";
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                command.Device.HasPendingCommands = await db.DeviceCommandLogs.AnyAsync(
+                    item => item.DeviceId == command.DeviceId && item.Status == DeviceCommandStatus.Pending, ct);
+                await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "command.cancel",
+                    command.Device.SerialNumber,
+                    new { requestId = command.Id, status = command.Status.ToString() }, ct);
+                await transaction.CommitAsync(ct);
+                return Results.Ok(new CommandCancellationResult(command.Id, "Cancelled", false));
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                await transaction.RollbackAsync(ct);
+                return Results.Conflict(new
+                {
+                    code = "command_state_changed",
+                    message = "وضعیت درخواست هم‌زمان تغییر کرده است؛ جزئیات را دوباره دریافت کنید."
+                });
+            }
+        });
+
         api.MapPost("/meters/{serialNumber}/requests", async (
             HttpRequest http, string serialNumber, CreateCommandRequest request,
             WaterMeterDbContext db, WaterMeterServer.Application.Services.CommandSubmissionService submissions,
@@ -227,4 +282,5 @@ public static class CommandRequestEndpoints
     public sealed record CommandItem(int CommandId, string? PayloadBase64);
     public sealed record CommandRequestSummary(long Id, byte FunctionCode, int CommandId, string Status,
         int AttemptCount, string? ExecutionResult, Instant CreatedAt, Instant? SentAt, Instant? RespondedAt, Instant? NextActionAt);
+    public sealed record CommandCancellationResult(long Id, string Status, bool AlreadyCancelled);
 }

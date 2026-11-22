@@ -166,6 +166,12 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.HasIndex("NormalizedUsername")
                         .IsUnique();
 
+                    b.HasIndex("NationalId")
+                        .HasFilter("\"NationalId\" IS NOT NULL");
+
+                    b.HasIndex("MobilePhone")
+                        .HasFilter("\"MobilePhone\" IS NOT NULL");
+
                     b.HasIndex("IsArchived", "IsPendingReview", "IsActive");
 
                     b.HasIndex("TenantId");

@@ -75,9 +75,17 @@ public static class DashboardEndpoints
                 var meterIds = meters.Select(item => item.Id);
                 var now = SystemClock.Instance.GetCurrentInstant();
                 var recentCutoff = now - Duration.FromMinutes(recentMinutes);
-                var totalMeters = await meters.CountAsync(ct);
-                var recentlySeenMeters = await meters.CountAsync(item => item.LastSeenAt != null &&
-                    item.LastSeenAt >= recentCutoff, ct);
+                var connectionCounts = await meters.GroupBy(_ => 1)
+                    .Select(group => new ConnectionCounts(group.Count(),
+                        group.Count(item => item.LastSeenAt != null && item.LastSeenAt >= recentCutoff),
+                        group.Count(item => item.LastSeenAt != null && item.LastSeenAt < recentCutoff),
+                        group.Count(item => item.LastSeenAt == null)))
+                    .SingleOrDefaultAsync(ct);
+                int totalMeters = connectionCounts?.TotalMeters ?? 0;
+                int stableConnectionMeters = connectionCounts?.StableMeters ?? 0;
+                int unstableConnectionMeters = connectionCounts?.UnstableMeters ?? 0;
+                int unknownConnectionMeters = connectionCounts?.UnknownMeters ?? 0;
+                int recentlySeenMeters = stableConnectionMeters;
                 var activeAlarmCount = await db.DeviceAlarmSnapshots.AsNoTracking()
                     .Where(item => meterIds.Contains(item.DeviceId))
                     .Select(item =>
@@ -137,8 +145,82 @@ public static class DashboardEndpoints
                         item.RespondedAt == null ? null : Format(item.RespondedAt.Value)))
                     .ToListAsync(ct);
 
-                return Results.Ok(new DashboardResponse(effectiveOperatingUnitId, totalMeters, recentlySeenMeters, recentMinutes,
+                return Results.Ok(new DashboardResponse(effectiveOperatingUnitId, totalMeters, recentlySeenMeters,
+                    stableConnectionMeters, unstableConnectionMeters, unknownConnectionMeters, recentMinutes,
                     activeAlarmCount, resolution, Format(start), Format(end), consumption, recentAlarms, recentOperations));
+            });
+
+            api.MapGet("/dashboard/map", async (HttpContext http, WaterMeterDbContext db,
+                long? operatingUnitId, double? south, double? west, double? north, double? east,
+                bool? hasAlert, int? limit, int? offset, CancellationToken ct) =>
+            {
+                int take = limit ?? 5000;
+                int skip = offset ?? 0;
+                bool anyBounds = south.HasValue || west.HasValue || north.HasValue || east.HasValue;
+                if (take is < 1 or > 5000 || skip < 0 ||
+                    anyBounds && (!south.HasValue || !west.HasValue || !north.HasValue || !east.HasValue ||
+                        south < -90 || north > 90 || west < -180 || east > 180 || south >= north || west >= east))
+                    return Results.BadRequest(new { message = "محدودهٔ نقشه یا صفحه‌بندی نامعتبر است." });
+
+                var scope = ApiAccessContext.Get(http);
+                var query = ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope)
+                    .Where(device => !device.IsArchived && device.InstallationLatitude.HasValue &&
+                        device.InstallationLongitude.HasValue);
+                long? effectiveUnitId = operatingUnitId ?? scope.ActiveOperatingUnitId;
+                if (effectiveUnitId is long selectedUnitId)
+                {
+                    var accessibleUnits = await ApiAccessContext.WithinScope(
+                            db.OperatingUnits.AsNoTracking(), scope)
+                        .Select(unit => new { unit.Id, unit.ParentId, unit.TenantId })
+                        .ToListAsync(ct);
+                    var selectedUnit = accessibleUnits.SingleOrDefault(unit => unit.Id == selectedUnitId);
+                    if (selectedUnit is null || !ApiAccessContext.CanAccessOperatingUnit(scope, selectedUnitId))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+                    var selectedIds = new HashSet<long> { selectedUnitId };
+                    bool expanded;
+                    do
+                    {
+                        expanded = false;
+                        foreach (var unit in accessibleUnits)
+                            if (unit.ParentId is long parentId && selectedIds.Contains(parentId) &&
+                                unit.TenantId == selectedUnit.TenantId && selectedIds.Add(unit.Id))
+                                expanded = true;
+                    } while (expanded);
+                    query = query.Where(device => device.OperatingUnitId.HasValue &&
+                        selectedIds.Contains(device.OperatingUnitId.Value));
+                }
+                if (south is double minLatitude && north is double maxLatitude &&
+                    west is double minLongitude && east is double maxLongitude)
+                    query = query.Where(device => device.InstallationLatitude >= minLatitude &&
+                        device.InstallationLatitude <= maxLatitude && device.InstallationLongitude >= minLongitude &&
+                        device.InstallationLongitude <= maxLongitude);
+
+                var hasActiveAlertQuery = db.DeviceAlarmSnapshots.AsNoTracking().Where(alarm =>
+                    (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                    (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                    (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                    (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                    (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                    (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                    (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0) > 0);
+                if (hasAlert is bool alertFilter)
+                    query = alertFilter
+                        ? query.Where(device => hasActiveAlertQuery.Any(alarm => alarm.DeviceId == device.Id))
+                        : query.Where(device => !hasActiveAlertQuery.Any(alarm => alarm.DeviceId == device.Id));
+
+                int total = await query.CountAsync(ct);
+                var items = await query.OrderBy(device => device.SerialNumber)
+                    .Skip(skip).Take(take)
+                    .Select(device => new MeterMapPoint(device.SerialNumber,
+                        device.Subscription == null ? null : device.Subscription.Subscriber.Name,
+                        device.Subscription == null ? null : device.Subscription.AccountNumber,
+                        device.InstallationLatitude!.Value, device.InstallationLongitude!.Value,
+                        hasActiveAlertQuery.Any(alarm => alarm.DeviceId == device.Id),
+                        device.OperatingUnitId, device.OperatingUnit == null ? null : device.OperatingUnit.Name,
+                        device.LastSeenAt == null ? null : Format(device.LastSeenAt.Value)))
+                    .ToListAsync(ct);
+                return Results.Ok(new MeterMapPage(items, total, take, skip, effectiveUnitId));
             });
         }
         return endpoints;
@@ -171,7 +253,9 @@ public static class DashboardEndpoints
 
     private static string Format(Instant value) => InstantPattern.ExtendedIso.Format(value);
 
-    public sealed record DashboardResponse(long? OperatingUnitId, int TotalMeters, int RecentlySeenMeters, int RecentWithinMinutes,
+    private sealed record ConnectionCounts(int TotalMeters, int StableMeters, int UnstableMeters, int UnknownMeters);
+    public sealed record DashboardResponse(long? OperatingUnitId, int TotalMeters, int RecentlySeenMeters,
+        int StableConnectionMeters, int UnstableConnectionMeters, int UnknownConnectionMeters, int RecentWithinMinutes,
         int ActiveAlarmCount, string Granularity, string From, string To,
         IReadOnlyList<ConsumptionPoint> Consumption, IReadOnlyList<RecentAlarm> RecentAlarms,
         IReadOnlyList<RecentOperation> RecentOperations);
@@ -179,4 +263,9 @@ public static class DashboardEndpoints
     public sealed record RecentAlarm(string SerialNumber, string Timestamp, string Code, bool IsActive);
     public sealed record RecentOperation(long Id, string SerialNumber, int CommandId, byte FunctionCode,
         string Status, string? RequestedBy, string CreatedAt, string? RespondedAt);
+    public sealed record MeterMapPoint(string SerialNumber, string? SubscriberName, string? AccountNumber,
+        double Latitude, double Longitude, bool HasAlert, long? OperatingUnitId, string? OperatingUnitName,
+        string? LastSeenAt);
+    public sealed record MeterMapPage(IReadOnlyList<MeterMapPoint> Items, int Total, int Limit, int Offset,
+        long? OperatingUnitId);
 }

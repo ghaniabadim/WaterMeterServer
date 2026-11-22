@@ -125,9 +125,12 @@ public static class MeterEndpoints
                 IConfiguration configuration,
                 string? search, short? status, long? operatingUnitId, long? subscriberId,
                 string? communicationModuleCode, bool? recentlySeen, int? recentWithinMinutes,
+                string[]? connectionStatuses,
                 string? modelCode, string? simOperator, string? lastReadingFrom, string? lastReadingTo,
-                int? minimumAlertCount, int? maximumAlertCount, bool? archived,
+                int? minimumAlertCount, int? maximumAlertCount, bool? hasAlert, bool? archived, string? archiveState,
                 string? sortBy, string? sortDirection, int? limit, int? offset,
+                short[]? statuses, long[]? operatingUnitIds, long[]? subscriberIds,
+                string[]? communicationModuleCodes, string[]? modelCodes, string[]? simOperators,
                 CancellationToken ct) =>
             {
                 var scope = ApiAccessContext.Get(http);
@@ -135,21 +138,47 @@ public static class MeterEndpoints
                 int skip = offset ?? 0;
                 if (take is < 1 or > 200 || skip < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+                if (statuses is { Length: > 50 } || operatingUnitIds is { Length: > 50 } ||
+                    subscriberIds is { Length: > 50 } || communicationModuleCodes is { Length: > 50 } ||
+                    modelCodes is { Length: > 50 } || simOperators is { Length: > 50 } ||
+                    statuses?.Any(value => !Enum.IsDefined(typeof(DeviceStatus), value)) == true ||
+                    operatingUnitIds?.Any(value => value < 1) == true || subscriberIds?.Any(value => value < 1) == true ||
+                    communicationModuleCodes?.Any(string.IsNullOrWhiteSpace) == true ||
+                    modelCodes?.Any(value => string.IsNullOrWhiteSpace(value) || value.Length > 64) == true ||
+                    connectionStatuses is { Length: > 3 } ||
+                    connectionStatuses?.Any(value => value is not ("stable" or "unstable" or "unknown")) == true ||
+                    simOperators?.Any(value => string.IsNullOrWhiteSpace(value) || value.Length > 64) == true)
+                    return Results.BadRequest(new { message = "فیلتر چندانتخابی کنتورها نامعتبر است." });
                 int? effectiveRecentWithinMinutes = recentWithinMinutes ??
                     configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
                 if (effectiveRecentWithinMinutes is < 1 or > 10080 ||
                     recentlySeen is not null && effectiveRecentWithinMinutes is null)
                     return Results.BadRequest(new { message = "recentWithinMinutes برای فیلتر اتصال باید ۱ تا ۱۰۰۸۰ باشد." });
-                string sort = string.IsNullOrWhiteSpace(sortBy) ? "serialNumber" : sortBy.Trim();
-                string direction = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim();
-                if (sort is not ("serialNumber" or "status" or "lastSeenAt" or "modelCode" or "simOperator" or "alertCount") ||
-                    direction is not ("asc" or "desc"))
+                bool wantsStable = connectionStatuses?.Contains("stable", StringComparer.Ordinal) == true;
+                bool wantsUnstable = connectionStatuses?.Contains("unstable", StringComparer.Ordinal) == true;
+                bool wantsUnknown = connectionStatuses?.Contains("unknown", StringComparer.Ordinal) == true;
+                if ((wantsStable || wantsUnstable) && effectiveRecentWithinMinutes is null)
+                    return Results.BadRequest(new { message = "برای فیلتر stable یا unstable باید recentWithinMinutes یا تنظیم سرور موجود باشد." });
+                string sort = string.IsNullOrWhiteSpace(sortBy) ? "serialnumber" : sortBy.Trim().ToLowerInvariant();
+                string direction = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim().ToLowerInvariant();
+                string archiveFilter = string.IsNullOrWhiteSpace(archiveState)
+                    ? archived == true ? "archived" : "active"
+                    : archiveState.Trim().ToLowerInvariant();
+                if (sort is not ("serialnumber" or "status" or "lastseenat" or "readingat" or "modelcode" or "metertype" or
+                        "simoperator" or "simnumber" or "customer" or "subscriber" or "subscription" or "region" or "operatingunit" or
+                        "consumption" or "positivecumulative" or "alertcount") ||
+                    direction is not ("asc" or "desc") || archiveFilter is not ("active" or "archived" or "all"))
                     return Results.BadRequest(new { message = "sortBy یا sortDirection معتبر نیست." });
-                bool includeArchived = archived ?? false;
+                bool includeArchived = archiveFilter is "archived" or "all";
                 if (includeArchived && !scope.IsSystemAdministrator) return Results.Forbid();
-                var query = includeArchived
-                    ? db.Devices.AsNoTracking().Where(device => device.IsArchived)
+                // WithinScope intentionally excludes archived devices for normal reads. Archived
+                // views are restricted to the system administrator above, so use the tenant-wide
+                // device set only for those explicitly authorized archive states.
+                var query = includeArchived && scope.IsSystemAdministrator
+                    ? db.Devices.AsNoTracking()
                     : ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), scope);
+                if (archiveFilter != "all")
+                    query = query.Where(device => device.IsArchived == (archiveFilter == "archived"));
                 if (!string.IsNullOrWhiteSpace(search))
                 {
                     var value = search.Trim();
@@ -157,9 +186,15 @@ public static class MeterEndpoints
                     query = query.Where(device => EF.Functions.ILike(device.SerialNumber, $"%{value}%") ||
                         device.Subscription != null &&
                         (EF.Functions.ILike(device.Subscription.AccountNumber, $"%{value}%") ||
-                         EF.Functions.ILike(device.Subscription.Subscriber.Name, $"%{value}%")));
+                         EF.Functions.ILike(device.Subscription.Subscriber.Name, $"%{value}%")) ||
+                        device.SimPhoneNumber != null && EF.Functions.ILike(device.SimPhoneNumber, $"%{value}%") ||
+                        device.SimOperator != null && EF.Functions.ILike(device.SimOperator, $"%{value}%") ||
+                        EF.Functions.ILike(device.DeviceModel.Name, $"%{value}%") ||
+                        device.OperatingUnit != null && EF.Functions.ILike(device.OperatingUnit.Name, $"%{value}%"));
                 }
                 if (status is short requestedStatus) query = query.Where(device => device.Status == requestedStatus);
+                if (statuses is { Length: > 0 })
+                    query = query.Where(device => statuses.Contains(device.Status));
                 if (subscriberId is long requestedSubscriber)
                     query = query.Where(device => device.Subscription != null &&
                         device.Subscription.SubscriberId == requestedSubscriber);
@@ -170,6 +205,15 @@ public static class MeterEndpoints
                         return Results.BadRequest(new { message = "نوع ماژول ارتباطی پشتیبانی نمی‌شود." });
                     query = query.Where(device => device.CommunicationModuleCode == moduleCode);
                 }
+                if (communicationModuleCodes is { Length: > 0 })
+                {
+                    string[] selectedModules = communicationModuleCodes.Select(value => NormalizeModuleCode(value)!)
+                        .Distinct(StringComparer.Ordinal).ToArray();
+                    if (selectedModules.Any(code => !CommunicationModules.Any(module => module.Code == code)))
+                        return Results.BadRequest(new { message = "فهرست ماژول‌های ارتباطی پشتیبانی نمی‌شود." });
+                    query = query.Where(device => device.CommunicationModuleCode != null &&
+                        selectedModules.Contains(device.CommunicationModuleCode));
+                }
                 if (!string.IsNullOrWhiteSpace(modelCode))
                 {
                     string requestedModel = modelCode.Trim();
@@ -177,12 +221,23 @@ public static class MeterEndpoints
                         return Results.BadRequest(new { message = "modelCode حداکثر ۶۴ نویسه باشد." });
                     query = query.Where(device => device.DeviceModel.Code == requestedModel);
                 }
+                if (modelCodes is { Length: > 0 })
+                {
+                    string[] selectedModels = modelCodes.Select(value => value.Trim()).Distinct(StringComparer.Ordinal).ToArray();
+                    query = query.Where(device => selectedModels.Contains(device.DeviceModel.Code));
+                }
                 if (!string.IsNullOrWhiteSpace(simOperator))
                 {
                     string requestedOperator = simOperator.Trim();
                     if (requestedOperator.Length > 64)
                         return Results.BadRequest(new { message = "simOperator حداکثر ۶۴ نویسه باشد." });
                     query = query.Where(device => device.SimOperator == requestedOperator);
+                }
+                if (simOperators is { Length: > 0 })
+                {
+                    string[] selectedOperators = simOperators.Select(value => value.Trim())
+                        .Distinct(StringComparer.Ordinal).ToArray();
+                    query = query.Where(device => device.SimOperator != null && selectedOperators.Contains(device.SimOperator));
                 }
                 if (minimumAlertCount is < 0 or > 14 || maximumAlertCount is < 0 or > 14 ||
                     minimumAlertCount is int minCount && maximumAlertCount is int maxCount && minCount > maxCount)
@@ -216,6 +271,20 @@ public static class MeterEndpoints
                          (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
                          (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
                          (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)) > maximum));
+                if (hasAlert is bool hasActiveAlert)
+                {
+                    var devicesWithAlerts = db.DeviceAlarmSnapshots.AsNoTracking().Where(alarm =>
+                        (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
+                        (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
+                        (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
+                        (alarm.LowSignal ? 1 : 0) + (alarm.MeasurementError ? 1 : 0) +
+                        (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
+                        (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
+                        (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0) > 0);
+                    query = hasActiveAlert
+                        ? query.Where(device => devicesWithAlerts.Any(alarm => alarm.DeviceId == device.Id))
+                        : query.Where(device => !devicesWithAlerts.Any(alarm => alarm.DeviceId == device.Id));
+                }
                 var now = NodaTime.SystemClock.Instance.GetCurrentInstant();
                 if (recentlySeen is bool requestedRecentlySeen)
                 {
@@ -224,19 +293,49 @@ public static class MeterEndpoints
                         ? query.Where(device => device.LastSeenAt != null && device.LastSeenAt >= cutoff)
                         : query.Where(device => device.LastSeenAt == null || device.LastSeenAt < cutoff);
                 }
+                if (connectionStatuses is { Length: > 0 })
+                {
+                    var cutoff = effectiveRecentWithinMinutes is int threshold
+                        ? now - NodaTime.Duration.FromMinutes(threshold)
+                        : NodaTime.Instant.MinValue;
+                    query = query.Where(device =>
+                        wantsStable && device.LastSeenAt != null && device.LastSeenAt >= cutoff ||
+                        wantsUnstable && device.LastSeenAt != null && device.LastSeenAt < cutoff ||
+                        wantsUnknown && (!effectiveRecentWithinMinutes.HasValue || device.LastSeenAt == null));
+                }
                 if (operatingUnitId is long requestedUnit)
                 {
                     if (!ApiAccessContext.CanAccessOperatingUnit(scope, requestedUnit)) return Results.Forbid();
                     query = query.Where(device => device.OperatingUnitId == requestedUnit);
                 }
+                if (operatingUnitIds is { Length: > 0 })
+                {
+                    if (operatingUnitIds.Any(id => !ApiAccessContext.CanAccessOperatingUnit(scope, id)))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+                    query = query.Where(device => device.OperatingUnitId.HasValue &&
+                        operatingUnitIds.Contains(device.OperatingUnitId.Value));
+                }
+                if (subscriberIds is { Length: > 0 })
+                    query = query.Where(device => device.Subscription != null &&
+                        subscriberIds.Contains(device.Subscription.SubscriberId));
                 var total = await query.CountAsync(ct);
                 IOrderedQueryable<Device> ordered = (sort, direction) switch
                 {
-                    ("modelCode", "asc") => query.OrderBy(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
-                    ("modelCode", "desc") => query.OrderByDescending(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
-                    ("simOperator", "asc") => query.OrderBy(device => device.SimOperator).ThenBy(device => device.SerialNumber),
-                    ("simOperator", "desc") => query.OrderByDescending(device => device.SimOperator).ThenBy(device => device.SerialNumber),
-                    ("alertCount", "asc") => query.OrderBy(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
+                    ("modelcode" or "metertype", "asc") => query.OrderBy(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
+                    ("modelcode" or "metertype", "desc") => query.OrderByDescending(device => device.DeviceModel.Code).ThenBy(device => device.SerialNumber),
+                    ("simoperator", "asc") => query.OrderBy(device => device.SimOperator).ThenBy(device => device.SerialNumber),
+                    ("simoperator", "desc") => query.OrderByDescending(device => device.SimOperator).ThenBy(device => device.SerialNumber),
+                    ("simnumber", "asc") => query.OrderBy(device => device.SimPhoneNumber).ThenBy(device => device.SerialNumber),
+                    ("simnumber", "desc") => query.OrderByDescending(device => device.SimPhoneNumber).ThenBy(device => device.SerialNumber),
+                    ("customer" or "subscriber", "asc") => query.OrderBy(device => device.Subscription!.Subscriber.Name).ThenBy(device => device.SerialNumber),
+                    ("customer" or "subscriber", "desc") => query.OrderByDescending(device => device.Subscription!.Subscriber.Name).ThenBy(device => device.SerialNumber),
+                    ("subscription", "asc") => query.OrderBy(device => device.Subscription!.AccountNumber).ThenBy(device => device.SerialNumber),
+                    ("subscription", "desc") => query.OrderByDescending(device => device.Subscription!.AccountNumber).ThenBy(device => device.SerialNumber),
+                    ("region" or "operatingunit", "asc") => query.OrderBy(device => device.OperatingUnit!.Name).ThenBy(device => device.SerialNumber),
+                    ("region" or "operatingunit", "desc") => query.OrderByDescending(device => device.OperatingUnit!.Name).ThenBy(device => device.SerialNumber),
+                    ("consumption" or "positivecumulative", "asc") => query.OrderBy(device => device.LastPositiveCumulative).ThenBy(device => device.SerialNumber),
+                    ("consumption" or "positivecumulative", "desc") => query.OrderByDescending(device => device.LastPositiveCumulative).ThenBy(device => device.SerialNumber),
+                    ("alertcount", "asc") => query.OrderBy(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
                         .Select(alarm => (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
                             (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
                             (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
@@ -244,7 +343,7 @@ public static class MeterEndpoints
                             (alarm.Backflow ? 1 : 0) + (alarm.AbnormallyHighFlow ? 1 : 0) +
                             (alarm.StorageError ? 1 : 0) + (alarm.TrafficCollectionError ? 1 : 0) +
                             (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)).FirstOrDefault()).ThenBy(device => device.SerialNumber),
-                    ("alertCount", "desc") => query.OrderByDescending(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
+                    ("alertcount", "desc") => query.OrderByDescending(device => db.DeviceAlarmSnapshots.Where(alarm => alarm.DeviceId == device.Id)
                         .Select(alarm => (alarm.PumpOff ? 1 : 0) + (alarm.MeterRemoved ? 1 : 0) +
                             (alarm.MagneticInterference ? 1 : 0) + (alarm.RelayFault ? 1 : 0) +
                             (alarm.EmptyPipe ? 1 : 0) + (alarm.ExcitationAlarm ? 1 : 0) +
@@ -254,8 +353,8 @@ public static class MeterEndpoints
                             (alarm.LowBattery ? 1 : 0) + (alarm.PowerLockout ? 1 : 0)).FirstOrDefault()).ThenBy(device => device.SerialNumber),
                     ("status", "asc") => query.OrderBy(device => device.Status).ThenBy(device => device.SerialNumber),
                     ("status", "desc") => query.OrderByDescending(device => device.Status).ThenBy(device => device.SerialNumber),
-                    ("lastSeenAt", "asc") => query.OrderBy(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
-                    ("lastSeenAt", "desc") => query.OrderByDescending(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
+                    ("lastseenat" or "readingat", "asc") => query.OrderBy(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
+                    ("lastseenat" or "readingat", "desc") => query.OrderByDescending(device => device.LastSeenAt).ThenBy(device => device.SerialNumber),
                     (_, "desc") => query.OrderByDescending(device => device.SerialNumber),
                     _ => query.OrderBy(device => device.SerialNumber)
                 };
@@ -271,8 +370,12 @@ public static class MeterEndpoints
             });
 
             api.MapGet("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
-                WaterMeterDbContext db, CancellationToken ct) =>
+                WaterMeterDbContext db, IConfiguration configuration, int? recentWithinMinutes, CancellationToken ct) =>
             {
+                int? effectiveRecentWithinMinutes = recentWithinMinutes ??
+                    configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
+                if (effectiveRecentWithinMinutes is < 1 or > 10080)
+                    return Results.BadRequest(new { message = "recentWithinMinutes باید ۱ تا ۱۰۰۸۰ باشد." });
                 var device = await ApiAccessContext.WithinScope(db.Devices.AsNoTracking(), ApiAccessContext.Get(http))
                     .Include(item => item.DeviceModel).ThenInclude(model => model.Capabilities)
                     .Include(item => item.OperatingUnit)
@@ -280,12 +383,17 @@ public static class MeterEndpoints
                     .Include(item => item.AlarmSnapshot)
                     .Where(device => device.SerialNumber == serialNumber)
                     .SingleOrDefaultAsync(ct);
-                return device is null ? Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." }) : Results.Ok(ToResponse(device));
+                return device is null ? Results.NotFound(new { message = "کنتور با این سریال پیدا نشد." }) :
+                    Results.Ok(ToResponse(device, effectiveRecentWithinMinutes,
+                        NodaTime.SystemClock.Instance.GetCurrentInstant()));
             });
 
             api.MapPut("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
-                UpdateMeterRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+                UpdateMeterRequest request, WaterMeterDbContext db, IConfiguration configuration, CancellationToken ct) =>
             {
+                int? effectiveRecentWithinMinutes = configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
+                if (effectiveRecentWithinMinutes is < 1 or > 10080)
+                    return Results.BadRequest(new { message = "تنظیم Dashboard:RecentlySeenWithinMinutes باید ۱ تا ۱۰۰۸۰ باشد." });
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
@@ -319,7 +427,8 @@ public static class MeterEndpoints
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.update", serialNumber,
                     new { meter.DeviceModelId, meter.Status, meter.CommunicationModuleCode }, ct);
-                return Results.Ok(ToResponse(meter));
+                return Results.Ok(ToResponse(meter, effectiveRecentWithinMinutes,
+                    NodaTime.SystemClock.Instance.GetCurrentInstant()));
             });
 
             api.MapDelete("/meters/{serialNumber}", async (HttpContext http, string serialNumber,
@@ -353,8 +462,11 @@ public static class MeterEndpoints
             });
 
             api.MapPut("/meters/{serialNumber}/assignment", async (HttpContext http, string serialNumber,
-                MeterAssignmentRequest request, WaterMeterDbContext db, CancellationToken ct) =>
+                MeterAssignmentRequest request, WaterMeterDbContext db, IConfiguration configuration, CancellationToken ct) =>
             {
+                int? effectiveRecentWithinMinutes = configuration.GetValue<int?>("Dashboard:RecentlySeenWithinMinutes");
+                if (effectiveRecentWithinMinutes is < 1 or > 10080)
+                    return Results.BadRequest(new { message = "تنظیم Dashboard:RecentlySeenWithinMinutes باید ۱ تا ۱۰۰۸۰ باشد." });
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite && !scope.HasPermission("meters.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 var meter = await ApiAccessContext.WithinScope(db.Devices, scope)
@@ -431,7 +543,8 @@ public static class MeterEndpoints
                 await db.SaveChangesAsync(ct);
                 await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "meter.assignment.update", serialNumber,
                     new { meter.TenantId, meter.SubscriptionId, meter.OperatingUnitId }, ct);
-                return Results.Ok(ToResponse(meter));
+                return Results.Ok(ToResponse(meter, effectiveRecentWithinMinutes,
+                    NodaTime.SystemClock.Instance.GetCurrentInstant()));
             });
         }
         endpoints.MapPatch("/api/v2/meters/{serialNumber}", async (HttpContext http, string serialNumber,
@@ -523,16 +636,24 @@ public static class MeterEndpoints
     }
 
     private static MeterResponse ToResponse(Device device, int? recentWithinMinutes = null,
-        NodaTime.Instant? evaluatedAt = null) => new(device.Id, device.SerialNumber,
+        NodaTime.Instant? evaluatedAt = null)
+    {
+        var now = evaluatedAt ?? NodaTime.SystemClock.Instance.GetCurrentInstant();
+        bool? recentlySeen = recentWithinMinutes is int threshold
+            ? device.LastSeenAt is NodaTime.Instant lastSeen &&
+              lastSeen >= now - NodaTime.Duration.FromMinutes(threshold)
+            : null;
+        string connectionStatus = recentWithinMinutes is null || device.LastSeenAt is null
+            ? "unknown"
+            : recentlySeen == true ? "stable" : "unstable";
+
+        return new MeterResponse(device.Id, device.SerialNumber,
         device.Status, device.LastSeenAt is NodaTime.Instant seenAt ? InstantPattern.ExtendedIso.Format(seenAt) : null,
         device.HasPendingCommands, device.TenantId,
         device.OperatingUnitId, device.SubscriptionId,
         device.Subscription?.SubscriberId, device.Subscription?.Subscriber?.Name,
         device.Subscription?.AccountNumber, device.OperatingUnit?.Name,
-        recentWithinMinutes is int threshold
-            ? device.LastSeenAt is NodaTime.Instant lastSeen &&
-              lastSeen >= (evaluatedAt ?? NodaTime.SystemClock.Instance.GetCurrentInstant()) - NodaTime.Duration.FromMinutes(threshold)
-            : null,
+        recentlySeen, connectionStatus, recentWithinMinutes,
         device.LastPositiveCumulative, device.LastReverseCumulative, device.LastInstantaneousFlow,
         device.LastSignalStrength, ToActiveAlarmCodes(device.AlarmSnapshot),
         device.InstallationLatitude,
@@ -543,6 +664,7 @@ public static class MeterEndpoints
             device.DeviceModel.TechnologyCode, device.DeviceModel.ProtocolProfileCode,
             device.DeviceModel.IsProtocolSupported,
             device.DeviceModel.Capabilities.Select(capability => capability.Code).OrderBy(code => code).ToArray()));
+    }
 
     private static string[] ToActiveAlarmCodes(DeviceAlarmSnapshot? snapshot)
     {
@@ -588,6 +710,7 @@ public static class MeterEndpoints
         string? LastSeenAt, bool HasPendingCommands, long? TenantId,
         long? OperatingUnitId, long? SubscriptionId, long? SubscriberId, string? SubscriberName,
         string? AccountNumber, string? OperatingUnitName, bool? RecentlySeen,
+        string ConnectionStatus, int? RecentWithinMinutes,
         double? PositiveCumulative, double? ReverseCumulative, double? InstantaneousFlow,
         int? SignalStrength, string[] ActiveAlarmCodes, double? InstallationLatitude,
         double? InstallationLongitude, string? InstallationAddress,

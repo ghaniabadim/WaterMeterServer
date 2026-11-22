@@ -248,6 +248,9 @@ public static class UserEndpoints
             api.MapGet("/users", async (
                 HttpContext http, WaterMeterDbContext db, int? limit, int? offset,
                 string? search, string? role, bool? isActive, bool? pendingReview, bool? archived,
+                string? archiveState,
+                string[]? roles, string[]? tenantCodes, long[]? operatingUnitIds,
+                string? sortBy, string? sortDirection,
                 CancellationToken ct) =>
             {
                 var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
@@ -256,8 +259,23 @@ public static class UserEndpoints
                 int pageOffset = offset ?? 0;
                 if (pageSize is < 1 or > 200 || pageOffset < 0)
                     return Results.BadRequest(new { message = "limit باید ۱ تا ۲۰۰ و offset غیرمنفی باشد." });
+                string normalizedSort = string.IsNullOrWhiteSpace(sortBy) ? "username" : sortBy.Trim().ToLowerInvariant();
+                string normalizedDirection = string.IsNullOrWhiteSpace(sortDirection) ? "asc" : sortDirection.Trim().ToLowerInvariant();
+                string normalizedArchiveState = string.IsNullOrWhiteSpace(archiveState)
+                    ? archived == true ? "archived" : "active"
+                    : archiveState.Trim().ToLowerInvariant();
+                if (roles is { Length: > 50 } || tenantCodes is { Length: > 50 } ||
+                    operatingUnitIds is { Length: > 50 } || roles?.Any(value => value.Length > 64) == true ||
+                    tenantCodes?.Any(value => value.Length > 64) == true ||
+                    operatingUnitIds?.Any(id => id < 1) == true ||
+                    normalizedSort is not ("username" or "fullname" or "name" or "nationalid" or "identitynumber" or
+                        "role" or "createdat" or "isactive" or "active" or "mobilephone" or "phone" or "organization" or "organizations") ||
+                    normalizedArchiveState is not ("active" or "archived" or "all") ||
+                    normalizedDirection is not ("asc" or "desc"))
+                    return Results.BadRequest(new { message = "فیلتر یا مرتب‌سازی کاربران نامعتبر است." });
                 var usersQuery = WithinUserManagementScope(db.ApiUsers.AsNoTracking(), managementScope);
-                usersQuery = usersQuery.Where(user => user.IsArchived == (archived ?? false));
+                if (normalizedArchiveState != "all")
+                    usersQuery = usersQuery.Where(user => user.IsArchived == (normalizedArchiveState == "archived"));
                 if (isActive is bool active) usersQuery = usersQuery.Where(user => user.IsActive == active);
                 if (pendingReview is bool pending) usersQuery = usersQuery.Where(user => user.IsPendingReview == pending);
                 if (!string.IsNullOrWhiteSpace(role))
@@ -265,22 +283,75 @@ public static class UserEndpoints
                     string normalizedRole = role.Trim().ToLowerInvariant();
                     usersQuery = usersQuery.Where(user => user.RoleDefinition != null && user.RoleDefinition.Code == normalizedRole);
                 }
+                if (roles is { Length: > 0 })
+                {
+                    string[] selectedRoles = roles.Select(value => value.Trim().ToLowerInvariant()).Distinct().ToArray();
+                    usersQuery = usersQuery.Where(user => user.RoleDefinition != null &&
+                        selectedRoles.Contains(user.RoleDefinition.Code));
+                }
+                if (tenantCodes is { Length: > 0 })
+                {
+                    string[] selectedTenants = tenantCodes.Select(value => value.Trim()).Distinct(StringComparer.Ordinal).ToArray();
+                    var selectedTenantIds = await db.Tenants.AsNoTracking()
+                        .Where(tenant => tenant.Status == TenantStatus.Active && selectedTenants.Contains(tenant.Code))
+                        .Select(tenant => tenant.Id).ToArrayAsync(ct);
+                    if (selectedTenantIds.Length != selectedTenants.Length ||
+                        !managementScope.AccessScope.IsSystemAdministrator &&
+                        selectedTenantIds.Any(id => !managementScope.TenantIds.Contains(id)))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+                    usersQuery = usersQuery.Where(user => user.TenantId.HasValue &&
+                        selectedTenantIds.Contains(user.TenantId.Value) ||
+                        user.TenantAssignments.Any(assignment => selectedTenantIds.Contains(assignment.TenantId)));
+                }
+                if (operatingUnitIds is { Length: > 0 })
+                {
+                    if (!managementScope.AccessScope.IsSystemAdministrator &&
+                        operatingUnitIds.Any(id => !managementScope.OperatingUnitIds.Contains(id)))
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+                    usersQuery = usersQuery.Where(user => user.OperatingUnitAssignments.Any(assignment =>
+                        operatingUnitIds.Contains(assignment.OperatingUnitId)));
+                }
                 if (!string.IsNullOrWhiteSpace(search))
                 {
                     string term = search.Trim().ToLowerInvariant();
                     usersQuery = usersQuery.Where(user => user.Username.ToLower().Contains(term) ||
                         (user.FullName != null && user.FullName.ToLower().Contains(term)) ||
+                        (user.NationalId != null && user.NationalId.Contains(term)) ||
                         (user.MobilePhone != null && user.MobilePhone.Contains(term)));
                 }
                 int total = await usersQuery.CountAsync(ct);
-                var users = await usersQuery
+                IOrderedQueryable<ApiUser> orderedUsers = (normalizedSort, normalizedDirection) switch
+                {
+                    ("fullname" or "name", "asc") => usersQuery.OrderBy(user => user.FullName).ThenBy(user => user.NormalizedUsername),
+                    ("fullname" or "name", "desc") => usersQuery.OrderByDescending(user => user.FullName).ThenBy(user => user.NormalizedUsername),
+                    ("nationalid" or "identitynumber", "asc") => usersQuery.OrderBy(user => user.NationalId).ThenBy(user => user.NormalizedUsername),
+                    ("nationalid" or "identitynumber", "desc") => usersQuery.OrderByDescending(user => user.NationalId).ThenBy(user => user.NormalizedUsername),
+                    ("role", "asc") => usersQuery.OrderBy(user => user.RoleDefinition == null ? "" : user.RoleDefinition.Code).ThenBy(user => user.NormalizedUsername),
+                    ("role", "desc") => usersQuery.OrderByDescending(user => user.RoleDefinition == null ? "" : user.RoleDefinition.Code).ThenBy(user => user.NormalizedUsername),
+                    ("mobilephone" or "phone", "asc") => usersQuery.OrderBy(user => user.MobilePhone).ThenBy(user => user.NormalizedUsername),
+                    ("mobilephone" or "phone", "desc") => usersQuery.OrderByDescending(user => user.MobilePhone).ThenBy(user => user.NormalizedUsername),
+                    ("organization" or "organizations", "asc") => usersQuery
+                        .OrderBy(user => user.TenantAssignments.OrderBy(assignment => assignment.Tenant.Name)
+                            .Select(assignment => assignment.Tenant.Name).FirstOrDefault() ?? user.Tenant!.Name)
+                        .ThenBy(user => user.NormalizedUsername),
+                    ("organization" or "organizations", "desc") => usersQuery
+                        .OrderByDescending(user => user.TenantAssignments.OrderBy(assignment => assignment.Tenant.Name)
+                            .Select(assignment => assignment.Tenant.Name).FirstOrDefault() ?? user.Tenant!.Name)
+                        .ThenBy(user => user.NormalizedUsername),
+                    ("createdat", "asc") => usersQuery.OrderBy(user => user.CreatedAt).ThenBy(user => user.NormalizedUsername),
+                    ("createdat", "desc") => usersQuery.OrderByDescending(user => user.CreatedAt).ThenBy(user => user.NormalizedUsername),
+                    ("isactive" or "active", "asc") => usersQuery.OrderBy(user => user.IsActive).ThenBy(user => user.NormalizedUsername),
+                    ("isactive" or "active", "desc") => usersQuery.OrderByDescending(user => user.IsActive).ThenBy(user => user.NormalizedUsername),
+                    ("username", "desc") => usersQuery.OrderByDescending(user => user.NormalizedUsername),
+                    _ => usersQuery.OrderBy(user => user.NormalizedUsername)
+                };
+                var users = await orderedUsers
                     .AsSplitQuery()
                     .Include(user => user.OperatingUnitAssignments)
                     .ThenInclude(assignment => assignment.OperatingUnit)
                     .Include(user => user.TenantAssignments)
                     .ThenInclude(assignment => assignment.Tenant)
                     .Include(user => user.RoleDefinition)
-                    .OrderBy(user => user.NormalizedUsername)
                     .Skip(pageOffset)
                     .Take(pageSize)
                     .Select(user => new UserResponse(

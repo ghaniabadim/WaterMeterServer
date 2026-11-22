@@ -13,7 +13,8 @@
 
 ## ورود و نشست
 
-1. `POST /api/v2/auth/login` با بدنهٔ `{ "username": "...", "password": "..." }` فراخوانی شود.
+1. `POST /api/v2/auth/login` با بدنهٔ `{ "identifier": "...", "password": "..." }` فراخوانی شود؛ `identifier` نام کاربری، کد ملی یا شمارهٔ همراه ثبت‌شده است. برای سازگاری، `username` قدیمی نیز پذیرفته می‌شود. ارقام فارسی و عربی در کد ملی/تلفن به رقم لاتین تبدیل می‌شوند؛ شماره باید با مقدار ثبت‌شده یکسان باشد.
+   اگر شناسه به بیش از یک حساب برسد، ورود با پاسخ عمومی `401` رد می‌شود؛ مقدار کد ملی/همراه در حساب‌ها باید یکتا نگه داشته شود.
 2. پاسخ موفق `200` شامل `accessToken`، `expiresAt` و نقش/محدودهٔ کاربر است.
 3. در درخواست‌های بعدی هدر `Authorization: Bearer <accessToken>` ارسال شود.
 4. `GET /api/v2/users/me` برای بازیابی نمایه، هویت و scope نشست است؛ مسیر `/auth/me` نیز برای سازگاری باقی است.
@@ -67,23 +68,38 @@
 - `GET /api/v2/permissions`
 - `GET|POST /api/v2/tenants`, `PUT /api/v2/tenants/{id}`
 
+`GET /api/v2/users` فیلترهای چندانتخابی `roles`، `tenantCodes` و `operatingUnitIds` را با query parameter تکراری می‌پذیرد؛ برای نمونه `?roles=technician&roles=manager-l1&tenantCodes=tenant-a&operatingUnitIds=12`. همهٔ مقادیر باید در محدودهٔ مدیریت کاربر باشند؛ مقدار خارج از محدوده `403` می‌دهد. `search` نام، نام کاربری، شناسهٔ ملی و تلفن همراه را جست‌وجو می‌کند. مرتب‌سازی server-side با `sortBy=username|fullName|name|nationalId|identityNumber|role|createdAt|isActive|active|mobilePhone|phone|organization|organizations` و `sortDirection=asc|desc` است. `archiveState=active|archived|all` وضعیت آرشیو را تعیین می‌کند؛ برای سازگاری پارامتر قدیمی `archived` نیز حفظ شده است.
+
 ### مشترکان و مناطق بهره‌برداری
 
 - `GET|POST /api/v2/subscribers`
 - `GET|PUT|DELETE /api/v2/subscribers/{id}`
 - `POST /api/v2/subscribers/{id}/subscriptions`
 - `PUT|DELETE /api/v2/subscribers/{id}/subscriptions/{subscriptionId}`
-- `GET|POST /api/v2/operating-units`
+
+در `GET /api/v2/subscribers`، `search` نام، کد ملی، تلفن‌ها، نوع پیام‌رسان، شمارهٔ اشتراک و سریال کنتور متصل را جست‌وجو می‌کند. هر مورد `subscriptions` فیلد `meterSerialNumbers` دارد که شماره‌سریال کنتورهای غیرآرشیوشدهٔ متصل را برمی‌گرداند؛ همین رابطه در `GET /api/v2/subscribers/{id}` نیز موجود است. فیلترهای چندانتخابی `operatingUnitIds`، `provinces`، `cities`، `nationalIds`، `names`، `messagingPlatforms` و `meterSerialNumbers` به‌صورت query parameter تکراری فرستاده می‌شوند. مرتب‌سازی صفحه‌بندی‌شده با `sortBy=name|nationalId|identityNumber|province|city|createdAt|landline|mobile|messenger|address|subscriptions|meters` و `sortDirection=asc|desc` انجام می‌شود. `archiveState=active|archived|all` آرشیو مشترک و اشتراک‌های تودرتو را کنترل می‌کند. شناسه‌های واحد باید در محدودهٔ دسترسی کاربر باشند.
+
+جریان ساخت مطابق تصمیم محصول: `POST /api/v2/subscribers` مشخصات مشترک و آرایهٔ `subscriptions` شامل `accountNumber`, `isActive` و `operatingUnitId` را یکجا ثبت می‌کند. پس از ساخت کنتور، `PUT /api/v2/meters/{serialNumber}/assignment` با `subscriptionId` برگشتی از پاسخ، کنتور را متصل می‌کند. شماره‌سریال‌های متصل در پاسخ جزئیات/فهرست مشترک بعدی نمایش داده می‌شوند؛ در پاسخ اولیه هنوز کنتوری وصل نیست.
+- `GET|POST /api/v2/operating-units` — GET صفحه‌بندی‌شده با `limit`, `offset`, و `total`; `parentId` ریشه‌ها یا فرزندان یک والد را می‌گیرد تا Tree Grid هر سطح را جداگانه واکشی کند. فیلتر شمار فرزندان و کنتورها با `minimumChildCount`, `maximumChildCount`, `minimumMeterCount`, `maximumMeterCount` و مرتب‌سازی فرزند با `sortBy=children` پشتیبانی می‌شود. پاسخ شامل `childCount`, `meterCount` و اطلاعات رابط انتخاب‌شده از کاربر (`contactUserName`, `contactUserMobilePhone`) است. `archiveState=active|archived|all` برای فهرست آرشیو فقط در دسترسی مدیر سامانه قابل استفاده است.
 - `GET|PUT|DELETE /api/v2/operating-units/{id}`
 
 ### داشبورد، مدل و کنتورها
 
 - `GET /api/v2/dashboard?from=...&to=...&granularity=hourly|daily|monthly&recentWithinMinutes=...`
+- `GET /api/v2/dashboard/map?operatingUnitId=...&south=...&west=...&north=...&east=...` — نقاط نصب صفحه‌بندی‌شده برای نقشه، همراه نام مشترک/اشتراک، منطقه و وجود هشدار فعال؛ حداکثر ۵۰۰۰ نقطه در هر صفحه.
 - `GET /api/v2/meter-models`
 - `GET /api/v2/communication-modules`
 - `GET|POST /api/v2/meters`
 - `GET|PUT /api/v2/meters/{serialNumber}`
 - `PUT /api/v2/meters/{serialNumber}/assignment`
+
+پاسخ داشبورد شمارهای مشتق‌شدهٔ `stableConnectionMeters`، `unstableConnectionMeters` و `unknownConnectionMeters` را نیز برمی‌گرداند، اما طبق تصمیم محصول وضعیت اتصال و NRW خارج از V1 هستند؛ فرانت در این نسخه این شمارها را مصرف نکند. در صورت نیاز به زمان آخرین مشاهده، `lastSeenAt` را فقط به‌عنوان timestamp نمایش دهید، نه وضعیت یا کیفیت اتصال.
+
+`GET /api/v2/meters` علاوه بر فیلترهای تکی قدیمی، فیلتر چندانتخابی `statuses`، `operatingUnitIds`، `subscriberIds`، `communicationModuleCodes`، `modelCodes` و `simOperators` را با پارامترهای تکراری می‌پذیرد؛ مانند `?statuses=1&statuses=2&operatingUnitIds=12&operatingUnitIds=18`. هر واحد بهره‌برداری باید در scope کاربر باشد. فیلتر `hasAlert` وجود هشدار فعال در snapshot را مشخص می‌کند؛ `minimumAlertCount` و `maximumAlertCount` بازهٔ تعداد هشدار را می‌سازند. `archiveState=active|archived|all` وضعیت آرشیو را تعیین می‌کند و دیدن آرشیو فقط برای مدیر سامانه مجاز است. مرتب‌سازی بر اساس سریال، وضعیت عملیاتی، زمان آخرین مشاهده/قرائت، مدل، اپراتور، شمارهٔ تلفن سیم‌کارت، مشترک، اشتراک، منطقه، مصرف تجمعی مثبت و تعداد هشدار پشتیبانی می‌شود. فیلترهای تاریخ آخرین قرائت نیز سمت سرور اعمال می‌شوند.
+
+پاسخ فهرست و جزئیات کنتور `connectionStatus` را با مقادیر `stable`، `unstable` یا `unknown` ارائه می‌کند. فهرست، فیلتر چندانتخابی `connectionStatuses` را با query parameter تکراری می‌پذیرد. `recentWithinMinutes` از query یا تنظیم `Dashboard:RecentlySeenWithinMinutes` تعیین می‌شود؛ نبود آخرین مشاهده یا آستانه به `unknown` می‌انجامد. طبق تصمیم محصول، وضعیت اتصال خارج از V1 است. فرانت در V1 از `connectionStatus` و فیلتر `connectionStatuses` استفاده نکند؛ `lastSeenAt` صرفاً زمان آخرین مشاهده است و نباید به وضعیت زنده یا کیفیت شبکه تعبیر شود.
+
+مقدار پیش‌فرض فعلی در `appsettings.json` برابر ۴۵ دقیقه است و در استقرار با متغیر `Dashboard__RecentlySeenWithinMinutes` قابل override است. پاسخ داشبورد مقدار مؤثر `recentWithinMinutes` را برمی‌گرداند. این تنظیم در نسخهٔ فعلی از پیکربندی استقرار می‌آید و endpoint مدیریتی برای تغییر آن در زمان اجرا وجود ندارد؛ مقدار production باید با cadence واقعی کنتورها تعیین شود.
 
 **محدودیت‌های دادهٔ مرجع فعلی:** `GET /meter-models` فقط مدل‌های فعال و دارای پروتکل پشتیبانی‌شدهٔ الکترومغناطیسی را می‌دهد؛ `GET /communication-modules` فعلاً فقط 2G، 4G و NB-IoT را برمی‌گرداند. در backend فعلی موجودیت/endpoint انتخاب Gateway یا DCU و کاتالوگ استاندارد استان/شهر وجود ندارد. بنابراین جریان انتخاب Gateway/DCU برای LoRaWAN/MBus و dropdownهای مبتنی بر مرجع استان/شهر تا افزودن کاتالوگ معتبر backend قابل اتصال نیستند. برای پشتیبانی از انواع یا پروفایل‌های بیشتر کنتور، مدل پروتکل و capability معتبر لازم است؛ صرف افزودن گزینهٔ نمایشی، پشتیبانی اجرایی ایجاد نمی‌کند.
 
@@ -106,10 +122,13 @@
 - `POST /api/v2/meters/{serialNumber}/commands` — فرمان سطح بالا
 - `POST /api/v2/meters/{serialNumber}/requests` — فرمان خام/دسته‌ای
 - `GET /api/v2/requests/{id}` — وضعیت و تلاش‌های فرمان
+- `PUT /api/v2/requests/{id}/cancellation` — لغو idempotent فرمانی که هنوز dispatch نشده است
 - `POST /api/v2/meters/{serialNumber}/firmware` — multipart upload
 - `GET /api/v2/firmware/{id}`
 
 هر دو endpoint ثبت فرمان هدر `Idempotency-Key` یکتا می‌خواهند. درخواست پذیرفته‌شده `202 Accepted` یعنی فرمان وارد صف شده است؛ به معنی ارسال، اجرا یا موفقیت کنتور نیست. وضعیت نهایی را با `GET /api/v2/requests/{id}` و تاریخچه را از مسیر requests/operations بخوانید. استفادهٔ دوباره از همان کلید با محتوای متفاوت `409 Conflict` می‌دهد.
+
+وضعیت API (`status`) داخلی است. برای نمایش چرخهٔ V1، `Pending` با `sentAt=null` و `attemptCount=0` یعنی `Queued` و با `sentAt` غیرتهی یعنی `Sent`; `Succeeded` همان `Succeeded`، `Failed/Disconnected/DuplicateResponse/SequenceMismatch` به شکل `Failed`، و `Timeout/QueueExpired` به شکل `Timed out` نمایش داده شوند. در حالت `Pending` با تلاش ثبت‌شده ولی بدون `sentAt`، جزئیات `attempts[].outcome` را بخوانید و ارسال قطعی اعلام نکنید. لغو فقط با `PUT /api/v2/requests/{id}/cancellation` و مجوز `commands.write` برای فرمانی ممکن است که هنوز هیچ تلاش/آماده‌سازی/ارسالی ندارد؛ پس از شروع ارسال API با `409 command_already_dispatched` رد می‌کند. تکرار لغو موفق و idempotent است.
 
 ### ممیزی و سلامت
 

@@ -30,7 +30,7 @@ public sealed class MeterLoadTests
 
     [MeterLoadFact]
     [Trait("Category", "Load")]
-    public async Task Five_thousand_simulated_meters_connect_and_persist_one_telemetry_report_each()
+    public async Task Configured_meter_cohort_connects_and_persists_expected_telemetry_reports()
     {
         var connectionString = Required("TEST_DATABASE_CONNECTION_STRING");
         var tcpHost = Required("TEST_WORKER_TCP_HOST");
@@ -48,15 +48,17 @@ public sealed class MeterLoadTests
             workerMetricsToken != "test-only-metrics-scrape-token-32-bytes")
             throw new InvalidOperationException("Meter load test only accepts the dedicated local Docker test environment.");
 
-        const int meterCount = 5000;
+        int meterCount = ReadLoadSetting("TEST_METER_LOAD_METER_COUNT", 5000, 1000, 5000);
         int mixedRateDurationSeconds = ReadLoadSetting("TEST_METER_LOAD_DURATION_SECONDS", 20, 20, 180);
         int loadTimeoutSeconds = ReadLoadSetting("TEST_METER_LOAD_TIMEOUT_SECONDS", 300, 60, 900);
         int fastCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_FAST_CADENCE_SECONDS", 5, 1, 60);
         int mediumCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_MEDIUM_CADENCE_SECONDS", 10, 1, 60);
         int slowCadenceSeconds = ReadLoadSetting("TEST_METER_LOAD_SLOW_CADENCE_SECONDS", 20, 1, 120);
-        int fastMeterCount = ReadLoadSetting("TEST_METER_LOAD_FAST_METER_COUNT", 1000, 0, meterCount);
+        int fastMeterCount = ReadLoadSetting(
+            "TEST_METER_LOAD_FAST_METER_COUNT", Math.Min(1000, meterCount), 0, meterCount);
         int mediumMeterCount = ReadLoadSetting(
-            "TEST_METER_LOAD_MEDIUM_METER_COUNT", 1500, 0, meterCount - fastMeterCount);
+            "TEST_METER_LOAD_MEDIUM_METER_COUNT", Math.Min(1500, meterCount - fastMeterCount),
+            0, meterCount - fastMeterCount);
         int slowMeterCount = meterCount - fastMeterCount - mediumMeterCount;
         int parallelHandshakes = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_HANDSHAKES", 40, 1, 100);
         int parallelReports = ReadLoadSetting("TEST_METER_LOAD_PARALLEL_REPORTS", 250, 1, 1000);
@@ -350,7 +352,7 @@ public sealed class MeterLoadTests
     private static int ReadLoadSetting(string name, int defaultValue, int minimum, int maximum)
     {
         var value = Environment.GetEnvironmentVariable(name);
-        if (value is null)
+        if (string.IsNullOrWhiteSpace(value))
             return defaultValue;
 
         if (!int.TryParse(value, out var parsed) || parsed < minimum || parsed > maximum)

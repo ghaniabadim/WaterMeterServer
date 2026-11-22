@@ -796,7 +796,7 @@ public sealed class PostgresMigrationIntegrationTests
         var serial = $"write-result-{terminalResult}-{Guid.NewGuid():N}";
         var sessions = new SessionManager();
         var sessionId = sessions.GenerateSessionId(serial);
-        var now = Instant.FromUtc(2026, 10, 15, 12, 0);
+        var now = SystemClock.Instance.GetCurrentInstant();
         long deviceId;
         long commandId;
 
