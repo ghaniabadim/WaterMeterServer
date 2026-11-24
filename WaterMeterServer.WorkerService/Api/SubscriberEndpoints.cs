@@ -20,9 +20,9 @@ public static class SubscriberEndpoints
         })
         {
             api.MapGet("/subscribers", async (HttpContext http, WaterMeterDbContext db,
-                string? search, string? province, string? city, long? operatingUnitId,
+                string? search, string? province, string? county, string? city, long? operatingUnitId,
                 bool? messagingEnabled, bool? archived, string? archiveState, int? limit, int? offset,
-                long[]? operatingUnitIds, string[]? provinces, string[]? cities,
+                long[]? operatingUnitIds, string[]? provinces, string[]? counties, string[]? cities,
                 string[]? nationalIds, string[]? names, string[]? messagingPlatforms, string[]? meterSerialNumbers,
                 string? sortBy, string? sortDirection, CancellationToken ct) =>
             {
@@ -37,14 +37,15 @@ public static class SubscriberEndpoints
                 string archiveFilter = string.IsNullOrWhiteSpace(archiveState)
                     ? archived == true ? "archived" : "active"
                     : archiveState.Trim().ToLowerInvariant();
-                if (operatingUnitIds is { Length: > 50 } || provinces is { Length: > 50 } ||
+                if (operatingUnitIds is { Length: > 50 } || provinces is { Length: > 50 } || counties is { Length: > 50 } ||
                     cities is { Length: > 50 } || nationalIds is { Length: > 50 } || names is { Length: > 50 } ||
                     messagingPlatforms is { Length: > 50 } || meterSerialNumbers is { Length: > 50 } ||
-                    sort is not ("name" or "nationalid" or "identitynumber" or "province" or "city" or "createdat" or
+                    sort is not ("name" or "nationalid" or "identitynumber" or "province" or "county" or "city" or "createdat" or
                         "landline" or "landlinephone" or "mobile" or "mobilephone" or "messenger" or "messagingplatform" or
                         "address" or "subscriptions" or "accountnumber" or "meters" or "meterserialnumber") ||
                     archiveFilter is not ("active" or "archived" or "all") ||
-                    provinces?.Any(value => value.Length > 100) == true ||
+                    county?.Length > 100 || provinces?.Any(value => value.Length > 100) == true ||
+                    counties?.Any(value => value.Length > 100) == true ||
                     cities?.Any(value => value.Length > 100) == true ||
                     nationalIds?.Any(value => value.Length > 64) == true || names?.Any(value => value.Length > 256) == true ||
                     messagingPlatforms?.Any(value => value.Length > 64) == true ||
@@ -57,6 +58,8 @@ public static class SubscriberEndpoints
                     query = query.Where(subscriber => subscriber.IsArchived == (archiveFilter == "archived"));
                 if (!string.IsNullOrWhiteSpace(province))
                     query = query.Where(subscriber => subscriber.Province == province.Trim());
+                if (!string.IsNullOrWhiteSpace(county))
+                    query = query.Where(subscriber => subscriber.County == county.Trim());
                 if (!string.IsNullOrWhiteSpace(city))
                     query = query.Where(subscriber => subscriber.City == city.Trim());
                 if (provinces is { Length: > 0 })
@@ -64,6 +67,12 @@ public static class SubscriberEndpoints
                     var selected = provinces.Where(value => !string.IsNullOrWhiteSpace(value))
                         .Select(value => value.Trim()).Distinct().ToArray();
                     query = query.Where(subscriber => subscriber.Province != null && selected.Contains(subscriber.Province));
+                }
+                if (counties is { Length: > 0 })
+                {
+                    var selected = counties.Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Select(value => value.Trim()).Distinct().ToArray();
+                    query = query.Where(subscriber => subscriber.County != null && selected.Contains(subscriber.County));
                 }
                 if (cities is { Length: > 0 })
                 {
@@ -102,6 +111,7 @@ public static class SubscriberEndpoints
                     if (term.Length > 100)
                         return Results.BadRequest(new { message = "search حداکثر ۱۰۰ نویسه باشد." });
                     query = query.Where(subscriber => EF.Functions.ILike(subscriber.Name, $"%{term}%") ||
+                        subscriber.County != null && EF.Functions.ILike(subscriber.County, $"%{term}%") ||
                         subscriber.NationalId != null && EF.Functions.ILike(subscriber.NationalId, $"%{term}%") ||
                         subscriber.Phone != null && EF.Functions.ILike(subscriber.Phone, $"%{term}%") ||
                         subscriber.LandlinePhone != null && EF.Functions.ILike(subscriber.LandlinePhone, $"%{term}%") ||
@@ -140,6 +150,8 @@ public static class SubscriberEndpoints
                         .Select(device => device.SerialNumber).FirstOrDefault()).ThenBy(subscriber => subscriber.Id),
                     ("province", "asc") => query.OrderBy(subscriber => subscriber.Province).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
                     ("province", "desc") => query.OrderByDescending(subscriber => subscriber.Province).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("county", "asc") => query.OrderBy(subscriber => subscriber.County).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
+                    ("county", "desc") => query.OrderByDescending(subscriber => subscriber.County).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
                     ("city", "asc") => query.OrderBy(subscriber => subscriber.City).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
                     ("city", "desc") => query.OrderByDescending(subscriber => subscriber.City).ThenBy(subscriber => subscriber.Name).ThenBy(subscriber => subscriber.Id),
                     ("createdat", "asc") => query.OrderBy(subscriber => subscriber.CreatedAt).ThenBy(subscriber => subscriber.Id),
@@ -152,7 +164,7 @@ public static class SubscriberEndpoints
                     .Select(subscriber => new SubscriberResponse(subscriber.Id, subscriber.Name,
                         subscriber.NationalId, subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
                         subscriber.MessagingPlatform, subscriber.MessagingEnabled,
-                        subscriber.Province, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
+                        subscriber.Province, subscriber.County, subscriber.City, subscriber.Address, subscriber.OperatingUnitId,
                         subscriber.Subscriptions.Where(item => archiveFilter == "all" ||
                                 item.IsArchived == (archiveFilter == "archived"))
                             .OrderBy(item => item.AccountNumber).ThenBy(item => item.Id)
@@ -173,7 +185,7 @@ public static class SubscriberEndpoints
                     .Where(item => item.Id == id && !item.IsArchived)
                     .Select(item => new SubscriberResponse(item.Id, item.Name, item.NationalId,
                         item.Phone, item.LandlinePhone, item.MobilePhone, item.MessagingPlatform,
-                        item.MessagingEnabled, item.Province, item.City, item.Address,
+                        item.MessagingEnabled, item.Province, item.County, item.City, item.Address,
                         item.OperatingUnitId, item.Subscriptions.Where(sub => !sub.IsArchived)
                             .OrderBy(sub => sub.AccountNumber)
                             .Select(sub => new SubscriptionResponse(sub.Id, sub.AccountNumber,
@@ -191,7 +203,7 @@ public static class SubscriberEndpoints
                 if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidate(request.Name, request.NationalId, request.Phone, request.LandlinePhone,
                         request.MobilePhone, request.MessagingPlatform, request.Province,
-                        request.City, request.Address, out var error))
+                        request.County, request.City, request.Address, out var error))
                     return Results.BadRequest(new { message = error });
                 long? tenantId = await ResolveTenantIdAsync(db, scope, request.TenantCode, ct);
                 if (tenantId is null) return Results.BadRequest(new { message = "Tenant فعال و یکتا الزامی است." });
@@ -215,6 +227,7 @@ public static class SubscriberEndpoints
                     MessagingPlatform = Normalize(request.MessagingPlatform),
                     MessagingEnabled = request.MessagingEnabled,
                     Province = Normalize(request.Province),
+                    County = Normalize(request.County),
                     City = Normalize(request.City),
                     Address = Normalize(request.Address),
                     CreatedAt = DateTime.UtcNow,
@@ -253,7 +266,7 @@ public static class SubscriberEndpoints
                 if (!scope.CanWrite && !scope.HasPermission("subscribers.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidate(request.Name, request.NationalId, request.Phone, request.LandlinePhone,
                         request.MobilePhone, request.MessagingPlatform, request.Province,
-                        request.City, request.Address, out var error))
+                        request.County, request.City, request.Address, out var error))
                     return Results.BadRequest(new { message = error });
                 var subscriber = await ApiAccessContext.WithinScope(db.Subscribers, scope)
                     .SingleOrDefaultAsync(item => item.Id == id && !item.IsArchived, ct);
@@ -279,6 +292,7 @@ public static class SubscriberEndpoints
                 if (request.MessagingPlatform is not null) subscriber.MessagingPlatform = Normalize(request.MessagingPlatform);
                 subscriber.MessagingEnabled = request.MessagingEnabled;
                 subscriber.Province = Normalize(request.Province);
+                if (request.County is not null) subscriber.County = Normalize(request.County);
                 subscriber.City = Normalize(request.City);
                 subscriber.Address = Normalize(request.Address);
                 subscriber.OperatingUnitId = unitId;
@@ -291,7 +305,7 @@ public static class SubscriberEndpoints
                     $"subscriber:{id}", new { subscriber.Id, subscriber.TenantId, subscriber.OperatingUnitId }, ct);
                 return Results.Ok(new { subscriber.Id, subscriber.Name, subscriber.NationalId,
                     subscriber.Phone, subscriber.LandlinePhone, subscriber.MobilePhone,
-                    subscriber.MessagingPlatform, subscriber.MessagingEnabled, subscriber.Province, subscriber.City,
+                    subscriber.MessagingPlatform, subscriber.MessagingEnabled, subscriber.Province, subscriber.County, subscriber.City,
                     subscriber.Address, subscriber.OperatingUnitId });
             });
 
@@ -473,12 +487,13 @@ public static class SubscriberEndpoints
 
     private static bool TryValidate(string? name, string? nationalId, string? phone,
         string? landlinePhone, string? mobilePhone, string? messagingPlatform,
-        string? province, string? city, string? address, out string? error)
+        string? province, string? county, string? city, string? address, out string? error)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200 || nationalId?.Length > 32 ||
             phone?.Length > 32 || landlinePhone?.Length > 32 || mobilePhone?.Length > 32 ||
-            messagingPlatform?.Length > 64 || province?.Length > 100 || city?.Length > 100 || address?.Length > 1024)
+            messagingPlatform?.Length > 64 || province?.Length > 100 || county?.Length > 100 || city?.Length > 100 || address?.Length > 1024 ||
+            !LocationEndpoints.IsValidProvinceCounty(province, county))
         { error = "نام مشترک الزامی است و طول فیلدها نباید از محدودیت قرارداد بیشتر باشد."; return false; }
         return true;
     }
@@ -503,7 +518,7 @@ public static class SubscriberEndpoints
 
     private static SubscriberResponse ToResponse(Subscriber item) => new(item.Id, item.Name,
         item.NationalId, item.Phone, item.LandlinePhone, item.MobilePhone,
-        item.MessagingPlatform, item.MessagingEnabled, item.Province, item.City,
+        item.MessagingPlatform, item.MessagingEnabled, item.Province, item.County, item.City,
         item.Address, item.OperatingUnitId, item.Subscriptions.Select(subscription =>
             new SubscriptionResponse(subscription.Id, subscription.AccountNumber,
                 subscription.IsActive, subscription.OperatingUnitId, [])).ToArray());
@@ -546,15 +561,16 @@ public static class SubscriberEndpoints
     public sealed record CreateSubscriberRequest(string? Name, string? NationalId, string? Phone,
         bool MessagingEnabled, string? Province, string? City, string? Address, string? TenantCode,
         long? OperatingUnitId, List<SubscriptionInput>? Subscriptions, string? LandlinePhone = null,
-        string? MobilePhone = null, string? MessagingPlatform = null);
+        string? MobilePhone = null, string? MessagingPlatform = null, string? County = null);
     public sealed record UpdateSubscriberRequest(string? Name, string? NationalId, string? Phone,
         bool MessagingEnabled, string? Province, string? City, string? Address, long? OperatingUnitId,
-        string? LandlinePhone = null, string? MobilePhone = null, string? MessagingPlatform = null);
+        string? LandlinePhone = null, string? MobilePhone = null, string? MessagingPlatform = null,
+        string? County = null);
     public sealed record CreateSubscriptionRequest(string? AccountNumber, bool IsActive, long? OperatingUnitId = null);
     public sealed record UpdateSubscriptionRequest(string? AccountNumber, bool IsActive);
     public sealed record SubscriberResponse(long Id, string Name, string? NationalId, string? Phone,
         string? LandlinePhone, string? MobilePhone, string? MessagingPlatform, bool MessagingEnabled,
-        string? Province, string? City, string? Address, long? OperatingUnitId,
+        string? Province, string? County, string? City, string? Address, long? OperatingUnitId,
         SubscriptionResponse[] Subscriptions);
     public sealed record SubscriptionResponse(long Id, string AccountNumber, bool IsActive,
         long? OperatingUnitId, string[] MeterSerialNumbers);

@@ -12,6 +12,7 @@ public sealed class ApiUser
     public string? NationalId { get; set; }
     public string? MobilePhone { get; set; }
     public string? Province { get; set; }
+    public string? County { get; set; }
     public string? City { get; set; }
     public string? Address { get; set; }
     public ApiRole Role { get; set; }

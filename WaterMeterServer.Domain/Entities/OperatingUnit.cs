@@ -11,6 +11,7 @@ public sealed class OperatingUnit
     public ICollection<OperatingUnit> Children { get; set; } = new List<OperatingUnit>();
     public string? OfficeAddress { get; set; }
     public string? Province { get; set; }
+    public string? County { get; set; }
     public string? City { get; set; }
     public string? Phone { get; set; }
     public long? ContactUserId { get; set; }

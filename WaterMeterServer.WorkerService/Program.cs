@@ -269,7 +269,8 @@ namespace WorkerService
                     return;
                 }
 
-                if (HttpMethods.IsOptions(context.Request.Method))
+                if (HttpMethods.IsOptions(context.Request.Method) ||
+                    context.GetEndpoint()?.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() is not null)
                 {
                     await next();
                     return;
@@ -422,7 +423,8 @@ namespace WorkerService
                 bool readsManagedUsers = resolvedScope.HasPermission("users.manage") &&
                     (normalizedRequestPath.Equals("/api/users", StringComparison.OrdinalIgnoreCase) ||
                      normalizedRequestPath.Equals("/api/v1/users", StringComparison.OrdinalIgnoreCase) ||
-                     normalizedRequestPath.Equals("/api/v2/users", StringComparison.OrdinalIgnoreCase));
+                     normalizedRequestPath.Equals("/api/v2/users", StringComparison.OrdinalIgnoreCase) ||
+                     normalizedRequestPath.Equals("/api/v2/users/summary", StringComparison.OrdinalIgnoreCase));
                 if ((HttpMethods.IsGet(context.Request.Method) || HttpMethods.IsHead(context.Request.Method)) &&
                     !readsOwnIdentity && !readsRoleCatalog && !readsManagedUsers &&
                     !resolvedScope.HasPermission("data.read"))
@@ -482,6 +484,7 @@ namespace WorkerService
             host.MapTenantEndpoints();
             host.MapRoleDefinitionEndpoints();
             host.MapOperatingUnitEndpoints();
+            host.MapLocationEndpoints();
             host.MapSubscriberEndpoints();
             host.MapMeterEndpoints();
             host.MapMeterMonitoringEndpoints();

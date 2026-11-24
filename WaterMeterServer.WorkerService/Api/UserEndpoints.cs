@@ -32,7 +32,7 @@ public static class UserEndpoints
             {
                 if (!TryValidateIdentity(request.Username, request.Password, "customer", out _, out var error))
                     return Results.BadRequest(new { message = error });
-                if (!TryValidateProfile(request.FullName, null, request.MobilePhone, null, null, null,
+                if (!TryValidateProfile(request.FullName, null, request.MobilePhone, null, null, null, null,
                         requireFullName: true, requireMobilePhone: true, out var profileError))
                     return Results.BadRequest(new { message = profileError });
                 string username = request.Username!.Trim();
@@ -140,6 +140,7 @@ public static class UserEndpoints
                     session.User.NationalId,
                     session.User.MobilePhone,
                     session.User.Province,
+                    session.User.County,
                     session.User.City,
                     session.User.Address,
                     activeTenant is null
@@ -163,7 +164,7 @@ public static class UserEndpoints
             {
                 if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
-                        request.Province, request.City, request.Address, requireFullName: true,
+                        request.Province, request.County, request.City, request.Address, requireFullName: true,
                         requireMobilePhone: true, out var error))
                     return Results.BadRequest(new { message = error });
 
@@ -184,6 +185,7 @@ public static class UserEndpoints
                 user.FullName = request.FullName!.Trim();
                 user.NationalId = Normalize(request.NationalId);
                 user.Province = Normalize(request.Province);
+                if (request.County is not null) user.County = Normalize(request.County);
                 user.City = Normalize(request.City);
                 user.Address = Normalize(request.Address);
                 user.UpdatedAt = DateTime.UtcNow;
@@ -192,7 +194,7 @@ public static class UserEndpoints
                     db, http, "auth.profile_update", $"user:{user.Id}",
                     new { userId = user.Id, personalProfileUpdated = true }, ct);
                 return Results.Ok(new UserProfileResponse(user.FullName, user.NationalId,
-                    user.MobilePhone!, user.Province, user.City, user.Address));
+                    user.MobilePhone!, user.Province, user.County, user.City, user.Address));
             });
 
             api.MapPost("/auth/logout", async (
@@ -244,6 +246,35 @@ public static class UserEndpoints
                     new { userId = session.UserId, otherSessionsRevoked = true, currentSessionPreserved = true }, ct);
                 return Results.NoContent();
             });
+
+            if (isV2)
+                api.MapGet("/users/summary", async (
+                    HttpContext http, WaterMeterDbContext db, CancellationToken ct) =>
+                {
+                    var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
+                    if (managementScope is null)
+                        return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+                    http.Response.Headers.CacheControl = "no-store";
+                    var users = WithinUserManagementScope(db.ApiUsers.AsNoTracking(), managementScope);
+                    var counts = await users.GroupBy(_ => 1)
+                        .Select(group => new
+                        {
+                            Active = group.Count(user => !user.IsArchived && !user.IsPendingReview && user.IsActive),
+                            Inactive = group.Count(user => !user.IsArchived && !user.IsPendingReview && !user.IsActive),
+                            PendingReview = group.Count(user => !user.IsArchived && user.IsPendingReview),
+                            Archived = group.Count(user => user.IsArchived)
+                        })
+                        .SingleOrDefaultAsync(ct);
+
+                    int active = counts?.Active ?? 0;
+                    int inactive = counts?.Inactive ?? 0;
+                    int pendingReview = counts?.PendingReview ?? 0;
+                    int archived = counts?.Archived ?? 0;
+                    return Results.Ok(new UserSummaryResponse(
+                        active, inactive, pendingReview, archived,
+                        active + inactive + pendingReview + archived));
+                });
 
             api.MapGet("/users", async (
                 HttpContext http, WaterMeterDbContext db, int? limit, int? offset,
@@ -356,7 +387,7 @@ public static class UserEndpoints
                     .Take(pageSize)
                     .Select(user => new UserResponse(
                         user.Id, user.Username, user.RoleDefinition == null ? user.Role.ToString() : user.RoleDefinition.Code, user.Tenant == null ? null : user.Tenant.Code,
-                        user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
+                        user.FullName, user.NationalId, user.MobilePhone, user.Province, user.County, user.City, user.Address,
                         user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
                         user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
                         user.TenantAssignments.Select(assignment => assignment.Tenant.Code).ToArray(),
@@ -374,7 +405,7 @@ public static class UserEndpoints
                 var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
                 if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
-                        request.Province, request.City, request.Address, requireFullName: true,
+                        request.Province, request.County, request.City, request.Address, requireFullName: true,
                         requireMobilePhone: true, out var profileError))
                     return Results.BadRequest(new { message = profileError });
                 if (!TryValidateUsernameAndRole(request.Username, request.Role, out var legacyRole, out var error))
@@ -420,6 +451,7 @@ public static class UserEndpoints
                     NationalId = Normalize(request.NationalId),
                     MobilePhone = Normalize(request.MobilePhone),
                     Province = Normalize(request.Province),
+                    County = Normalize(request.County),
                     City = Normalize(request.City),
                     Address = Normalize(request.Address),
                     IsActive = request.IsActive,
@@ -463,7 +495,7 @@ public static class UserEndpoints
                 var managementScope = await ResolveUserManagementScopeAsync(http, db, ct);
                 if (managementScope is null) return Results.StatusCode(StatusCodes.Status403Forbidden);
                 if (!TryValidateProfile(request.FullName, request.NationalId, request.MobilePhone,
-                        request.Province, request.City, request.Address, requireFullName: false,
+                        request.Province, request.County, request.City, request.Address, requireFullName: false,
                         requireMobilePhone: false, out var profileError))
                     return Results.BadRequest(new { message = profileError });
                 if (!Enum.TryParse<ApiRole>(request.Role, true, out var requestedLegacyRole) || !Enum.IsDefined(requestedLegacyRole))
@@ -520,6 +552,7 @@ public static class UserEndpoints
                 if (request.NationalId is not null) user.NationalId = Normalize(request.NationalId);
                 if (request.MobilePhone is not null) user.MobilePhone = Normalize(request.MobilePhone);
                 if (request.Province is not null) user.Province = Normalize(request.Province);
+                if (request.County is not null) user.County = Normalize(request.County);
                 if (request.City is not null) user.City = Normalize(request.City);
                 if (request.Address is not null) user.Address = Normalize(request.Address);
                 user.UpdatedAt = DateTime.UtcNow;
@@ -792,7 +825,7 @@ public static class UserEndpoints
     {
         if (!TryGetBearer(http, out var token)) return Results.Unauthorized();
         if (request.FullName is null && request.NationalId is null && request.MobilePhone is null &&
-            request.Province is null && request.City is null && request.Address is null)
+            request.Province is null && request.County is null && request.City is null && request.Address is null)
             return Results.BadRequest(new { message = "حداقل یک فیلد برای به‌روزرسانی ارسال کنید." });
 
         var tokenHash = ApiAuthentication.HashAccessToken(token);
@@ -807,9 +840,10 @@ public static class UserEndpoints
         string? nationalId = request.NationalId ?? user.NationalId;
         string? mobilePhone = request.MobilePhone ?? user.MobilePhone;
         string? province = request.Province ?? user.Province;
+        string? county = request.County ?? user.County;
         string? city = request.City ?? user.City;
         string? address = request.Address ?? user.Address;
-        if (!TryValidateProfile(fullName, nationalId, mobilePhone, province, city, address,
+        if (!TryValidateProfile(fullName, nationalId, mobilePhone, province, county, city, address,
                 requireFullName: true, requireMobilePhone: true, out var error))
             return Results.BadRequest(new { message = error });
         if (!string.Equals(Normalize(mobilePhone), user.MobilePhone, StringComparison.Ordinal))
@@ -822,6 +856,7 @@ public static class UserEndpoints
         user.FullName = fullName!.Trim();
         user.NationalId = Normalize(nationalId);
         user.Province = Normalize(province);
+        if (request.County is not null) user.County = Normalize(county);
         user.City = Normalize(city);
         user.Address = Normalize(address);
         user.UpdatedAt = DateTime.UtcNow;
@@ -829,7 +864,7 @@ public static class UserEndpoints
         await ApiAccessContext.AuditSensitiveOperationAsync(db, http, "auth.profile_update",
             $"user:{user.Id}", new { userId = user.Id, personalProfileUpdated = true }, ct);
         return Results.Ok(new UserProfileResponse(user.FullName, user.NationalId,
-            user.MobilePhone!, user.Province, user.City, user.Address));
+            user.MobilePhone!, user.Province, user.County, user.City, user.Address));
     }
 
     private static bool TryGetBearer(HttpContext http, out string token)
@@ -969,15 +1004,16 @@ public static class UserEndpoints
         exception.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
     private static bool TryValidateProfile(string? fullName, string? nationalId, string? mobilePhone,
-        string? province, string? city, string? address, bool requireFullName,
+        string? province, string? county, string? city, string? address, bool requireFullName,
         bool requireMobilePhone, out string? error)
     {
         error = null;
         if (requireFullName && string.IsNullOrWhiteSpace(fullName) || fullName?.Trim().Length > 200 ||
             requireMobilePhone && string.IsNullOrWhiteSpace(mobilePhone) || nationalId?.Length > 32 ||
-            mobilePhone?.Length > 32 || province?.Length > 100 || city?.Length > 100 || address?.Length > 1024)
+            mobilePhone?.Length > 32 || province?.Length > 100 || county?.Length > 100 || city?.Length > 100 ||
+            address?.Length > 1024 || !LocationEndpoints.IsValidProvinceCounty(province, county))
         {
-            error = "نام الزامی است؛ طول نام حداکثر ۲۰۰، شناسهٔ ملی و تلفن همراه ۳۲، استان و شهر ۱۰۰ و نشانی ۱۰۲۴ نویسه است.";
+            error = "نام الزامی است؛ طول نام حداکثر ۲۰۰، شناسهٔ ملی و تلفن همراه ۳۲، استان، شهرستان و شهر ۱۰۰ و نشانی ۱۰۲۴ نویسه است؛ شهرستان باید به استان انتخابی تعلق داشته باشد.";
             return false;
         }
         if (!string.IsNullOrWhiteSpace(mobilePhone) && mobilePhone.Any(character => !char.IsAsciiDigit(character)))
@@ -992,7 +1028,7 @@ public static class UserEndpoints
 
     private static UserResponse ToResponse(ApiUser user, string? initialPassword = null) => new(
         user.Id, user.Username, user.RoleDefinition?.Code ?? user.Role.ToString(), user.Tenant?.Code,
-        user.FullName, user.NationalId, user.MobilePhone, user.Province, user.City, user.Address,
+        user.FullName, user.NationalId, user.MobilePhone, user.Province, user.County, user.City, user.Address,
         user.IsActive, user.IsPendingReview, user.IsArchived, user.MustChangePassword,
         user.CreatedAt, user.UpdatedAt, user.LastLoginAt,
         user.TenantAssignments.Select(assignment => assignment.Tenant?.Code).Where(code => code is not null)
@@ -1029,11 +1065,12 @@ public static class UserEndpoints
         string? Username, string? Role, string? TenantCode, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
         string? Province = null, string? City = null, string? Address = null, bool IsActive = true,
-        string[]? TenantCodes = null);
+        string[]? TenantCodes = null, string? County = null);
     public sealed record UpdateUserRequest(
         string? Role, string? TenantCode, bool IsActive, long[]? OperatingUnitIds,
         string? FullName = null, string? NationalId = null, string? MobilePhone = null,
-        string? Province = null, string? City = null, string? Address = null, string[]? TenantCodes = null);
+        string? Province = null, string? City = null, string? Address = null, string[]? TenantCodes = null,
+        string? County = null);
     public sealed record ChangeUserPasswordRequest(string? Password);
     public sealed record SetUserArchiveStateRequest(bool? IsArchived);
     public sealed record PublicRegistrationRequest(string? Username, string? Password,
@@ -1041,21 +1078,24 @@ public static class UserEndpoints
     public sealed record ReviewUserRequest(string? Decision, string? Role, long[]? OperatingUnitIds);
     public sealed record ChangeOwnPasswordRequest(string? CurrentPassword, string? NewPassword);
     public sealed record UpdateOwnProfileRequest(string? FullName, string? NationalId,
-        string? MobilePhone, string? Province, string? City, string? Address);
+        string? MobilePhone, string? Province, string? City, string? Address, string? County = null);
     public sealed record PatchOwnProfileRequest(string? FullName = null, string? NationalId = null,
-        string? MobilePhone = null, string? Province = null, string? City = null, string? Address = null);
+        string? MobilePhone = null, string? Province = null, string? City = null, string? Address = null,
+        string? County = null);
     private sealed record UserProfileResponse(string FullName, string? NationalId,
-        string MobilePhone, string? Province, string? City, string? Address);
+        string MobilePhone, string? Province, string? County, string? City, string? Address);
+    private sealed record UserSummaryResponse(
+        int Active, int Inactive, int PendingReview, int Archived, int Total);
     private sealed record CurrentUserResponse(
         long Id, string Username, string Role, string[] Permissions, bool MustChangePassword, string? FullName, string? NationalId,
-        string? MobilePhone, string? Province, string? City, string? Address,
+        string? MobilePhone, string? Province, string? County, string? City, string? Address,
         CurrentTenantResponse? Tenant, IReadOnlyList<CurrentTenantResponse> AvailableTenants, DateTime ExpiresAt,
         IReadOnlyList<CurrentOperatingUnitResponse> OperatingUnits, long? ActiveOperatingUnitId);
     private sealed record CurrentTenantResponse(long Id, string Code, string Name, long? ParentId);
     private sealed record CurrentOperatingUnitResponse(long Id, string Name, long? ParentId, string TenantCode);
     private sealed record UserResponse(
         long Id, string Username, string Role, string? TenantCode, string? FullName,
-        string? NationalId, string? MobilePhone, string? Province, string? City, string? Address,
+        string? NationalId, string? MobilePhone, string? Province, string? County, string? City, string? Address,
         bool IsActive, bool IsPendingReview, bool IsArchived, bool MustChangePassword,
         DateTime CreatedAt, DateTime UpdatedAt, DateTime? LastLoginAt, string[] TenantCodes,
         long[] OperatingUnitIds, string? InitialPassword = null);

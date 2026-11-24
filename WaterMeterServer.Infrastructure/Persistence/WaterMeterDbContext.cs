@@ -112,6 +112,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.NationalId).HasMaxLength(32);
                 entity.Property(x => x.MobilePhone).HasMaxLength(32);
                 entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.County).HasMaxLength(100);
                 entity.Property(x => x.City).HasMaxLength(100);
                 entity.Property(x => x.Address).HasMaxLength(1024);
                 entity.Property(x => x.IsPendingReview).HasDefaultValue(false);
@@ -188,6 +189,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.Name).HasMaxLength(160).IsRequired();
                 entity.Property(x => x.OfficeAddress).HasMaxLength(512);
                 entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.County).HasMaxLength(100);
                 entity.Property(x => x.City).HasMaxLength(100);
                 entity.Property(x => x.Phone).HasMaxLength(32);
                 entity.Property(x => x.BoundaryGeoJson).HasColumnType("jsonb");
@@ -218,6 +220,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
                 entity.Property(x => x.MobilePhone).HasMaxLength(32);
                 entity.Property(x => x.MessagingPlatform).HasMaxLength(64);
                 entity.Property(x => x.Province).HasMaxLength(100);
+                entity.Property(x => x.County).HasMaxLength(100);
                 entity.Property(x => x.City).HasMaxLength(100);
                 entity.Property(x => x.Address).HasMaxLength(1024);
                 entity.HasIndex(x => new { x.TenantId, x.NationalId })

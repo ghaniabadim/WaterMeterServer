@@ -144,6 +144,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("County")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<int>("Role")
                         .HasColumnType("integer");
 
@@ -1146,6 +1150,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 
+                    b.Property<string>("County")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
                     b.Property<string>("Province")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
@@ -1216,6 +1224,10 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(1024)");
 
                     b.Property<string>("City")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("County")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
 

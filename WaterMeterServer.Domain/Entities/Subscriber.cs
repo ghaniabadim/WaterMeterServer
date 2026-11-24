@@ -15,6 +15,7 @@ public sealed class Subscriber
     public string? MessagingPlatform { get; set; }
     public bool MessagingEnabled { get; set; }
     public string? Province { get; set; }
+    public string? County { get; set; }
     public string? City { get; set; }
     public string? Address { get; set; }
     public bool IsArchived { get; set; }

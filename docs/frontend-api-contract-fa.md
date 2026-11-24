@@ -58,6 +58,7 @@
 - `GET /api/v2/auth/me`, `PUT /api/v2/auth/profile` — aliasهای سازگار قدیمی
 - `POST /api/v2/auth/logout`
 - `POST /api/v2/auth/password`
+- `GET /api/v2/users/summary` — آمار کاربران در scope مجاز، بدون اعمال فیلترهای جدول و با `Cache-Control: no-store`
 - `GET|POST /api/v2/users`
 - `PUT /api/v2/users/{id}`
 - `POST /api/v2/users/{id}/reviews` — ثبت تصمیم تأیید/رد درخواست ثبت‌نام
@@ -70,7 +71,11 @@
 
 `GET /api/v2/users` فیلترهای چندانتخابی `roles`، `tenantCodes` و `operatingUnitIds` را با query parameter تکراری می‌پذیرد؛ برای نمونه `?roles=technician&roles=manager-l1&tenantCodes=tenant-a&operatingUnitIds=12`. همهٔ مقادیر باید در محدودهٔ مدیریت کاربر باشند؛ مقدار خارج از محدوده `403` می‌دهد. `search` نام، نام کاربری، شناسهٔ ملی و تلفن همراه را جست‌وجو می‌کند. مرتب‌سازی server-side با `sortBy=username|fullName|name|nationalId|identityNumber|role|createdAt|isActive|active|mobilePhone|phone|organization|organizations` و `sortDirection=asc|desc` است. `archiveState=active|archived|all` وضعیت آرشیو را تعیین می‌کند؛ برای سازگاری پارامتر قدیمی `archived` نیز حفظ شده است.
 
+`GET /api/v2/users/summary` همان مجوز `users.manage` و scope tenant/واحد مجاز فهرست کاربران را رعایت می‌کند. این endpoint فیلترهای جدول را نمی‌پذیرد و آمار را فقط با scope و وضعیت آرشیو می‌سازد: `active` کاربر فعال و تأییدشدهٔ آرشیونشده، `inactive` کاربر غیرفعال و تأییدشدهٔ آرشیونشده، `pendingReview` کاربر منتظر بررسی و آرشیونشده، و `archived` همهٔ کاربران آرشیوشده مستقل از وضعیت دیگر است. دسته‌ها هم‌پوشانی ندارند و `total` جمع آن‌هاست. پاسخ `Cache-Control: no-store` دارد.
+
 ### مشترکان و مناطق بهره‌برداری
+
+برای ورودی‌های مکانی از `GET /api/v2/locations/provinces` استان‌ها را بگیرید و سپس با `GET /api/v2/locations/provinces/{provinceCode}/counties` شهرستان‌های همان استان را دریافت کنید. کاتالوگ عمومی و قابل cache تا ۲۴ ساعت است و نسخهٔ آن در پاسخ `version` و هدر `X-Location-Catalog-Version` (فعلاً `1404`) اعلام می‌شود. در مدل‌های کاربر، مشترک و منطقه، `province`، `county` و `city` فیلدهای جدا هستند؛ مقدار `county` باید به استان انتخاب‌شده تعلق داشته باشد. `city` همچنان جداگانه نگهداری می‌شود و فعلاً متن آزاد است.
 
 - `GET|POST /api/v2/subscribers`
 - `GET|PUT|DELETE /api/v2/subscribers/{id}`

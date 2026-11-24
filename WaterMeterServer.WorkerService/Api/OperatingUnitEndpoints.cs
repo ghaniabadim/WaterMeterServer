@@ -18,7 +18,7 @@ public static class OperatingUnitEndpoints
         {
             api.MapGet("/operating-units", async (
                 HttpContext http, WaterMeterDbContext db, IConfiguration configuration,
-                long? parentId, string? search, string? province, string? city, string? contactName,
+                long? parentId, string? search, string? province, string? county, string? city, string? contactName,
                 int? minimumChildCount, int? maximumChildCount, int? minimumMeterCount, int? maximumMeterCount,
                 string? sortBy, string? sortOrder, bool? archived, string? archiveState, int? recentWithinMinutes,
                 int? limit, int? offset, CancellationToken ct) =>
@@ -40,7 +40,7 @@ public static class OperatingUnitEndpoints
                     return Results.BadRequest(new { message = "فیلتر آرشیو یا بازهٔ شمار زیرمجموعه/کنتور نامعتبر است." });
                 if (includeArchived && !scope.IsSystemAdministrator)
                     return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (search?.Length > 200 || province?.Length > 100 || city?.Length > 100 || contactName?.Length > 100 ||
+                if (search?.Length > 200 || province?.Length > 100 || county?.Length > 100 || city?.Length > 100 || contactName?.Length > 100 ||
                     (versionTwo && (take is < 1 or > 200 || skip < 0)) ||
                     sortBy is not null && !new[] { "name", "metercount", "totalmeters", "children", "childcount", "recentlyseen", "createdat" }
                         .Contains(sortBy.Trim(), StringComparer.OrdinalIgnoreCase) ||
@@ -65,6 +65,7 @@ public static class OperatingUnitEndpoints
                     string term = search.Trim().ToLowerInvariant();
                     query = query.Where(unit => unit.Name.ToLower().Contains(term) ||
                         (unit.OfficeAddress != null && unit.OfficeAddress.ToLower().Contains(term)) ||
+                        (unit.County != null && unit.County.ToLower().Contains(term)) ||
                         (unit.Phone != null && unit.Phone.Contains(term)) ||
                         (unit.ContactUser != null && unit.ContactUser.FullName != null &&
                             unit.ContactUser.FullName.ToLower().Contains(term)) ||
@@ -75,6 +76,11 @@ public static class OperatingUnitEndpoints
                 {
                     string value = province.Trim().ToLowerInvariant();
                     query = query.Where(unit => unit.Province != null && unit.Province.ToLower() == value);
+                }
+                if (!string.IsNullOrWhiteSpace(county))
+                {
+                    string value = county.Trim().ToLowerInvariant();
+                    query = query.Where(unit => unit.County != null && unit.County.ToLower() == value);
                 }
                 if (!string.IsNullOrWhiteSpace(city))
                 {
@@ -195,7 +201,7 @@ public static class OperatingUnitEndpoints
             {
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite && !scope.HasPermission("operating-units.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!TryValidate(request.Name, request.OfficeAddress, request.Phone, request.Province, request.City,
+                if (!TryValidate(request.Name, request.OfficeAddress, request.Phone, request.Province, request.County, request.City,
                         request.BoundaryGeoJson, out var error))
                     return Results.BadRequest(new { message = error });
 
@@ -219,6 +225,7 @@ public static class OperatingUnitEndpoints
                     ParentId = request.ParentId,
                     OfficeAddress = NormalizeOptional(request.OfficeAddress),
                     Province = NormalizeOptional(request.Province),
+                    County = NormalizeOptional(request.County),
                     City = NormalizeOptional(request.City),
                     Phone = NormalizeOptional(request.Phone),
                     ContactUserId = request.ContactUserId,
@@ -242,7 +249,7 @@ public static class OperatingUnitEndpoints
             {
                 var scope = ApiAccessContext.Get(http);
                 if (!scope.CanWrite && !scope.HasPermission("operating-units.manage")) return Results.StatusCode(StatusCodes.Status403Forbidden);
-                if (!TryValidate(request.Name, request.OfficeAddress, request.Phone, request.Province, request.City,
+                if (!TryValidate(request.Name, request.OfficeAddress, request.Phone, request.Province, request.County, request.City,
                         request.BoundaryGeoJson, out var error))
                     return Results.BadRequest(new { message = error });
 
@@ -266,6 +273,7 @@ public static class OperatingUnitEndpoints
                 unit.ParentId = request.ParentId;
                 unit.OfficeAddress = NormalizeOptional(request.OfficeAddress);
                 unit.Province = NormalizeOptional(request.Province);
+                if (request.County is not null) unit.County = NormalizeOptional(request.County);
                 unit.City = NormalizeOptional(request.City);
                 unit.Phone = NormalizeOptional(request.Phone);
                 unit.ContactUserId = request.ContactUserId;
@@ -383,12 +391,13 @@ public static class OperatingUnitEndpoints
     }
 
     private static bool TryValidate(
-        string? name, string? address, string? phone, string? province, string? city,
+        string? name, string? address, string? phone, string? province, string? county, string? city,
         string? boundaryGeoJson, out string? error)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 160 ||
-            address?.Length > 512 || phone?.Length > 32 || province?.Length > 100 || city?.Length > 100)
+            address?.Length > 512 || phone?.Length > 32 || province?.Length > 100 || county?.Length > 100 || city?.Length > 100 ||
+            !LocationEndpoints.IsValidProvinceCounty(province, county))
         {
             error = "نام واحد الزامی و حداکثر ۱۶۰ نویسه است؛ آدرس حداکثر ۵۱۲ و تلفن حداکثر ۳۲ نویسه باشد.";
             return false;
@@ -402,22 +411,22 @@ public static class OperatingUnitEndpoints
     private static OperatingUnitResponse ToResponse(OperatingUnit unit, int? meterCount = null,
         int? recentlySeenMeterCount = null, int? recentWithinMinutes = null, int? childCount = null) => new(
         unit.Id, unit.TenantId, unit.Name, unit.ParentId, unit.OfficeAddress, unit.Phone,
-        unit.Province, unit.City, unit.ContactUserId, unit.ContactUser?.FullName, unit.ContactUser?.MobilePhone,
+        unit.Province, unit.County, unit.City, unit.ContactUserId, unit.ContactUser?.FullName, unit.ContactUser?.MobilePhone,
         unit.BoundaryGeoJson, meterCount, childCount, recentlySeenMeterCount, recentWithinMinutes,
         unit.IsArchived, unit.CreatedAt, unit.UpdatedAt);
 
     public sealed record CreateOperatingUnitRequest(
         string? Name, long? ParentId, string? TenantCode, string? OfficeAddress,
         string? Phone, long? ContactUserId, string? BoundaryGeoJson,
-        string? Province = null, string? City = null);
+        string? Province = null, string? City = null, string? County = null);
     public sealed record UpdateOperatingUnitRequest(
         string? Name, long? ParentId, string? OfficeAddress,
         string? Phone, long? ContactUserId, string? BoundaryGeoJson,
-        string? Province = null, string? City = null);
+        string? Province = null, string? City = null, string? County = null);
     public sealed record SetArchiveStateRequest(bool? IsArchived);
     public sealed record OperatingUnitResponse(
         long Id, long TenantId, string Name, long? ParentId, string? OfficeAddress,
-        string? Phone, string? Province, string? City, long? ContactUserId,
+        string? Phone, string? Province, string? County, string? City, long? ContactUserId,
         string? ContactUserName, string? ContactUserMobilePhone, string? BoundaryGeoJson,
         int? MeterCount, int? ChildCount, int? RecentlySeenMeterCount, int? RecentWithinMinutes, bool IsArchived,
         DateTime CreatedAt, DateTime UpdatedAt);

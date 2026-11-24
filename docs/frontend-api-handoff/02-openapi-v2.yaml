@@ -19,6 +19,7 @@ tags:
   - name: Subscribers
   - name: Tenants
   - name: OperatingUnits
+  - name: Locations
   - name: Meters
   - name: DeviceModels
   - name: Commands
@@ -61,6 +62,43 @@ paths:
                 properties:
                   status: { type: string, example: not_ready }
                   dependency: { type: string, example: database }
+  /api/v2/locations/provinces:
+    get:
+      tags: [Locations]
+      summary: فهرست استان‌های ایران
+      description: کاتالوگ ثابت نسخهٔ ۱۴۰۴؛ بدون احراز هویت قابل دریافت است.
+      security: []
+      responses:
+        '200':
+          description: فهرست استان‌ها
+          headers:
+            Cache-Control: { schema: { type: string }, description: حداکثر یک روز قابل cache است }
+            X-Location-Catalog-Version: { schema: { type: string }, example: '1404' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProvinceCatalog' }
+  /api/v2/locations/provinces/{provinceCode}/counties:
+    get:
+      tags: [Locations]
+      summary: فهرست شهرستان‌های یک استان
+      description: شهرستان‌ها به استان انتخاب‌شده وابسته‌اند. کد استان دو رقم است.
+      security: []
+      parameters:
+        - name: provinceCode
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[0-9]{2}$' }
+      responses:
+        '200':
+          description: فهرست شهرستان‌ها
+          headers:
+            Cache-Control: { schema: { type: string }, description: حداکثر یک روز قابل cache است }
+            X-Location-Catalog-Version: { schema: { type: string }, example: '1404' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CountyCatalog' }
+        '400': { description: قالب کد استان نامعتبر است }
+        '404': { description: استان یافت نشد }
   /api/v2/auth/login:
     post:
       tags: [Authentication]
@@ -233,6 +271,29 @@ paths:
         '204': { description: گذرواژه تغییر کرد؛ نشست فعلی می‌ماند و نشست‌های دیگر لغو می‌شوند }
         '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/users/summary:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Users]
+      summary: شمارش کاربران در محدودهٔ دسترسی کاربر جاری
+      description: شمارش مستقل از فیلترهای جدول؛ هر کاربر دقیقاً در یکی از دسته‌های active، inactive، pendingReview یا archived قرار می‌گیرد. کاربر آرشیوشده صرف‌نظر از وضعیت دیگر فقط در archived شمرده می‌شود.
+      responses:
+        '200':
+          description: آمار کاربران در محدودهٔ مدیریت؛ پاسخ برای جلوگیری از دادهٔ کهنه cache نمی‌شود.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: مجوز users.manage لازم است و شمارش به tenant و واحدهای مجاز محدود می‌ماند.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
   /api/v2/users:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -686,6 +747,12 @@ paths:
           explode: true
           description: فیلتر چندانتخابی استان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
           schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
+        - name: counties
+          in: query
+          style: form
+          explode: true
+          description: فیلتر چندانتخابی شهرستان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
+          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
         - name: cities
           in: query
           style: form
@@ -721,6 +788,9 @@ paths:
         - name: province
           in: query
           schema: { type: string, maxLength: 100 }
+        - name: county
+          in: query
+          schema: { type: string, maxLength: 100 }
         - name: city
           in: query
           schema: { type: string, maxLength: 100 }
@@ -740,7 +810,7 @@ paths:
           schema: { type: string, enum: [active, archived, all], default: active }
         - name: sortBy
           in: query
-          schema: { type: string, enum: [name, nationalId, identityNumber, province, city, createdAt, landline, landlinePhone, mobile, mobilePhone, messenger, messagingPlatform, address, subscriptions, accountNumber, meters, meterSerialNumber], default: name }
+          schema: { type: string, enum: [name, nationalId, identityNumber, province, county, city, createdAt, landline, landlinePhone, mobile, mobilePhone, messenger, messagingPlatform, address, subscriptions, accountNumber, meters, meterSerialNumber], default: name }
         - name: sortDirection
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -1076,6 +1146,9 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
         - name: province
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: county
           in: query
           schema: { type: string, maxLength: 100 }
         - name: city
@@ -2240,6 +2313,30 @@ components:
         application/problem+json:
           schema: { $ref: '#/components/schemas/ProblemDetails' }
   schemas:
+    ProvinceCatalog:
+      type: object
+      required: [version, items]
+      properties:
+        version: { type: string, example: '1404' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdministrativeDivision' }
+    CountyCatalog:
+      type: object
+      required: [version, provinceCode, provinceName, items]
+      properties:
+        version: { type: string, example: '1404' }
+        provinceCode: { type: string, pattern: '^[0-9]{2}$' }
+        provinceName: { type: string }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AdministrativeDivision' }
+    AdministrativeDivision:
+      type: object
+      required: [code, name]
+      properties:
+        code: { type: string }
+        name: { type: string }
     LoginResponse:
       type: object
       required: [accessToken, expiresAt, role, mustChangePassword]
@@ -2285,6 +2382,7 @@ components:
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, nullable: true, maxLength: 100, description: شهرستان؛ در صورت ارسال باید عضو استان باشد }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         expiresAt: { type: string, format: date-time }
@@ -2326,6 +2424,7 @@ components:
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         contactUserName: { type: string, nullable: true }
@@ -2348,6 +2447,7 @@ components:
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
@@ -2360,6 +2460,7 @@ components:
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
@@ -2376,6 +2477,7 @@ components:
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true }
+        county: { type: string, nullable: true }
         city: { type: string, nullable: true }
         address: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
@@ -2395,6 +2497,7 @@ components:
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true }
+        county: { type: string, nullable: true }
         city: { type: string, nullable: true }
         address: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
@@ -2410,6 +2513,7 @@ components:
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
@@ -2430,6 +2534,7 @@ components:
         messagingPlatform: { type: string, nullable: true, maxLength: 64, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
         messagingEnabled: { type: boolean }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitId: { type: integer, format: int64, nullable: true }
@@ -2495,6 +2600,7 @@ components:
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean }
@@ -2523,6 +2629,7 @@ components:
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean, default: true }
@@ -2544,6 +2651,7 @@ components:
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitIds:
@@ -2895,6 +3003,15 @@ components:
         limit: { type: integer, minimum: 1, maximum: 5000 }
         offset: { type: integer, minimum: 0 }
         operatingUnitId: { type: integer, format: int64, nullable: true }
+    UserSummary:
+      type: object
+      required: [active, inactive, pendingReview, archived, total]
+      properties:
+        active: { type: integer, minimum: 0, description: کاربر فعال، تأییدشده و آرشیونشده }
+        inactive: { type: integer, minimum: 0, description: کاربر غیرفعال، تأییدشده و آرشیونشده }
+        pendingReview: { type: integer, minimum: 0, description: کاربر منتظر بررسی و آرشیونشده }
+        archived: { type: integer, minimum: 0, description: همهٔ کاربران آرشیوشده، مستقل از وضعیت فعال یا منتظر بررسی }
+        total: { type: integer, minimum: 0, description: مجموع چهار دستهٔ بدون هم‌پوشانی }
     MeterMapPoint:
       type: object
       required: [serialNumber, latitude, longitude, hasAlert]
@@ -3085,6 +3202,7 @@ components:
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         province: { type: string, nullable: true, maxLength: 100 }
+        county: { type: string, maxLength: 100, nullable: true }
         city: { type: string, nullable: true, maxLength: 100 }
         address: { type: string, nullable: true, maxLength: 1024 }
     PatchOwnProfile:
@@ -3095,6 +3213,7 @@ components:
         nationalId: { type: string, maxLength: 32, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
         mobilePhone: { type: string, maxLength: 32, nullable: true, description: تغییر شماره تا تأیید کد رد می‌شود }
         province: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+        county: { type: string, maxLength: 100, nullable: true, description: شهرستان؛ در صورت ارسال باید عضو استان باشد }
         city: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
         address: { type: string, maxLength: 1024, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
     SmartCommandRequest:

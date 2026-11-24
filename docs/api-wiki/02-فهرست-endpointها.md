@@ -9,6 +9,8 @@
 | GET | `/healthz` | `Program.cs` |
 | GET | `/readyz` | `Program.cs` |
 | POST | `/api/auth/login`, `/api/v1/auth/login`, `/api/v2/auth/login` | `Program.cs` |
+| GET | `/api/v2/locations/provinces` | `LocationEndpoints`؛ کاتالوگ عمومی استان‌ها |
+| GET | `/api/v2/locations/provinces/{provinceCode}/counties` | `LocationEndpoints`؛ شهرستان‌های استان |
 | POST | `/api[/{version}]/auth/register` | `UserEndpoints` |
 | GET | `/api[/{version}]/auth/me`, `/api/v2/users/me` | `UserEndpoints` |
 | PUT | `/api[/{version}]/auth/profile` | `UserEndpoints` |
@@ -21,6 +23,7 @@
 
 | متد | مسیر | منبع |
 |---|---|---|
+| GET | `/api/v2/users/summary` | `UserEndpoints` |
 | GET, POST | `/api[/{version}]/users` | `UserEndpoints` |
 | PUT, DELETE | `/api[/{version}]/users/{id}` | `UserEndpoints` |
 | PATCH | `/api/v2/users/{id}` | `UserEndpoints`؛ تغییر وضعیت آرشیو و فقط برای بازیابی از آرشیو |
