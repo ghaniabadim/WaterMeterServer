@@ -2,17 +2,27 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0
 WORKDIR /src
 
 COPY WaterMeterServer.Domain/WaterMeterServer.Domain.csproj WaterMeterServer.Domain/
+COPY WaterMeterServer.Configuration/WaterMeterServer.Configuration.csproj WaterMeterServer.Configuration/
 COPY WaterMeterServer.Protocol/WaterMeterServer.Protocol.csproj WaterMeterServer.Protocol/
 COPY WaterMeterServer.Application/WaterMeterServer.Application.csproj WaterMeterServer.Application/
 COPY WaterMeterServer.Infrastructure/WaterMeterServer.Infrastructure.csproj WaterMeterServer.Infrastructure/
 COPY WaterMeterServer.Networking/WaterMeterServer.Networking.csproj WaterMeterServer.Networking/
+COPY WaterMeterServer.WebApi/WaterMeterServer.WebApi.csproj WaterMeterServer.WebApi/
 COPY WaterMeterServer.FotaSimulator/WaterMeterServer.FotaSimulator.csproj WaterMeterServer.FotaSimulator/
+COPY WaterMeterServer.Application.Tests/WaterMeterServer.Application.Tests.csproj WaterMeterServer.Application.Tests/
+COPY WaterMeterServer.Configuration.Tests/WaterMeterServer.Configuration.Tests.csproj WaterMeterServer.Configuration.Tests/
+COPY WaterMeterServer.Domain.Tests/WaterMeterServer.Domain.Tests.csproj WaterMeterServer.Domain.Tests/
 COPY WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj WaterMeterServer.Protocol.Tests/
 COPY WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj WaterMeterServer.Infrastructure.Tests/
+COPY WaterMeterServer.WebApi.Tests/WaterMeterServer.WebApi.Tests.csproj WaterMeterServer.WebApi.Tests/
 COPY WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj WaterMeterServer.EndToEnd.Tests/
-RUN dotnet restore WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj \
-    && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj \
-    && dotnet restore WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj
+RUN dotnet restore WaterMeterServer.Application.Tests/WaterMeterServer.Application.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.Configuration.Tests/WaterMeterServer.Configuration.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.Domain.Tests/WaterMeterServer.Domain.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.Protocol.Tests/WaterMeterServer.Protocol.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.Infrastructure.Tests/WaterMeterServer.Infrastructure.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.WebApi.Tests/WaterMeterServer.WebApi.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false \
+    && dotnet restore WaterMeterServer.EndToEnd.Tests/WaterMeterServer.EndToEnd.Tests.csproj --ignore-failed-sources -p:NuGetAudit=false
 
 COPY . .
 

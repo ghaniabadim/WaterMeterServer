@@ -1,21 +1,15 @@
 ﻿using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.DependencyInjection;
-using Microsoft.EntityFrameworkCore;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
-using WaterMeterServer.Application.Dispatchers;
 using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
-using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Protocol;
-using WaterMeterServer.Infrastructure.Persistence;
-using NodaTime;
 
 namespace WaterMeterServer.Networking
 {
@@ -24,11 +18,11 @@ namespace WaterMeterServer.Networking
         private readonly int _port;
         private readonly IProtocolFrameParser _parser;
         private readonly ILogger<TcpServer> _logger;
-        private readonly FrameDispatcher _dispatcher;
-        private readonly LogQueue _logQueue;
-        private readonly SystemEventLogger _systemEventLogger;
+        private readonly IFrameProcessor _dispatcher;
+        private readonly ICommunicationLogQueue _logQueue;
+        private readonly ISystemEventLogger _systemEventLogger;
         private readonly ISessionManager _sessionManager;
-        private readonly IServiceScopeFactory? _scopeFactory;
+        private readonly ICommandAttemptFinalizer? _commandAttemptFinalizer;
         private readonly SemaphoreSlim _connectionSlots;
         private readonly TimeSpan _idleTimeout;
         private readonly int _readBufferBytes;
@@ -39,16 +33,16 @@ namespace WaterMeterServer.Networking
         public TcpServer(
             int port,
             IProtocolFrameParser parser,
-            FrameDispatcher dispatcher,
+            IFrameProcessor dispatcher,
             ILogger<TcpServer> logger,
-            LogQueue logQueue,
-            SystemEventLogger systemEventLogger,
+            ICommunicationLogQueue logQueue,
+            ISystemEventLogger systemEventLogger,
             ISessionManager sessionManager,
             int maxConnections,
             TimeSpan idleTimeout,
             int readBufferBytes,
             int maxBufferedBytes = 65536,
-            IServiceScopeFactory? scopeFactory = null,
+            ICommandAttemptFinalizer? commandAttemptFinalizer = null,
             Func<Stream, Stream>? outboundStreamFactory = null)
         {
             if (maxConnections <= 0)
@@ -68,7 +62,7 @@ namespace WaterMeterServer.Networking
             _logQueue = logQueue;
             _systemEventLogger = systemEventLogger;
             _sessionManager = sessionManager;
-            _scopeFactory = scopeFactory;
+            _commandAttemptFinalizer = commandAttemptFinalizer;
             _connectionSlots = new SemaphoreSlim(maxConnections, maxConnections);
             _idleTimeout = idleTimeout;
             _readBufferBytes = readBufferBytes;
@@ -299,7 +293,7 @@ namespace WaterMeterServer.Networking
                                     await context.Writer.FlushAsync(cancellationToken);
                                     context.PreparedCommandsFlushed = context.PreparedCommandAttemptIds.Count > 0;
                                     await FinalizePreparedCommandAttemptsAsync(context, sent: true, error: null);
-                                    await _logQueue.Writer.WriteAsync(new CommunicationLog
+                                    await _logQueue.WriteAsync(new CommunicationLog
                                     {
                                         MeterId = context.MeterId ?? "UNKNOWN",
                                         ConnectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION",
@@ -351,7 +345,7 @@ namespace WaterMeterServer.Networking
                             if (failureReason == null)
                                 break;
 
-                            await _logQueue.Writer.WriteAsync(new CommunicationLog
+                            await _logQueue.WriteAsync(new CommunicationLog
                             {
                                 MeterId = context.MeterId ?? "UNKNOWN",
                                 ConnectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION",
@@ -377,7 +371,7 @@ namespace WaterMeterServer.Networking
 
                             var meterId = context.MeterId ?? "UNKNOWN";
                             var connectionId = context.ConnectionId ?? "UNKNOWN_CONNECTION";
-                            await _logQueue.Writer.WriteAsync(new CommunicationLog
+                            await _logQueue.WriteAsync(new CommunicationLog
                             {
                                 MeterId = meterId,
                                 ConnectionId = connectionId,
@@ -403,7 +397,7 @@ namespace WaterMeterServer.Networking
                                 context.PreparedCommandsFlushed = context.PreparedCommandAttemptIds.Count > 0;
                                 await FinalizePreparedCommandAttemptsAsync(context, sent: true, error: null);
 
-                                await _logQueue.Writer.WriteAsync(new CommunicationLog
+                                await _logQueue.WriteAsync(new CommunicationLog
                                 {
                                     MeterId = meterId,
                                     ConnectionId = connectionId,
@@ -451,32 +445,15 @@ namespace WaterMeterServer.Networking
         private async Task FinalizePreparedCommandAttemptsAsync(ConnectionContext context, bool sent, string? error)
         {
             if (context.PreparedCommandAttemptIds.Count == 0) return;
-            if (_scopeFactory is null)
-                throw new InvalidOperationException("A service scope factory is required to finalize command attempts.");
+            if (_commandAttemptFinalizer is null)
+                throw new InvalidOperationException("A command attempt finalizer is required to finalize command attempts.");
             var attemptIds = context.PreparedCommandAttemptIds.ToArray();
             try
             {
-                using var scope = _scopeFactory.CreateScope();
-                var db = scope.ServiceProvider.GetRequiredService<WaterMeterDbContext>();
-                var attempts = await db.DeviceCommandAttempts
-                    .Include(x => x.DeviceCommandLog)
-                    .Where(x => attemptIds.Contains(x.Id) && x.Outcome == "Prepared")
-                    .ToListAsync();
-                var now = SystemClock.Instance.GetCurrentInstant();
-                foreach (var attempt in attempts)
+                var retryAttemptNumber = await _commandAttemptFinalizer.FinalizeAsync(attemptIds, sent, error);
+                if (sent && retryAttemptNumber is int attemptNumber)
                 {
-                    attempt.Outcome = sent ? "Sent" : "WriteFailedUnknown";
-                    attempt.SentAt = sent ? now : null;
-                    attempt.Error = sent ? null : error;
-                    if (sent) attempt.DeviceCommandLog.SentAt = now;
-                }
-                var readAttempts = attempts.Where(attempt => attempt.DeviceCommandLog.FunctionCode is
-                    ProtocolConstants.FunCodeReadData or
-                    ProtocolConstants.FunCodeReadRecordsByTime or
-                    ProtocolConstants.FunCodeReadRecentRecords).ToArray();
-                if (sent && readAttempts.Length > 0)
-                {
-                    context.ReadCommandAttemptsOnConnection = readAttempts.Max(attempt => attempt.AttemptNumber);
+                    context.ReadCommandAttemptsOnConnection = attemptNumber;
                     context.ReadCommandRetryAtUtc = DateTime.UtcNow + CommandRetryPolicy.RetryInterval;
                     _logger.LogInformation(
                         "Scheduled server-initiated read retry {Attempt}/{MaximumAttempts} in {RetryInterval}. Meter={MeterId}, Session={SessionId}",
@@ -491,7 +468,6 @@ namespace WaterMeterServer.Networking
                     context.ReadCommandAttemptsOnConnection = 0;
                     context.ReadCommandRetryAtUtc = null;
                 }
-                await db.SaveChangesAsync();
                 context.PreparedCommandAttemptIds.Clear();
                 context.PreparedCommandsFlushed = false;
             }

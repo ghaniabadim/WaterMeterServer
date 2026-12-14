@@ -77,28 +77,31 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ProvinceCatalog' }
-  /api/v2/locations/provinces/{provinceCode}/counties:
+  /api/v2/locations/provinces/{provinceCode}/cities:
     get:
       tags: [Locations]
-      summary: فهرست شهرستان‌های یک استان
-      description: شهرستان‌ها به استان انتخاب‌شده وابسته‌اند. کد استان دو رقم است.
+      summary: فهرست شهرهای یک استان
+      description: کاتالوگ ثابت نسخهٔ ۱۴۰۴؛ provinceCode از فهرست استان‌ها گرفته می‌شود. شهرستان و منطقهٔ شهری در این فهرست نیستند.
       security: []
       parameters:
         - name: provinceCode
           in: path
           required: true
-          schema: { type: string, pattern: '^[0-9]{2}$' }
+          schema: { type: string }
       responses:
         '200':
-          description: فهرست شهرستان‌ها
+          description: فهرست شهرهای استان
           headers:
             Cache-Control: { schema: { type: string }, description: حداکثر یک روز قابل cache است }
             X-Location-Catalog-Version: { schema: { type: string }, example: '1404' }
           content:
             application/json:
-              schema: { $ref: '#/components/schemas/CountyCatalog' }
-        '400': { description: قالب کد استان نامعتبر است }
-        '404': { description: استان یافت نشد }
+              schema: { $ref: '#/components/schemas/CityCatalog' }
+        '404':
+          description: کد استان در کاتالوگ وجود ندارد
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
   /api/v2/auth/login:
     post:
       tags: [Authentication]
@@ -723,6 +726,24 @@ paths:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /api/v2/subscribers/summary:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Subscribers]
+      summary: آمار تجمیعی مشترکین در محدودهٔ دسترسی
+      description: آمار مستقل از فیلترها و صفحه‌بندی جدول؛ آرشیوشده‌ها فقط در archived شمرده می‌شوند. محدودهٔ Tenant و واحد بهره‌برداری کاربر جاری رعایت می‌شود.
+      responses:
+        '200':
+          description: آمار مشترکین
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubscriberSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v2/subscribers:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -745,19 +766,13 @@ paths:
           in: query
           style: form
           explode: true
-          description: فیلتر چندانتخابی استان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
-          schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
-        - name: counties
-          in: query
-          style: form
-          explode: true
-          description: فیلتر چندانتخابی شهرستان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
+          description: فیلتر چندانتخابی با نام مرجع استان؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
           schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
         - name: cities
           in: query
           style: form
           explode: true
-          description: فیلتر چندانتخابی شهر؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
+          description: فیلتر چندانتخابی با نام مرجع شهر؛ هر مقدار به‌صورت پارامتر تکراری ارسال شود.
           schema: { type: array, maxItems: 50, items: { type: string, maxLength: 100 } }
         - name: nationalIds
           in: query
@@ -787,12 +802,11 @@ paths:
           schema: { type: integer, minimum: 0, default: 0 }
         - name: province
           in: query
-          schema: { type: string, maxLength: 100 }
-        - name: county
-          in: query
+          description: نام مرجع استان از GET /api/v2/locations/provinces
           schema: { type: string, maxLength: 100 }
         - name: city
           in: query
+          description: نام مرجع شهر از GET /api/v2/locations/provinces/{provinceCode}/cities
           schema: { type: string, maxLength: 100 }
         - name: operatingUnitId
           in: query
@@ -810,7 +824,7 @@ paths:
           schema: { type: string, enum: [active, archived, all], default: active }
         - name: sortBy
           in: query
-          schema: { type: string, enum: [name, nationalId, identityNumber, province, county, city, createdAt, landline, landlinePhone, mobile, mobilePhone, messenger, messagingPlatform, address, subscriptions, accountNumber, meters, meterSerialNumber], default: name }
+          schema: { type: string, enum: [name, nationalId, identityNumber, province, city, createdAt, landline, landlinePhone, mobile, mobilePhone, messenger, messagingPlatform, address, subscriptions, accountNumber, meters, meterSerialNumber], default: name }
         - name: sortDirection
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
@@ -1128,6 +1142,30 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/ProblemDetails' }
+  /api/v2/operating-units/summary:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [OperatingUnits]
+      summary: آمار تجمیعی مناطق بهره‌برداری در محدودهٔ دسترسی
+      description: تعداد واحدهای فعال و کنتورهای غیرآرشیوی در محدودهٔ کاربر؛ مستقل از فیلترها و صفحه‌بندی فهرست. کنتور پایدار دارای LastSeenAt در بازهٔ آستانه است و این به معنی اتصال زنده نیست.
+      responses:
+        '200':
+          description: آمار مناطق بهره‌برداری
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OperatingUnitSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '500':
+          description: تنظیم مشترک Dashboard:RecentlySeenWithinMinutes در سرور پیکربندی نشده یا نامعتبر است.
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/ProblemDetails' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v2/operating-units:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -1146,9 +1184,6 @@ paths:
           in: query
           schema: { type: string, maxLength: 200 }
         - name: province
-          in: query
-          schema: { type: string, maxLength: 100 }
-        - name: county
           in: query
           schema: { type: string, maxLength: 100 }
         - name: city
@@ -1184,9 +1219,6 @@ paths:
         - name: sortOrder
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
-        - name: recentWithinMinutes
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
           description: صفحهٔ واحدهای ریشه یا فرزندان والد انتخاب‌شده به همراه شمار مستقیم کنتورها
@@ -1440,7 +1472,7 @@ paths:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
       operationId: getDashboard
-      description: تعداد meterهای محدوده، شمار وضعیت‌های اتصال بر اساس lastSeenAt و آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. stableConnectionMeters برابر اخیراً دیده‌شده‌ها است؛ unstableConnectionMeters آخرین مشاهدهٔ قدیمی‌تر از آستانه و unknownConnectionMeters فاقد lastSeenAt است. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. این شاخص‌ها اتصال TCP فعال یا کیفیت ارتباط را تضمین نمی‌کنند. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
+      description: تعداد meterهای محدوده، شمار وضعیت‌های اتصال بر اساس lastSeenAt و آستانهٔ تنظیم مشترک سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانه فقط از تنظیم مشترک سرور Dashboard:RecentlySeenWithinMinutes خوانده می‌شود؛ stableConnectionMeters برابر اخیراً دیده‌شده‌ها است؛ unstableConnectionMeters آخرین مشاهدهٔ قدیمی‌تر از آستانه و unknownConnectionMeters فاقد lastSeenAt است. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. این شاخص‌ها اتصال TCP فعال یا کیفیت ارتباط را تضمین نمی‌کنند. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
       parameters:
         - name: from
           in: query
@@ -1456,10 +1488,6 @@ paths:
           in: query
           required: true
           schema: { type: string, enum: [hourly, daily, monthly] }
-        - name: recentWithinMinutes
-          in: query
-          description: در صورت حذف، مقدار Dashboard:RecentlySeenWithinMinutes از تنظیمات سرور به کار می‌رود.
-          schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: operatingUnitId
           in: query
           description: شناسهٔ منطقهٔ انتخاب‌شده؛ داده‌های فرزندان قابل‌دسترسی آن نیز تجمیع می‌شوند.
@@ -1510,6 +1538,25 @@ paths:
                 type: array
                 items: { $ref: '#/components/schemas/CommunicationModule' }
         '401': { $ref: '#/components/responses/Unauthorized' }
+  /api/v2/meters/summary:
+    parameters:
+      - $ref: '#/components/parameters/TenantContext'
+      - $ref: '#/components/parameters/OperatingUnitContext'
+    get:
+      tags: [Meters]
+      summary: آمار تجمیعی کنتورها در محدودهٔ دسترسی
+      description: آمار مستقل از فیلترها و صفحه‌بندی جدول؛ فقط کنتورهای غیرآرشیوی در محدودهٔ کاربر شمرده می‌شوند. پایدار/ناپایدار براساس LastSeenAt و تنظیم مشترک Dashboard:RecentlySeenWithinMinutes سرور است؛ unknown آخرین مشاهدهٔ ثبت‌نشده را نشان می‌دهد. withAlerts تعداد کنتورهایی است که حداقل یک پرچم هشدار فعال دارند.
+      responses:
+        '200':
+          description: آمار کنتورها
+          headers:
+            Cache-Control: { schema: { type: string, enum: [no-store] } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MeterSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /api/v2/meters:
     parameters:
       - $ref: '#/components/parameters/TenantContext'
@@ -1604,15 +1651,11 @@ paths:
           schema: { type: string, enum: [active, archived, all], default: active }
         - name: recentlySeen
           in: query
-          description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
+          description: بر اساس LastSeenAt و آستانهٔ مشترک Dashboard:RecentlySeenWithinMinutes سرور؛ به معنی اتصال TCP زنده نیست.
           schema: { type: boolean }
-        - name: recentWithinMinutes
-          in: query
-          description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
-          schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: connectionStatuses
           in: query
-          description: فیلتر چندانتخابی وضعیت اتصال بر پایهٔ lastSeenAt؛ مقادیر stable و unstable به آستانهٔ صریح یا تنظیم‌شده نیاز دارند. unknown در نبود آستانه همهٔ موارد را شامل می‌شود.
+          description: فیلتر چندانتخابی وضعیت اتصال بر پایهٔ lastSeenAt؛ مقادیر stable و unstable از تنظیم مشترک Dashboard:RecentlySeenWithinMinutes سرور استفاده می‌کنند؛ کلاینت آستانه را ارسال نمی‌کند. unknown در نبود آستانه همهٔ موارد را شامل می‌شود.
           schema:
             type: array
             maxItems: 3
@@ -1681,11 +1724,6 @@ paths:
       tags: [Meters]
       summary: جزئیات پایهٔ کنتور
       operationId: getMeter
-      parameters:
-        - name: recentWithinMinutes
-          in: query
-          description: آستانهٔ اتصال اخیر؛ در صورت حذف، Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. اگر هیچ‌کدام تنظیم نشده باشد connectionStatus برابر unknown است.
-          schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
           description: جزئیات پایه و انتساب کنتور
@@ -2274,6 +2312,16 @@ components:
       in: header
       name: X-Api-Key
   parameters:
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Offset:
+      name: offset
+      in: query
+      required: false
+      schema: { type: integer, minimum: 0, default: 0 }
     TenantContext:
       name: X-Tenant-Code
       in: header
@@ -2321,13 +2369,13 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/AdministrativeDivision' }
-    CountyCatalog:
+    CityCatalog:
       type: object
       required: [version, provinceCode, provinceName, items]
       properties:
         version: { type: string, example: '1404' }
-        provinceCode: { type: string, pattern: '^[0-9]{2}$' }
-        provinceName: { type: string }
+        provinceCode: { type: string, example: '23' }
+        provinceName: { type: string, example: تهران }
         items:
           type: array
           items: { $ref: '#/components/schemas/AdministrativeDivision' }
@@ -2381,9 +2429,8 @@ components:
         fullName: { type: string, nullable: true, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, nullable: true, maxLength: 100, description: شهرستان؛ در صورت ارسال باید عضو استان باشد }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         expiresAt: { type: string, format: date-time }
         tenant:
@@ -2413,6 +2460,14 @@ components:
         code: { type: string }
         name: { type: string }
         parentId: { type: integer, format: int64, nullable: true }
+    OperatingUnitSummary:
+      type: object
+      required: [operatingUnitCount, meterCount, stableConnectionMeterCount, recentWithinMinutes]
+      properties:
+        operatingUnitCount: { type: integer, minimum: 0, description: تعداد واحدهای فعال در scope }
+        meterCount: { type: integer, minimum: 0, description: تعداد کنتورهای غیرآرشیوی در scope }
+        stableConnectionMeterCount: { type: integer, minimum: 0, description: کنتورهای دارای LastSeenAt در آستانه؛ معادل اتصال زنده نیست }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080 }
     OperatingUnit:
       type: object
       required: [id, tenantId, name, createdAt, updatedAt]
@@ -2423,9 +2478,8 @@ components:
         parentId: { type: integer, format: int64, nullable: true }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         contactUserId: { type: integer, format: int64, nullable: true }
         contactUserName: { type: string, nullable: true }
         contactUserMobilePhone: { type: string, nullable: true, maxLength: 32 }
@@ -2446,9 +2500,8 @@ components:
         tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
     UpdateOperatingUnit:
@@ -2459,9 +2512,8 @@ components:
         parentId: { type: integer, format: int64, nullable: true }
         officeAddress: { type: string, nullable: true, maxLength: 512 }
         phone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         contactUserId: { type: integer, format: int64, nullable: true }
         boundaryGeoJson: { type: string, nullable: true, maxLength: 131072 }
     Subscriber:
@@ -2476,9 +2528,8 @@ components:
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
-        province: { type: string, nullable: true }
-        county: { type: string, nullable: true }
-        city: { type: string, nullable: true }
+        province: { type: string, nullable: true, description: نام مرجع استان از GET /api/v2/locations/provinces }
+        city: { type: string, nullable: true, description: نام مرجع شهر در همان استان }
         address: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         subscriptions:
@@ -2496,9 +2547,8 @@ components:
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
-        province: { type: string, nullable: true }
-        county: { type: string, nullable: true }
-        city: { type: string, nullable: true }
+        province: { type: string, nullable: true, description: نام مرجع استان از GET /api/v2/locations/provinces }
+        city: { type: string, nullable: true, description: نام مرجع شهر در همان استان }
         address: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
     CreateSubscriber:
@@ -2512,9 +2562,8 @@ components:
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
         messagingPlatform: { type: string, nullable: true, maxLength: 64 }
         messagingEnabled: { type: boolean }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         tenantCode: { type: string, nullable: true, description: برای مدیر سیستم الزامی است }
         operatingUnitId: { type: integer, format: int64, nullable: true }
@@ -2533,9 +2582,8 @@ components:
         mobilePhone: { type: string, nullable: true, maxLength: 32, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
         messagingPlatform: { type: string, nullable: true, maxLength: 64, description: در PUT حذف فیلد بدون تغییر می‌ماند؛ مقدار خالی آن را پاک می‌کند }
         messagingEnabled: { type: boolean }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitId: { type: integer, format: int64, nullable: true }
     SubscriptionInput:
@@ -2599,9 +2647,8 @@ components:
         fullName: { type: string, nullable: true, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean }
         isPendingReview: { type: boolean }
@@ -2628,9 +2675,8 @@ components:
         fullName: { type: string, minLength: 1, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         isActive: { type: boolean, default: true }
         operatingUnitIds:
@@ -2650,9 +2696,8 @@ components:
         fullName: { type: string, nullable: true, maxLength: 200 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
         mobilePhone: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
         operatingUnitIds:
           type: array
@@ -2666,7 +2711,7 @@ components:
       required: [username, password, fullName, mobilePhone, tenantCode]
       properties:
         username: { type: string, minLength: 6, maxLength: 20, pattern: '^[A-Za-z0-9._@+-]+$' }
-        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
         fullName: { type: string, minLength: 1, maxLength: 200 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         tenantCode: { type: string, minLength: 1 }
@@ -2683,7 +2728,7 @@ components:
       type: object
       required: [password]
       properties:
-        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
+        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
     RoleDefinition:
       type: object
       required: [id, code, name, isProtected, permissions]
@@ -2709,7 +2754,7 @@ components:
       required: [newPassword]
       properties:
         currentPassword: { type: string, format: password, description: برای ورود عادی الزامی است؛ هنگام تغییر اجباری گذرواژهٔ اولیه لازم نیست }
-        newPassword: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        newPassword: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
     Meter:
       type: object
       required: [id, serialNumber, status, hasPendingCommands, connectionStatus, isArchived, model]
@@ -2728,7 +2773,7 @@ components:
         operatingUnitName: { type: string, nullable: true }
         recentlySeen: { type: boolean, nullable: true, description: null when no threshold was requested; this does not prove a live TCP session }
         connectionStatus: { type: string, enum: [stable, unstable, unknown], description: stable when lastSeenAt is within recentWithinMinutes; unstable when it is older; unknown when lastSeenAt or the effective threshold is unavailable. This is a last-seen classification, not live TCP connectivity or link quality. }
-        recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080, description: Effective connection threshold from query or Dashboard:RecentlySeenWithinMinutes; null when not configured. }
+        recentWithinMinutes: { type: integer, nullable: true, minimum: 1, maximum: 10080, description: Effective connection threshold from Dashboard:RecentlySeenWithinMinutes; null when server setting is not configured. }
         positiveCumulative: { type: number, nullable: true, description: مترمکعب }
         reverseCumulative: { type: number, nullable: true, description: مترمکعب }
         instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
@@ -2738,7 +2783,7 @@ components:
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }
         communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: اختیاری؛ اگر ارسال شود باید فقط رقم باشد }
         simPhoneNumber: { type: string, nullable: true, maxLength: 32, description: شمارهٔ تلفن سیم‌کارت؛ مستقل از ICCID }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد؛ واحد مترمکعب بر ساعت }
@@ -2746,11 +2791,12 @@ components:
         model: { $ref: '#/components/schemas/DeviceModel' }
     CommunicationModule:
       type: object
-      required: [code, name, requiresSimIccid]
+      required: [code, name, requiresSimIccid, requiresSimPhoneNumber]
       properties:
         code: { type: string, enum: [2g, 4g, nb-iot] }
         name: { type: string }
-        requiresSimIccid: { type: boolean }
+        requiresSimIccid: { type: boolean, deprecated: true, description: همیشه false است؛ برای الزام شمارهٔ تلفن از requiresSimPhoneNumber استفاده کنید }
+        requiresSimPhoneNumber: { type: boolean, description: برای ماژول‌های سیم‌کارتی پشتیبانی‌شده true است }
     DeviceModel:
       type: object
       required: [code, name, technologyCode, protocolProfileCode, isProtocolSupported, capabilities]
@@ -2764,6 +2810,16 @@ components:
           type: array
           description: شناسه‌های قابلیت ثبت‌شدهٔ مدل؛ برای فرمان‌ها قالب `command.{read|write|record}.0xNNNN` دارد و فرمان فقط در صورت وجود capability همان مدل پذیرفته می‌شود.
           items: { type: string, maxLength: 100 }
+    MeterSummary:
+      type: object
+      required: [total, stableConnection, unstableConnection, unknownConnection, withAlerts, recentWithinMinutes]
+      properties:
+        total: { type: integer, minimum: 0, description: تعداد کنتورهای غیرآرشیوی در scope }
+        stableConnection: { type: integer, minimum: 0, description: کنتورهای دارای آخرین مشاهده درون آستانه }
+        unstableConnection: { type: integer, minimum: 0, description: کنتورهای دارای آخرین مشاهده قدیمی‌تر از آستانه }
+        unknownConnection: { type: integer, minimum: 0, description: کنتورهای فاقد زمان آخرین مشاهده }
+        withAlerts: { type: integer, minimum: 0, description: تعداد کنتورهای دارای حداقل یک پرچم هشدار فعال }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080 }
     MeterPage:
       type: object
       required: [items, total, limit, offset]
@@ -2776,26 +2832,26 @@ components:
         offset: { type: integer, minimum: 0 }
     CreateMeter:
       type: object
-      required: [serialNumber, communicationModuleCode]
+      required: [serialNumber, communicationModuleCode, simPhoneNumber]
       properties:
         serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
         communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
-        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: اختیاری؛ اگر ارسال شود باید فقط رقم باشد }
+        simPhoneNumber: { type: string, minLength: 1, maxLength: 32, pattern: '^\+?[0-9]+$', description: برای ماژول‌های سیم‌کارتی الزامی است }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     UpdateMeter:
       type: object
-      required: [modelCode, status, communicationModuleCode]
+      required: [modelCode, status, communicationModuleCode, simPhoneNumber]
       properties:
         modelCode: { type: string, maxLength: 64, description: باید مدل الکترومغناطیسی پشتیبانی‌شده باشد }
         status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
         communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
-        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simPhoneNumber: { type: string, minLength: 1, maxLength: 32, pattern: '^\+?[0-9]+$', description: برای ماژول‌های سیم‌کارتی الزامی است }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     MeterAssignment:
@@ -2899,6 +2955,14 @@ components:
           required: [items]
           properties:
             items: { type: array, items: { $ref: '#/components/schemas/ApiUser' } }
+    SubscriberSummary:
+      type: object
+      required: [active, inactive, archived, total]
+      properties:
+        active: { type: integer, minimum: 0, description: مشترک فعال و غیرآرشیوی }
+        inactive: { type: integer, minimum: 0, description: مشترک غیرفعال و غیرآرشیوی }
+        archived: { type: integer, minimum: 0, description: همهٔ مشترکین آرشیوشده، مستقل از وضعیت فعال }
+        total: { type: integer, minimum: 0, description: مجموع سه دستهٔ بالا }
     SubscriberPage:
       allOf:
         - $ref: '#/components/schemas/PageMetadata'
@@ -2955,7 +3019,7 @@ components:
         stableConnectionMeters: { type: integer, minimum: 0, description: Same time-window count as recentlySeenMeters; based on LastSeenAt, not live TCP connectivity }
         unstableConnectionMeters: { type: integer, minimum: 0, description: Meters with LastSeenAt older than the effective threshold }
         unknownConnectionMeters: { type: integer, minimum: 0, description: Meters with no LastSeenAt }
-        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from server setting Dashboard:RecentlySeenWithinMinutes }
         activeAlarmCount: { type: integer, minimum: 0, description: Sum of currently active B070 alarm flags for in-scope meters }
         granularity: { type: string, enum: [hourly, daily, monthly] }
         from: { type: string, format: date-time }
@@ -3005,13 +3069,14 @@ components:
         operatingUnitId: { type: integer, format: int64, nullable: true }
     UserSummary:
       type: object
-      required: [active, inactive, pendingReview, archived, total]
+      required: [active, inactive, pendingReview, archived, total, nonArchivedTotal]
       properties:
         active: { type: integer, minimum: 0, description: کاربر فعال، تأییدشده و آرشیونشده }
         inactive: { type: integer, minimum: 0, description: کاربر غیرفعال، تأییدشده و آرشیونشده }
         pendingReview: { type: integer, minimum: 0, description: کاربر منتظر بررسی و آرشیونشده }
         archived: { type: integer, minimum: 0, description: همهٔ کاربران آرشیوشده، مستقل از وضعیت فعال یا منتظر بررسی }
-        total: { type: integer, minimum: 0, description: مجموع چهار دستهٔ بدون هم‌پوشانی }
+        total: { type: integer, minimum: 0, description: مجموع چهار دستهٔ بدون هم‌پوشانی شامل آرشیوی‌ها }
+        nonArchivedTotal: { type: integer, minimum: 0, description: مجموع کاربران فعال، غیرفعال و منتظر بررسی؛ بدون آرشیوی‌ها }
     MeterMapPoint:
       type: object
       required: [serialNumber, latitude, longitude, hasAlert]
@@ -3201,9 +3266,8 @@ components:
         fullName: { type: string, minLength: 1, maxLength: 200 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         nationalId: { type: string, nullable: true, maxLength: 32 }
-        province: { type: string, nullable: true, maxLength: 100 }
-        county: { type: string, maxLength: 100, nullable: true }
-        city: { type: string, nullable: true, maxLength: 100 }
+        province: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست GET /api/v2/locations/provinces باشد }
+        city: { type: string, nullable: true, maxLength: 100, description: نام باید از فهرست شهرهای استان انتخاب‌شده باشد }
         address: { type: string, nullable: true, maxLength: 1024 }
     PatchOwnProfile:
       type: object
@@ -3212,9 +3276,8 @@ components:
         fullName: { type: string, minLength: 1, maxLength: 200, nullable: true }
         nationalId: { type: string, maxLength: 32, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
         mobilePhone: { type: string, maxLength: 32, nullable: true, description: تغییر شماره تا تأیید کد رد می‌شود }
-        province: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
-        county: { type: string, maxLength: 100, nullable: true, description: شهرستان؛ در صورت ارسال باید عضو استان باشد }
-        city: { type: string, maxLength: 100, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
+        province: { type: string, maxLength: 100, nullable: true, description: نام مرجع استان؛ رشتهٔ خالی برای پاک‌کردن مقدار و null نادیده گرفته می‌شود }
+        city: { type: string, maxLength: 100, nullable: true, description: نام مرجع شهر در استان؛ رشتهٔ خالی برای پاک‌کردن مقدار و null نادیده گرفته می‌شود }
         address: { type: string, maxLength: 1024, nullable: true, description: رشتهٔ خالی برای پاک‌کردن مقدار؛ null نادیده گرفته می‌شود }
     SmartCommandRequest:
       type: object

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Data/iran-administrative-divisions-1404.json" LogicalName="WorkerService.Api.iran-administrative-divisions-1404.json" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.10" />
+    <PackageReference Include="NodaTime" Version="3.3.3" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\WaterMeterServer.Application\WaterMeterServer.Application.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.Configuration\WaterMeterServer.Configuration.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.Domain\WaterMeterServer.Domain.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.Infrastructure\WaterMeterServer.Infrastructure.csproj" />
+    <ProjectReference Include="..\WaterMeterServer.Protocol\WaterMeterServer.Protocol.csproj" />
+  </ItemGroup>
+</Project>

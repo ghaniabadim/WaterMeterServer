@@ -99,6 +99,28 @@ public sealed class SubscriberMeterSearchApiTests
             Assert.Contains(serial, detailSubscription.GetProperty("meterSerialNumbers")
                 .EnumerateArray().Select(value => value.GetString()!));
 
+            using var subscriberSummaryResponse = await client.GetAsync("/api/v2/subscribers/summary");
+            Assert.Equal(HttpStatusCode.OK, subscriberSummaryResponse.StatusCode);
+            Assert.Equal("no-store", subscriberSummaryResponse.Headers.CacheControl?.ToString());
+            using var subscriberSummary = JsonDocument.Parse(
+                await subscriberSummaryResponse.Content.ReadAsStringAsync());
+            Assert.Equal(1, subscriberSummary.RootElement.GetProperty("active").GetInt32());
+            Assert.Equal(0, subscriberSummary.RootElement.GetProperty("inactive").GetInt32());
+            Assert.Equal(0, subscriberSummary.RootElement.GetProperty("archived").GetInt32());
+            Assert.Equal(1, subscriberSummary.RootElement.GetProperty("total").GetInt32());
+
+            using var meterSummaryResponse = await client.GetAsync(
+                "/api/v2/meters/summary");
+            Assert.Equal(HttpStatusCode.OK, meterSummaryResponse.StatusCode);
+            Assert.Equal("no-store", meterSummaryResponse.Headers.CacheControl?.ToString());
+            using var meterSummary = JsonDocument.Parse(await meterSummaryResponse.Content.ReadAsStringAsync());
+            Assert.Equal(1, meterSummary.RootElement.GetProperty("total").GetInt32());
+            Assert.Equal(0, meterSummary.RootElement.GetProperty("stableConnection").GetInt32());
+            Assert.Equal(0, meterSummary.RootElement.GetProperty("unstableConnection").GetInt32());
+            Assert.Equal(1, meterSummary.RootElement.GetProperty("unknownConnection").GetInt32());
+            Assert.Equal(0, meterSummary.RootElement.GetProperty("withAlerts").GetInt32());
+            Assert.Equal(45, meterSummary.RootElement.GetProperty("recentWithinMinutes").GetInt32());
+
             using var filtered = await client.GetAsync(
                 $"/api/v2/subscribers?operatingUnitIds={unitId}&provinces={Uri.EscapeDataString("تهران")}" +
                 $"&cities={Uri.EscapeDataString("تهران")}&sortBy=createdAt&sortDirection=desc");

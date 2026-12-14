@@ -11,6 +11,8 @@
 
 محیط تست فعلی HTTP است. برای استفادهٔ بیرونی واقعی، فرانت‌اند و API باید پشت HTTPS قرار بگیرند. کلیدهای ثابت `X-Api-Key` مخصوص سرویس‌های مورد اعتماد سمت سرورند و نباید در کد مرورگر قرار بگیرند.
 
+این قرارداد، وضعیت API در سورس و بستهٔ کاندید مورخ ۲۸ نوامبر ۲۰۲۶ را توصیف می‌کند. تغییر الزام `simPhoneNumber` و اختیاری‌شدن `communicationIccid` در image کاندید ساخته شده، اما هنوز روی VPS فعال نشده است؛ نسخهٔ فعال VPS همچنان نسخهٔ قبلی است. این قرارداد را برای پیاده‌سازی محلی/آماده‌سازی فرانت استفاده کنید و تا اعلام استقرار، فرض نکنید محیط VPS این تغییر را اجرا می‌کند. برای توسعهٔ محلی از `localhost:5080` استفاده کنید.
+
 ## ورود و نشست
 
 1. `POST /api/v2/auth/login` با بدنهٔ `{ "identifier": "...", "password": "..." }` فراخوانی شود؛ `identifier` نام کاربری، کد ملی یا شمارهٔ همراه ثبت‌شده است. برای سازگاری، `username` قدیمی نیز پذیرفته می‌شود. ارقام فارسی و عربی در کد ملی/تلفن به رقم لاتین تبدیل می‌شوند؛ شماره باید با مقدار ثبت‌شده یکسان باشد.
@@ -22,7 +24,7 @@
 
 ورود حداکثر ۱۰ تلاش در پنجرهٔ ۵ دقیقه‌ای می‌پذیرد؛ در عبور از حد، `429` برمی‌گردد. توکن، opaque است؛ نقش و مجوز را از مقدار ثابت سمت مرورگر استنتاج نکنید و پاسخ `/auth/me` و وضعیت HTTP را ملاک قرار دهید.
 
-رمز تازهٔ حساب در ثبت‌نام، reset مدیریتی و تغییر رمز باید ۸ تا ۲۵۶ نویسه و شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد. `GET /auth/me` مقدار `mustChangePassword` را می‌دهد و تا تغییر رمز موقت، APIهای محافظت‌شده بسته می‌مانند. هنگام ساخت مدیریتی کاربر، Backend رمز موقت تصادفی می‌سازد و فقط یک‌بار در پاسخ `POST /users` با فیلد `initialPassword` برمی‌گرداند؛ فرانت آن را فقط همان لحظه به مدیر نشان دهد، در log یا storage ننویسد و برای تحویل امن به کاربر ارائه کند. پاسخ‌های فهرست و بعدی این فیلد را برنمی‌گردانند. انتقال این پاسخ باید روی HTTPS باشد. reset مدیریتی از رمز ارسالی مدیر استفاده می‌کند. تغییر اجباری رمز در ورود نخست `currentPassword` نمی‌خواهد؛ جریان عادی تغییر رمز آن را می‌خواهد. حداقل رمز bootstrap در تنظیمات استقرار جداست و ۱۲ نویسه است. تغییر شمارهٔ همراه در `PUT /auth/profile` تا پیکربندی ارائه‌دهندهٔ پیامک با `409 mobile_verification_required` رد می‌شود؛ endpoint ارسال یا تأیید کد فعلاً وجود ندارد.
+رمز تازهٔ حساب در ثبت‌نام، reset مدیریتی و تغییر رمز باید ۱۲ تا ۲۵۶ نویسه و شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد. `GET /auth/me` مقدار `mustChangePassword` را می‌دهد و تا تغییر رمز موقت، APIهای محافظت‌شده بسته می‌مانند. هنگام ساخت مدیریتی کاربر، Backend رمز موقت تصادفی می‌سازد و فقط یک‌بار در پاسخ `POST /users` با فیلد `initialPassword` برمی‌گرداند؛ فرانت آن را فقط همان لحظه به مدیر نشان دهد، در log یا storage ننویسد و برای تحویل امن به کاربر ارائه کند. پاسخ‌های فهرست و بعدی این فیلد را برنمی‌گردانند. انتقال این پاسخ باید روی HTTPS باشد. reset مدیریتی از رمز ارسالی مدیر استفاده می‌کند. تغییر اجباری رمز در ورود نخست `currentPassword` نمی‌خواهد؛ جریان عادی تغییر رمز آن را می‌خواهد. حداقل رمز bootstrap در تنظیمات استقرار جداست و ۱۲ نویسه است. تغییر شمارهٔ همراه در `PUT /auth/profile` تا پیکربندی ارائه‌دهندهٔ پیامک با `409 mobile_verification_required` رد می‌شود؛ endpoint ارسال یا تأیید کد فعلاً وجود ندارد.
 
 ## نقش‌ها و محدوده
 
@@ -71,26 +73,30 @@
 
 `GET /api/v2/users` فیلترهای چندانتخابی `roles`، `tenantCodes` و `operatingUnitIds` را با query parameter تکراری می‌پذیرد؛ برای نمونه `?roles=technician&roles=manager-l1&tenantCodes=tenant-a&operatingUnitIds=12`. همهٔ مقادیر باید در محدودهٔ مدیریت کاربر باشند؛ مقدار خارج از محدوده `403` می‌دهد. `search` نام، نام کاربری، شناسهٔ ملی و تلفن همراه را جست‌وجو می‌کند. مرتب‌سازی server-side با `sortBy=username|fullName|name|nationalId|identityNumber|role|createdAt|isActive|active|mobilePhone|phone|organization|organizations` و `sortDirection=asc|desc` است. `archiveState=active|archived|all` وضعیت آرشیو را تعیین می‌کند؛ برای سازگاری پارامتر قدیمی `archived` نیز حفظ شده است.
 
-`GET /api/v2/users/summary` همان مجوز `users.manage` و scope tenant/واحد مجاز فهرست کاربران را رعایت می‌کند. این endpoint فیلترهای جدول را نمی‌پذیرد و آمار را فقط با scope و وضعیت آرشیو می‌سازد: `active` کاربر فعال و تأییدشدهٔ آرشیونشده، `inactive` کاربر غیرفعال و تأییدشدهٔ آرشیونشده، `pendingReview` کاربر منتظر بررسی و آرشیونشده، و `archived` همهٔ کاربران آرشیوشده مستقل از وضعیت دیگر است. دسته‌ها هم‌پوشانی ندارند و `total` جمع آن‌هاست. پاسخ `Cache-Control: no-store` دارد.
+`GET /api/v2/users/summary` همان مجوز `users.manage` و scope tenant/واحد مجاز فهرست کاربران را رعایت می‌کند. این endpoint فیلترهای جدول را نمی‌پذیرد و آمار را فقط با scope و وضعیت آرشیو می‌سازد: `active` کاربر فعال و تأییدشدهٔ آرشیونشده، `inactive` کاربر غیرفعال و تأییدشدهٔ آرشیونشده، `pendingReview` کاربر منتظر بررسی و آرشیونشده، و `archived` همهٔ کاربران آرشیوشده مستقل از وضعیت دیگر است. دسته‌ها هم‌پوشانی ندارند؛ `total` جمع هر چهار دسته و `nonArchivedTotal` جمع سه دستهٔ غیرآرشیوی است. پاسخ `Cache-Control: no-store` دارد.
 
 ### مشترکان و مناطق بهره‌برداری
 
-برای ورودی‌های مکانی از `GET /api/v2/locations/provinces` استان‌ها را بگیرید و سپس با `GET /api/v2/locations/provinces/{provinceCode}/counties` شهرستان‌های همان استان را دریافت کنید. کاتالوگ عمومی و قابل cache تا ۲۴ ساعت است و نسخهٔ آن در پاسخ `version` و هدر `X-Location-Catalog-Version` (فعلاً `1404`) اعلام می‌شود. در مدل‌های کاربر، مشترک و منطقه، `province`، `county` و `city` فیلدهای جدا هستند؛ مقدار `county` باید به استان انتخاب‌شده تعلق داشته باشد. `city` همچنان جداگانه نگهداری می‌شود و فعلاً متن آزاد است.
+برای فهرست استان‌ها از `GET /api/v2/locations/provinces` استفاده کنید؛ کاتالوگ عمومی و قابل cache تا ۲۴ ساعت است و نسخهٔ آن در پاسخ `version` و هدر `X-Location-Catalog-Version` اعلام می‌شود. شهرستان در API ارائه نمی‌شود و هیچ endpoint یا فیلد `county` وجود ندارد. `province` و `city` جدا هستند و شهر فعلاً متن آزاد است.
 
 - `GET|POST /api/v2/subscribers`
+- `GET /api/v2/subscribers/summary` — شمار مشترکین فعال، غیرفعال و آرشیوی در scope فعال؛ مستقل از فیلترهای جدول؛ پاسخ `Cache-Control: no-store` دارد.
 - `GET|PUT|DELETE /api/v2/subscribers/{id}`
 - `POST /api/v2/subscribers/{id}/subscriptions`
 - `PUT|DELETE /api/v2/subscribers/{id}/subscriptions/{subscriptionId}`
 
 در `GET /api/v2/subscribers`، `search` نام، کد ملی، تلفن‌ها، نوع پیام‌رسان، شمارهٔ اشتراک و سریال کنتور متصل را جست‌وجو می‌کند. هر مورد `subscriptions` فیلد `meterSerialNumbers` دارد که شماره‌سریال کنتورهای غیرآرشیوشدهٔ متصل را برمی‌گرداند؛ همین رابطه در `GET /api/v2/subscribers/{id}` نیز موجود است. فیلترهای چندانتخابی `operatingUnitIds`، `provinces`، `cities`، `nationalIds`، `names`، `messagingPlatforms` و `meterSerialNumbers` به‌صورت query parameter تکراری فرستاده می‌شوند. مرتب‌سازی صفحه‌بندی‌شده با `sortBy=name|nationalId|identityNumber|province|city|createdAt|landline|mobile|messenger|address|subscriptions|meters` و `sortDirection=asc|desc` انجام می‌شود. `archiveState=active|archived|all` آرشیو مشترک و اشتراک‌های تودرتو را کنترل می‌کند. شناسه‌های واحد باید در محدودهٔ دسترسی کاربر باشند.
 
+برای کارت‌های صفحهٔ مشترکین، `GET /api/v2/subscribers/summary` را جداگانه فراخوانی کنید. شمارش به فیلترهای جست‌وجو، مرتب‌سازی و صفحه‌بندی جدول وابسته نیست و فقط Tenant/واحدهای مجاز و context فعال را رعایت می‌کند. `active` یعنی مشترک غیرآرشیوی با دست‌کم یک اشتراک فعال و غیرآرشیوی؛ `inactive` یعنی مشترک غیرآرشیوی بدون اشتراک فعال غیرآرشیوی؛ `archived` شامل همهٔ مشترکین آرشیوی مستقل از اشتراک است؛ `total` جمع این دسته‌هاست.
+
 جریان ساخت مطابق تصمیم محصول: `POST /api/v2/subscribers` مشخصات مشترک و آرایهٔ `subscriptions` شامل `accountNumber`, `isActive` و `operatingUnitId` را یکجا ثبت می‌کند. پس از ساخت کنتور، `PUT /api/v2/meters/{serialNumber}/assignment` با `subscriptionId` برگشتی از پاسخ، کنتور را متصل می‌کند. شماره‌سریال‌های متصل در پاسخ جزئیات/فهرست مشترک بعدی نمایش داده می‌شوند؛ در پاسخ اولیه هنوز کنتوری وصل نیست.
+- `GET /api/v2/operating-units/summary` — کارت‌های صفحهٔ مناطق بهره‌برداری را با `operatingUnitCount`, `meterCount` و `stableConnectionMeterCount` برمی‌گرداند؛ مستقل از فیلتر و صفحه‌بندی جدول، محدود به tenant/واحدهای مجاز و دارای `Cache-Control: no-store` است. آستانه فقط از تنظیم مشترک سرور `Dashboard:RecentlySeenWithinMinutes` خوانده می‌شود؛ فرانت آن را ارسال نمی‌کند و پاسخ مقدار مؤثر را برمی‌گرداند. `stableConnectionMeterCount` بر پایهٔ `LastSeenAt` است و به معنی اتصال TCP زنده نیست.
 - `GET|POST /api/v2/operating-units` — GET صفحه‌بندی‌شده با `limit`, `offset`, و `total`; `parentId` ریشه‌ها یا فرزندان یک والد را می‌گیرد تا Tree Grid هر سطح را جداگانه واکشی کند. فیلتر شمار فرزندان و کنتورها با `minimumChildCount`, `maximumChildCount`, `minimumMeterCount`, `maximumMeterCount` و مرتب‌سازی فرزند با `sortBy=children` پشتیبانی می‌شود. پاسخ شامل `childCount`, `meterCount` و اطلاعات رابط انتخاب‌شده از کاربر (`contactUserName`, `contactUserMobilePhone`) است. `archiveState=active|archived|all` برای فهرست آرشیو فقط در دسترسی مدیر سامانه قابل استفاده است.
 - `GET|PUT|DELETE /api/v2/operating-units/{id}`
 
 ### داشبورد، مدل و کنتورها
 
-- `GET /api/v2/dashboard?from=...&to=...&granularity=hourly|daily|monthly&recentWithinMinutes=...`
+- `GET /api/v2/dashboard?from=...&to=...&granularity=hourly|daily|monthly`
 - `GET /api/v2/dashboard/map?operatingUnitId=...&south=...&west=...&north=...&east=...` — نقاط نصب صفحه‌بندی‌شده برای نقشه، همراه نام مشترک/اشتراک، منطقه و وجود هشدار فعال؛ حداکثر ۵۰۰۰ نقطه در هر صفحه.
 - `GET /api/v2/meter-models`
 - `GET /api/v2/communication-modules`
@@ -102,13 +108,15 @@
 
 `GET /api/v2/meters` علاوه بر فیلترهای تکی قدیمی، فیلتر چندانتخابی `statuses`، `operatingUnitIds`، `subscriberIds`، `communicationModuleCodes`، `modelCodes` و `simOperators` را با پارامترهای تکراری می‌پذیرد؛ مانند `?statuses=1&statuses=2&operatingUnitIds=12&operatingUnitIds=18`. هر واحد بهره‌برداری باید در scope کاربر باشد. فیلتر `hasAlert` وجود هشدار فعال در snapshot را مشخص می‌کند؛ `minimumAlertCount` و `maximumAlertCount` بازهٔ تعداد هشدار را می‌سازند. `archiveState=active|archived|all` وضعیت آرشیو را تعیین می‌کند و دیدن آرشیو فقط برای مدیر سامانه مجاز است. مرتب‌سازی بر اساس سریال، وضعیت عملیاتی، زمان آخرین مشاهده/قرائت، مدل، اپراتور، شمارهٔ تلفن سیم‌کارت، مشترک، اشتراک، منطقه، مصرف تجمعی مثبت و تعداد هشدار پشتیبانی می‌شود. فیلترهای تاریخ آخرین قرائت نیز سمت سرور اعمال می‌شوند.
 
-پاسخ فهرست و جزئیات کنتور `connectionStatus` را با مقادیر `stable`، `unstable` یا `unknown` ارائه می‌کند. فهرست، فیلتر چندانتخابی `connectionStatuses` را با query parameter تکراری می‌پذیرد. `recentWithinMinutes` از query یا تنظیم `Dashboard:RecentlySeenWithinMinutes` تعیین می‌شود؛ نبود آخرین مشاهده یا آستانه به `unknown` می‌انجامد. طبق تصمیم محصول، وضعیت اتصال خارج از V1 است. فرانت در V1 از `connectionStatus` و فیلتر `connectionStatuses` استفاده نکند؛ `lastSeenAt` صرفاً زمان آخرین مشاهده است و نباید به وضعیت زنده یا کیفیت شبکه تعبیر شود.
+برای کارت‌های صفحهٔ کنتورها، `GET /api/v2/meters/summary` را جدا از جدول بخوانید. پاسخ به فیلترهای جدول وابسته نیست، ولی Tenant و واحدهای مجاز و context فعال را رعایت می‌کند. فقط کنتورهای غیرآرشیوی شمرده می‌شوند. `stableConnection` و `unstableConnection` بر اساس `LastSeenAt` و تنظیم مشترک `Dashboard:RecentlySeenWithinMinutes` سرور محاسبه می‌شوند؛ `unknownConnection` کنتورهای بدون LastSeen را نشان می‌دهد و این طبقه‌بندی به معنی اتصال TCP زنده نیست. `withAlerts` تعداد کنتورهای دارای حداقل یک پرچم هشدار فعال است. پاسخ `Cache-Control: no-store` دارد. فرانت نباید آستانه را بفرستد.
+
+پاسخ فهرست و جزئیات کنتور `connectionStatus` را با مقادیر `stable`، `unstable` یا `unknown` ارائه می‌کند. فهرست، فیلتر چندانتخابی `connectionStatuses` را با query parameter تکراری می‌پذیرد. آستانه فقط از تنظیم `Dashboard:RecentlySeenWithinMinutes` سرور می‌آید؛ فرانت آن را ارسال نمی‌کند. طبق تصمیم محصول، وضعیت اتصال خارج از V1 است. فرانت در V1 از `connectionStatus` و فیلتر `connectionStatuses` استفاده نکند؛ `lastSeenAt` صرفاً زمان آخرین مشاهده است و نباید به وضعیت زنده یا کیفیت شبکه تعبیر شود.
 
 مقدار پیش‌فرض فعلی در `appsettings.json` برابر ۴۵ دقیقه است و در استقرار با متغیر `Dashboard__RecentlySeenWithinMinutes` قابل override است. پاسخ داشبورد مقدار مؤثر `recentWithinMinutes` را برمی‌گرداند. این تنظیم در نسخهٔ فعلی از پیکربندی استقرار می‌آید و endpoint مدیریتی برای تغییر آن در زمان اجرا وجود ندارد؛ مقدار production باید با cadence واقعی کنتورها تعیین شود.
 
-**محدودیت‌های دادهٔ مرجع فعلی:** `GET /meter-models` فقط مدل‌های فعال و دارای پروتکل پشتیبانی‌شدهٔ الکترومغناطیسی را می‌دهد؛ `GET /communication-modules` فعلاً فقط 2G، 4G و NB-IoT را برمی‌گرداند. در backend فعلی موجودیت/endpoint انتخاب Gateway یا DCU و کاتالوگ استاندارد استان/شهر وجود ندارد. بنابراین جریان انتخاب Gateway/DCU برای LoRaWAN/MBus و dropdownهای مبتنی بر مرجع استان/شهر تا افزودن کاتالوگ معتبر backend قابل اتصال نیستند. برای پشتیبانی از انواع یا پروفایل‌های بیشتر کنتور، مدل پروتکل و capability معتبر لازم است؛ صرف افزودن گزینهٔ نمایشی، پشتیبانی اجرایی ایجاد نمی‌کند.
+**محدودیت‌های دادهٔ مرجع فعلی:** `GET /meter-models` فقط مدل‌های فعال و دارای پروتکل پشتیبانی‌شدهٔ الکترومغناطیسی را می‌دهد؛ `GET /communication-modules` فعلاً فقط 2G، 4G و NB-IoT را برمی‌گرداند. استان از کاتالوگ عمومی `GET /locations/provinces` دریافت می‌شود؛ endpoint یا فیلد شهرستان وجود ندارد و شهر متن آزاد است. در backend فعلی موجودیت/endpoint انتخاب Gateway یا DCU وجود ندارد. بنابراین جریان انتخاب Gateway/DCU برای LoRaWAN/MBus تا تعریف مدل و قابلیت واقعی تجهیزات قابل اتصال نیست. برای پشتیبانی از انواع یا پروفایل‌های بیشتر کنتور، مدل پروتکل و capability معتبر لازم است؛ صرف افزودن گزینهٔ نمایشی، پشتیبانی اجرایی ایجاد نمی‌کند.
 
-هنگام ساخت و ویرایش کنتور، `communicationModuleCode` الزامی است و باید از کاتالوگ فعلی انتخاب شود. برای سه ماژول سلولی فعلی (`2g`, `4g`, `nb-iot`)، `communicationIccid` نیز لازم است؛ شمارهٔ تلفن سیم‌کارت را جداگانه در `simPhoneNumber` بفرستید. دادهٔ قدیمی می‌تواند همچنان ماژول نداشته باشد، اما API آن را برای ثبت/ویرایش جدید نمی‌پذیرد.
+هنگام ساخت و ویرایش کنتور، `communicationModuleCode` الزامی است و باید از کاتالوگ فعلی انتخاب شود. برای سه ماژول سیم‌کارتی فعلی (`2g`, `4g`, `nb-iot`)، `simPhoneNumber` اجباری و `communicationIccid` اختیاری است. ICCID شناسهٔ سیم‌کارت است، نه شمارهٔ تلفن؛ اگر ارسال شود باید فقط رقم و حداکثر ۳۲ نویسه باشد. کاتالوگ ماژول `requiresSimPhoneNumber` را برای الزام شماره اعلام می‌کند؛ `requiresSimIccid` برای سازگاری باقی مانده و deprecated است. دادهٔ قدیمی می‌تواند همچنان ماژول نداشته باشد، اما API آن را برای ثبت/ویرایش جدید نمی‌پذیرد.
 
 ### پایش و سوابق کنتور
 

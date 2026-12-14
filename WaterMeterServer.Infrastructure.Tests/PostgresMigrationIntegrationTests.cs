@@ -259,6 +259,20 @@ public sealed class PostgresMigrationIntegrationTests
             await db.SaveChangesAsync();
 
             var hourStart = Instant.FromUtc(2026, 10, 31, 21, 0); // 00:30 on Nov 1 in Tehran.
+            db.TelemetryRecords.AddRange(
+                new TelemetryRecord
+                {
+                    DeviceId = device.Id, ReportId = Guid.NewGuid().ToString("N"),
+                    RecordedAt = hourStart, TerminalTime = hourStart,
+                    PositiveCumulative = 100, ReverseCumulative = 4
+                },
+                new TelemetryRecord
+                {
+                    DeviceId = device.Id, ReportId = Guid.NewGuid().ToString("N"),
+                    RecordedAt = hourStart + Duration.FromMinutes(45),
+                    TerminalTime = hourStart + Duration.FromMinutes(45),
+                    PositiveCumulative = 110, ReverseCumulative = 5
+                });
             db.HourlyWaterUsages.Add(new HourlyWaterUsage
             {
                 DeviceId = device.Id, HourStart = hourStart,
@@ -292,9 +306,9 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(2026, monthly.UsageYear);
             Assert.Equal(11, monthly.UsageMonth);
             Assert.Equal(9, daily.NetUsage);
-            Assert.Equal(3, daily.SampleCount);
+            Assert.Equal(2, daily.SampleCount);
             Assert.Equal(9, monthly.NetUsage);
-            Assert.Equal(3, monthly.SampleCount);
+            Assert.Equal(2, monthly.SampleCount);
         }
         finally
         {
@@ -1429,6 +1443,88 @@ public sealed class PostgresMigrationIntegrationTests
             Assert.Equal(new LocalDate(2026, 11, 1), daily.UsageDate);
             Assert.Equal(2026, monthly.UsageYear);
             Assert.Equal(11, monthly.UsageMonth);
+        }
+        finally
+        {
+            await using var cleanup = new WaterMeterDbContext(CreateOptions());
+            await cleanup.Devices.Where(x => x.Id == deviceId).ExecuteDeleteAsync();
+            await cleanup.Tenants.Where(x => x.Id == tenantId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
+    public async Task First_reading_in_new_buckets_uses_previous_persisted_cumulative_reading()
+    {
+        var serial = $"previous-reading-{Guid.NewGuid():N}";
+        long deviceId, tenantId;
+        await using (var seed = new WaterMeterDbContext(CreateOptions()))
+        {
+            await seed.Database.MigrateAsync();
+            var tenant = new Tenant
+            {
+                Name = "Previous cumulative reading test",
+                Code = $"previous-reading-{Guid.NewGuid():N}",
+                Status = TenantStatus.Active,
+                TimeZone = "Asia/Tehran"
+            };
+            seed.Tenants.Add(tenant);
+            await seed.SaveChangesAsync();
+            tenantId = tenant.Id;
+            var device = new Device { SerialNumber = serial, TenantId = tenantId };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        try
+        {
+            using var worker = new TelemetryBatchProcessor(null!, null!,
+                NullLogger<TelemetryBatchProcessor>.Instance, null!,
+                new WaterMeterServer.Application.Services.WaterUsageAggregationService());
+            var previousAt = Instant.FromUtc(2026, 10, 31, 20, 0);
+            var currentAt = Instant.FromUtc(2026, 10, 31, 21, 0); // Next local day in UTC+03:30.
+            await using (var db = new WaterMeterDbContext(CreateOptions()))
+            {
+                await worker.PersistBatchAsync(db, new[]
+                {
+                    new TelemetryRecord
+                    {
+                        DeviceId = deviceId, ReportId = Guid.NewGuid().ToString("N"),
+                        RecordedAt = previousAt, TerminalTime = previousAt,
+                        PositiveCumulative = 100, ReverseCumulative = 4
+                    }
+                }, CancellationToken.None);
+                await worker.PersistBatchAsync(db, new[]
+                {
+                    new TelemetryRecord
+                    {
+                        DeviceId = deviceId, ReportId = Guid.NewGuid().ToString("N"),
+                        RecordedAt = currentAt, TerminalTime = currentAt,
+                        PositiveCumulative = 110, ReverseCumulative = 6
+                    }
+                }, CancellationToken.None);
+            }
+
+            await using var verify = new WaterMeterDbContext(CreateOptions());
+            var hourly = await verify.HourlyWaterUsages
+                .SingleAsync(x => x.DeviceId == deviceId && x.HourStart == Instant.FromUtc(2026, 10, 31, 21, 0));
+            var daily = await verify.DailyWaterUsages.SingleAsync(x => x.DeviceId == deviceId &&
+                x.UsageDate == new LocalDate(2026, 11, 1));
+            var monthly = await verify.MonthlyWaterUsages.SingleAsync(x => x.DeviceId == deviceId &&
+                x.UsageYear == 2026 && x.UsageMonth == 11);
+            Assert.Equal(100, hourly.InitialPositiveCumulative);
+            Assert.Equal(110, hourly.FinalPositiveCumulative);
+            Assert.Equal(10, hourly.PositiveUsage);
+            Assert.Equal(4, hourly.InitialReverseCumulative);
+            Assert.Equal(6, hourly.FinalReverseCumulative);
+            Assert.Equal(2, hourly.ReverseUsage);
+            Assert.Equal(8, hourly.NetUsage);
+            Assert.Equal(new LocalDate(2026, 11, 1), daily.UsageDate);
+            Assert.Equal(10, daily.PositiveUsage);
+            Assert.Equal(8, daily.NetUsage);
+            Assert.Equal(2026, monthly.UsageYear);
+            Assert.Equal(11, monthly.UsageMonth);
+            Assert.Equal(8, monthly.NetUsage);
         }
         finally
         {

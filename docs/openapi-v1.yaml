@@ -708,9 +708,6 @@ paths:
         - name: sortOrder
           in: query
           schema: { type: string, enum: [asc, desc], default: asc }
-        - name: recentWithinMinutes
-          in: query
-          schema: { type: integer, minimum: 1, maximum: 10080 }
       responses:
         '200':
           description: واحدهای در محدودهٔ کاربر به همراه شمار کنتورها و شمار کنتورهای دیده‌شدهٔ اخیر
@@ -809,7 +806,7 @@ paths:
       tags: [Meters]
       summary: شاخص‌ها، مصرف و فعالیت اخیر در محدودهٔ دسترسی کاربر
       operationId: getDashboard
-      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ صریح یا تنظیم سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. recentlySeenMeters به معنی اتصال TCP فعال نیست. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
+      description: تعداد meterهای محدوده، شمار meterهای اخیراً دیده‌شده بر اساس آستانهٔ تنظیم مشترک سرور، تعداد پرچم‌های هشدار فعال، مصرف تجمیعی و ده هشدار/عملیات اخیر را برمی‌گرداند. آستانهٔ سرور از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود. recentlySeenMeters به معنی اتصال TCP فعال نیست. زمان‌های from/to باید ISO 8601 با offset صریح باشند و بازه [from,to) را تعریف می‌کنند. bucketهای hourly بر مبنای UTC هستند؛ daily/monthly بر مبنای timezone هر Tenant و تقویم میلادی ساخته می‌شوند. اگر دسترسی چند Tenant در پاسخ جمع شود، کلیدهای روز/ماه محلی با مقدار یکسان در یک گروه تجمیع می‌شوند. تبدیل تقویم شمسی در API انجام نمی‌شود. daily/monthly در صورت هم‌پوشانی قرائت‌ها کل bucket ذخیره‌شده را برمی‌گردانند و مقدار ناقص‌سازی‌شده نمی‌دهند. بازه‌های مجاز hourly حداکثر ۳۱ روز، daily حداکثر ۳۶۶ روز و monthly حداکثر ۱۰ سال هستند.
       parameters:
         - name: from
           in: query
@@ -825,10 +822,6 @@ paths:
           in: query
           required: true
           schema: { type: string, enum: [hourly, daily, monthly] }
-        - name: recentWithinMinutes
-          in: query
-          description: در صورت حذف، مقدار Dashboard:RecentlySeenWithinMinutes از تنظیمات سرور به کار می‌رود.
-          schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: operatingUnitId
           in: query
           description: شناسهٔ منطقهٔ انتخاب‌شده؛ داده‌های فرزندان قابل‌دسترسی آن نیز تجمیع می‌شوند.
@@ -925,12 +918,8 @@ paths:
           schema: { type: boolean, default: false }
         - name: recentlySeen
           in: query
-          description: بر اساس LastSeenAt و آستانهٔ صریح recentWithinMinutes؛ به معنی اتصال TCP زنده نیست.
+          description: بر اساس LastSeenAt و آستانهٔ مشترک Dashboard:RecentlySeenWithinMinutes سرور؛ به معنی اتصال TCP زنده نیست.
           schema: { type: boolean }
-        - name: recentWithinMinutes
-          in: query
-          description: آستانهٔ اختیاری اتصال اخیر؛ در صورت حذف از Dashboard:RecentlySeenWithinMinutes خوانده می‌شود و برای recentlySeen الزامی است.
-          schema: { type: integer, minimum: 1, maximum: 10080 }
         - name: sortBy
           in: query
           schema: { type: string, enum: [serialNumber, status, lastSeenAt, modelCode, simOperator, alertCount], default: serialNumber }
@@ -1802,7 +1791,7 @@ components:
       required: [username, password, fullName, mobilePhone, tenantCode]
       properties:
         username: { type: string, minLength: 6, maxLength: 20, pattern: '^[A-Za-z0-9._@+-]+$' }
-        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
         fullName: { type: string, minLength: 1, maxLength: 200 }
         mobilePhone: { type: string, minLength: 1, maxLength: 32 }
         tenantCode: { type: string, minLength: 1 }
@@ -1819,7 +1808,7 @@ components:
       type: object
       required: [password]
       properties:
-        password: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
+        password: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد؛ تغییر مدیریتی ورود بعدی را به تغییر رمز ملزم می‌کند }
     RoleDefinition:
       type: object
       required: [id, code, name, isProtected, permissions]
@@ -1845,7 +1834,7 @@ components:
       required: [newPassword]
       properties:
         currentPassword: { type: string, format: password, description: برای ورود عادی الزامی است؛ هنگام تغییر اجباری گذرواژهٔ اولیه لازم نیست }
-        newPassword: { type: string, format: password, minLength: 8, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
+        newPassword: { type: string, format: password, minLength: 12, maxLength: 256, description: باید شامل حرف کوچک، حرف بزرگ، عدد و نماد باشد }
     Meter:
       type: object
       required: [id, serialNumber, status, hasPendingCommands, isArchived, model]
@@ -1872,7 +1861,7 @@ components:
         installationLongitude: { type: number, nullable: true, minimum: -180, maximum: 180 }
         installationAddress: { type: string, nullable: true, maxLength: 500 }
         communicationModuleCode: { type: string, nullable: true, maxLength: 32 }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: اختیاری؛ اگر ارسال شود باید فقط رقم باشد }
         simPhoneNumber: { type: string, nullable: true, maxLength: 32, description: شمارهٔ تلفن سیم‌کارت؛ مستقل از ICCID }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد؛ واحد مترمکعب بر ساعت }
@@ -1880,11 +1869,12 @@ components:
         model: { $ref: '#/components/schemas/DeviceModel' }
     CommunicationModule:
       type: object
-      required: [code, name, requiresSimIccid]
+      required: [code, name, requiresSimIccid, requiresSimPhoneNumber]
       properties:
         code: { type: string, enum: [2g, 4g, nb-iot] }
         name: { type: string }
-        requiresSimIccid: { type: boolean }
+        requiresSimIccid: { type: boolean, deprecated: true, description: همیشه false است؛ برای الزام شمارهٔ تلفن از requiresSimPhoneNumber استفاده کنید }
+        requiresSimPhoneNumber: { type: boolean, description: برای ماژول‌های سیم‌کارتی پشتیبانی‌شده true است }
     DeviceModel:
       type: object
       required: [code, name, technologyCode, protocolProfileCode, isProtocolSupported, capabilities]
@@ -1910,26 +1900,26 @@ components:
         offset: { type: integer, minimum: 0 }
     CreateMeter:
       type: object
-      required: [serialNumber, communicationModuleCode]
+      required: [serialNumber, communicationModuleCode, simPhoneNumber]
       properties:
         serialNumber: { type: string, minLength: 12, maxLength: 12, pattern: '^[0-9]{12}$' }
         tenantCode: { type: string, nullable: true }
         operatingUnitId: { type: integer, format: int64, nullable: true }
         modelCode: { type: string, nullable: true, maxLength: 64, description: در صورت حذف، مدل عمومی الکترومغناطیسی V0.3 انتخاب می‌شود }
         communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
-        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: برای ماژول‌های سلولی 2G، 4G و NB-IoT الزامی است }
-        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$', description: اختیاری؛ اگر ارسال شود باید فقط رقم باشد }
+        simPhoneNumber: { type: string, minLength: 1, maxLength: 32, pattern: '^\+?[0-9]+$', description: برای ماژول‌های سیم‌کارتی الزامی است }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     UpdateMeter:
       type: object
-      required: [modelCode, status, communicationModuleCode]
+      required: [modelCode, status, communicationModuleCode, simPhoneNumber]
       properties:
         modelCode: { type: string, maxLength: 64, description: باید مدل الکترومغناطیسی پشتیبانی‌شده باشد }
         status: { type: integer, enum: [0, 1, 2, 3], description: '0 غیرفعال، 1 فعال، 2 تعلیق، 3 معیوب' }
         communicationModuleCode: { type: string, enum: [2g, 4g, nb-iot], description: الزامی؛ انتخاب از ماژول‌های پشتیبانی‌شدهٔ فعلی }
         communicationIccid: { type: string, nullable: true, maxLength: 32, pattern: '^[0-9]*$' }
-        simPhoneNumber: { type: string, nullable: true, maxLength: 32 }
+        simPhoneNumber: { type: string, minLength: 1, maxLength: 32, pattern: '^\+?[0-9]+$', description: برای ماژول‌های سیم‌کارتی الزامی است }
         simOperator: { type: string, nullable: true, maxLength: 64 }
         maximumAllowedFlowRate: { type: number, nullable: true, minimum: 0, description: اگر مقدار ارسال شود باید مثبت باشد }
     MeterAssignment:
@@ -2051,7 +2041,7 @@ components:
         operatingUnitId: { type: integer, format: int64, nullable: true }
         totalMeters: { type: integer, minimum: 0 }
         recentlySeenMeters: { type: integer, minimum: 0, description: LastSeenAt is within the effective interval; this does not prove a live TCP session }
-        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from the request or server setting Dashboard:RecentlySeenWithinMinutes }
+        recentWithinMinutes: { type: integer, minimum: 1, maximum: 10080, description: Effective threshold from server setting Dashboard:RecentlySeenWithinMinutes }
         activeAlarmCount: { type: integer, minimum: 0, description: Sum of currently active B070 alarm flags for in-scope meters }
         granularity: { type: string, enum: [hourly, daily, monthly] }
         from: { type: string, format: date-time }

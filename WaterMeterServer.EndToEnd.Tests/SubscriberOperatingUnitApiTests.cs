@@ -27,7 +27,7 @@ public sealed class SubscriberOperatingUnitApiTests
         string childTenantCode = $"api-child-{suffix}";
         string foreignTenantCode = $"api-foreign-{suffix}";
         string userName = $"api-h-{suffix[..12]}";
-        const string userPassword = "Abc123!x";
+        const string userPassword = "Abc123!x-Lon";
         long tenantId = 0, childTenantId = 0, foreignTenantId = 0;
         long rootId = 0, childId = 0, leafId = 0, siblingId = 0, archiveUnitId = 0;
         long subscriberId = 0, siblingSubscriberId = 0, paginationSubscriberId = 0, leafSubscriberId = 0,
@@ -91,6 +91,20 @@ public sealed class SubscriberOperatingUnitApiTests
             await CreateMeterAsync(admin, tenantCode, childId, meterSerials[0]);
             await CreateMeterAsync(admin, tenantCode, leafId, meterSerials[1]);
             await CreateMeterAsync(admin, tenantCode, siblingId, meterSerials[2]);
+
+            using (var summaryRequest = new HttpRequestMessage(HttpMethod.Get,
+                       "/api/v2/operating-units/summary"))
+            {
+                summaryRequest.Headers.Add("X-Tenant-Code", tenantCode);
+                using var operatingUnitSummary = await admin.SendAsync(summaryRequest);
+                Assert.Equal(HttpStatusCode.OK, operatingUnitSummary.StatusCode);
+                Assert.Equal("no-store", operatingUnitSummary.Headers.CacheControl?.ToString());
+                using var summary = JsonDocument.Parse(await operatingUnitSummary.Content.ReadAsStringAsync());
+                Assert.Equal(5, summary.RootElement.GetProperty("operatingUnitCount").GetInt32());
+                Assert.Equal(3, summary.RootElement.GetProperty("meterCount").GetInt32());
+                Assert.Equal(0, summary.RootElement.GetProperty("stableConnectionMeterCount").GetInt32());
+                Assert.Equal(45, summary.RootElement.GetProperty("recentWithinMinutes").GetInt32());
+            }
 
             using (var filteredUnits = await admin.GetAsync(
                        $"/api/v1/operating-units?search={Uri.EscapeDataString(suffix)}&province=تهران&city=تهران"))
@@ -243,14 +257,17 @@ public sealed class SubscriberOperatingUnitApiTests
             using (var sevenCharacterPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
                 new { newPassword = "Abc123!" }))
                 Assert.Equal(HttpStatusCode.BadRequest, sevenCharacterPassword.StatusCode);
+            using (var elevenCharacterPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
+                new { newPassword = "Abc123!xYZ9" }))
+                Assert.Equal(HttpStatusCode.BadRequest, elevenCharacterPassword.StatusCode);
             using (var forceChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
                 new { newPassword = userPassword }))
                 Assert.Equal(HttpStatusCode.NoContent, forceChange.StatusCode);
             using (var missingCurrentPassword = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { newPassword = "Xyz987!q" }))
+                new { newPassword = "Xyz987!q-Lon" }))
                 Assert.Equal(HttpStatusCode.Unauthorized, missingCurrentPassword.StatusCode);
             using (var normalPasswordChange = await userClient.PostAsJsonAsync("/api/v1/auth/password",
-                new { currentPassword = userPassword, newPassword = "Xyz987!q" }))
+                new { currentPassword = userPassword, newPassword = "Xyz987!q-Lon" }))
                 Assert.Equal(HttpStatusCode.NoContent, normalPasswordChange.StatusCode);
             using (var afterForcedChange = await userClient.GetAsync("/api/v1/auth/me"))
             {
@@ -305,9 +322,20 @@ public sealed class SubscriberOperatingUnitApiTests
                 Assert.Contains(meterSerials[1], visibleSerials);
                 Assert.DoesNotContain(meterSerials[2], visibleSerials);
             }
+            using (var scopedSummaryRequest = new HttpRequestMessage(HttpMethod.Get,
+                       "/api/v2/operating-units/summary"))
+            {
+                scopedSummaryRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
+                using var scopedSummary = await userClient.SendAsync(scopedSummaryRequest);
+                Assert.Equal(HttpStatusCode.OK, scopedSummary.StatusCode);
+                using var json = JsonDocument.Parse(await scopedSummary.Content.ReadAsStringAsync());
+                Assert.Equal(2, json.RootElement.GetProperty("operatingUnitCount").GetInt32());
+                Assert.Equal(2, json.RootElement.GetProperty("meterCount").GetInt32());
+                Assert.Equal(0, json.RootElement.GetProperty("stableConnectionMeterCount").GetInt32());
+            }
             using (var activeDashboardRequest = new HttpRequestMessage(HttpMethod.Get,
                        "/api/v1/dashboard?from=2026-10-26T00:00:00Z&to=2026-10-27T00:00:00Z" +
-                       "&granularity=daily&recentWithinMinutes=45"))
+                       "&granularity=daily"))
             {
                 activeDashboardRequest.Headers.Add("X-Operating-Unit-Id", childId.ToString());
                 using var dashboard = await userClient.SendAsync(activeDashboardRequest);
@@ -564,7 +592,7 @@ public sealed class SubscriberOperatingUnitApiTests
         using var response = await admin.PostAsJsonAsync("/api/v1/meters", new
         {
             serialNumber, tenantCode, operatingUnitId, modelCode = "electromagnetic-generic-v03",
-            communicationModuleCode = "4g", communicationIccid = "8986001234567890123"
+            communicationModuleCode = "4g", simPhoneNumber = "09123456789"
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
     }

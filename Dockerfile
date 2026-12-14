@@ -2,12 +2,14 @@ FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 
 COPY WaterMeterServer.Domain/WaterMeterServer.Domain.csproj WaterMeterServer.Domain/
+COPY WaterMeterServer.Configuration/WaterMeterServer.Configuration.csproj WaterMeterServer.Configuration/
 COPY WaterMeterServer.Protocol/WaterMeterServer.Protocol.csproj WaterMeterServer.Protocol/
 COPY WaterMeterServer.Application/WaterMeterServer.Application.csproj WaterMeterServer.Application/
 COPY WaterMeterServer.Infrastructure/WaterMeterServer.Infrastructure.csproj WaterMeterServer.Infrastructure/
 COPY WaterMeterServer.Networking/WaterMeterServer.Networking.csproj WaterMeterServer.Networking/
+COPY WaterMeterServer.WebApi/WaterMeterServer.WebApi.csproj WaterMeterServer.WebApi/
 COPY WaterMeterServer.WorkerService/WorkerService.csproj WaterMeterServer.WorkerService/
-RUN dotnet restore WaterMeterServer.WorkerService/WorkerService.csproj
+RUN dotnet restore WaterMeterServer.WorkerService/WorkerService.csproj --ignore-failed-sources -p:NuGetAudit=false
 
 COPY . .
 

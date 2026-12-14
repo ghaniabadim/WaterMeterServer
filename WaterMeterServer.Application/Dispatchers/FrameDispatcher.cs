@@ -12,6 +12,7 @@ using WaterMeterServer.Domain.Constants;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Domain.Interfaces;
 using WaterMeterServer.Domain.Models;
+using WaterMeterServer.Application.Abstractions;
 using WaterMeterServer.Application.Services;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Persistence;
@@ -19,7 +20,7 @@ using WaterMeterServer.Protocol;
 
 namespace WaterMeterServer.Application.Dispatchers
 {
-    public sealed class FrameDispatcher
+    public sealed class FrameDispatcher : IFrameProcessor
     {
         private static readonly TimeSpan FirmwareUpgradeTimeout = TimeSpan.FromMinutes(10);
         private readonly ILogger<FrameDispatcher> _logger;
@@ -29,6 +30,7 @@ namespace WaterMeterServer.Application.Dispatchers
         private readonly IDurableTelemetryReportBuffer? _reportBuffer;
         private readonly IServiceScopeFactory _scopeFactory;
         private readonly LogQueue _logQueue;
+        private readonly IMeterHandshakeHandler _handshakeHandler;
 
         public FrameDispatcher(
             ILogger<FrameDispatcher> logger,
@@ -38,6 +40,31 @@ namespace WaterMeterServer.Application.Dispatchers
             IServiceScopeFactory scopeFactory,
             LogQueue logQueue,
             IDurableTelemetryReportBuffer? reportBuffer = null)
+            : this(
+                logger,
+                protocolBuilder,
+                sessionManager,
+                telemetryBuffer,
+                scopeFactory,
+                logQueue,
+                new MeterHandshakeHandler(
+                    Microsoft.Extensions.Logging.Abstractions.NullLogger<MeterHandshakeHandler>.Instance,
+                    protocolBuilder,
+                    sessionManager,
+                    scopeFactory),
+                reportBuffer)
+        {
+        }
+
+        public FrameDispatcher(
+            ILogger<FrameDispatcher> logger,
+            IProtocolBuilder protocolBuilder,
+            ISessionManager sessionManager,
+            ITelemetryBuffer telemetryBuffer,
+            IServiceScopeFactory scopeFactory,
+            LogQueue logQueue,
+            IMeterHandshakeHandler handshakeHandler,
+            IDurableTelemetryReportBuffer? reportBuffer = null)
         {
             _logger = logger;
             _protocolBuilder = protocolBuilder;
@@ -46,6 +73,7 @@ namespace WaterMeterServer.Application.Dispatchers
             _reportBuffer = reportBuffer;
             _scopeFactory = scopeFactory;
             _logQueue = logQueue;
+            _handshakeHandler = handshakeHandler;
         }
 
         public async Task<byte[]?> DispatchAsync(MeterFrame frame, ConnectionContext context)
@@ -143,95 +171,8 @@ namespace WaterMeterServer.Application.Dispatchers
             return SendPendingCommands(frame, context);
         }
 
-        private async Task<byte[]?> HandleHandshakeAsync(MeterFrame frame, ConnectionContext context)
-        {
-            _logger.LogInformation("Processing handshake for Mid: {Mid}", frame.Mid);
-
-            if (frame.DecryptedData.Length >= 41 &&
-                frame.DecryptedData[0] == 0x09 &&
-                frame.DecryptedData[1] == 0x02)
-            {
-                int meterIdLength = frame.DecryptedData[2];
-                if (meterIdLength > 0 && meterIdLength <= 34)
-                {
-                    int meterIdBytesLength = (meterIdLength + 1) / 2;
-                    var meterIdBytes = frame.DecryptedData.AsSpan(3, meterIdBytesLength);
-                    var meterId = Utils.BcdToString(meterIdBytes)
-                        .Substring(0, meterIdLength);
-                    frame.MeterId = meterId;
-
-                    await using var handshakeLock = await _sessionManager
-                        .AcquireHandshakeLockAsync(
-                            meterId,
-                            context.ConnectionCancellation?.Token ?? CancellationToken.None)
-                        .ConfigureAwait(false);
-
-                    // A repeated handshake on the owning live connection is a retry,
-                    // not a request to replace and cancel that same connection.
-                    if (string.Equals(context.MeterId, meterId, StringComparison.Ordinal) &&
-                        context.SessionId is uint existingSessionId &&
-                        _sessionManager.ValidateSession(meterId, existingSessionId))
-                    {
-                        _logger.LogInformation(
-                            "Repeated handshake acknowledged for the active connection. Meter={MeterId}, SessionId={SessionId}",
-                            meterId,
-                            existingSessionId);
-                        return _protocolBuilder.BuildHandshakeResponse(
-                            frame.Mid,
-                            existingSessionId,
-                            frame.DecryptedData,
-                            ProtocolConstants.HandshakeSuccess);
-                    }
-
-                    using (var scope = _scopeFactory.CreateScope())
-                    {
-                        var deviceRegistry = scope.ServiceProvider.GetRequiredService<IDeviceRegistry>();
-                        var device = await deviceRegistry.GetDeviceAsync(meterId);
-                        if (device == null)
-                        {
-                            _logger.LogWarning("Handshake rejected for unregistered meter: {MeterId}", meterId);
-                            return _protocolBuilder.BuildHandshakeResponse(
-                                frame.Mid,
-                                0,
-                                frame.DecryptedData,
-                                ProtocolConstants.HandshakeFailure);
-                        }
-
-                        // Do not evict a live session until this connection has passed
-                        // device authorization. An unknown or disabled meter must not
-                        // be able to disconnect the currently authorized connection.
-                        if (_sessionManager.GetSession(meterId) != null)
-                        {
-                            _sessionManager.RemoveSession(meterId);
-                            _logger.LogInformation("Previous session cleared for Meter: {MeterId}", meterId);
-                        }
-
-                        var sessionId = _sessionManager.GenerateSessionId(meterId);
-                        context.MeterId = meterId;
-                        context.ResetForNewSession(sessionId);
-                        device.LastSessionId = sessionId;
-                        device.LastSeenAt = Utils.DateTimeToInstant(DateTime.Now);
-                        await deviceRegistry.UpdateDeviceAtivityAsync(device);
-                        context.Device = device;
-                        if (context.ConnectionCancellation != null)
-                        {
-                            _sessionManager.RegisterActiveConnection(
-                                meterId,
-                                sessionId,
-                                context.ConnectionCancellation);
-                        }
-
-                        return _protocolBuilder.BuildHandshakeResponse(
-                            frame.Mid,
-                            sessionId,
-                            frame.DecryptedData,
-                            ProtocolConstants.HandshakeSuccess);
-                    }
-                }
-            }
-
-            return _protocolBuilder.BuildHandshakeResponse(frame.Mid, 0, frame.DecryptedData, ProtocolConstants.HandshakeFailure);
-        }
+        private Task<byte[]?> HandleHandshakeAsync(MeterFrame frame, ConnectionContext context)
+            => _handshakeHandler.HandleAsync(frame, context);
 
         private async Task<byte[]?> HandleTransportAsync(MeterFrame frame, ConnectionContext context)
         {

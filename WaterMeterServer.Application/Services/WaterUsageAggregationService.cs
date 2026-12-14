@@ -22,6 +22,33 @@ namespace WaterMeterServer.Application.Services
                 .Where(device => deviceIds.Contains(device.Id))
                 .Select(device => new { device.Id, TimeZoneId = device.Tenant == null ? null : device.Tenant.TimeZone })
                 .ToDictionaryAsync(device => device.Id, device => ResolveTimeZone(device.TimeZoneId), cancellationToken);
+            var firstReadingByDevice = validRecords.GroupBy(x => x.DeviceId)
+                .ToDictionary(group => group.Key, group => group.Min(x => x.RecordedAt));
+            var previousByDevice = new Dictionary<long, CumulativeReading?>();
+            foreach (var (deviceId, firstReadingAt) in firstReadingByDevice)
+            {
+                var prior = await db.TelemetryRecords.AsNoTracking()
+                    .Where(item => item.DeviceId == deviceId && item.RecordedAt < firstReadingAt &&
+                        item.PositiveCumulative >= 0 && item.ReverseCumulative >= 0)
+                    .OrderByDescending(item => item.RecordedAt)
+                    .Select(item => new { item.RecordedAt, item.PositiveCumulative, item.ReverseCumulative })
+                    .FirstOrDefaultAsync(cancellationToken);
+                previousByDevice[deviceId] = prior is null ? null : new CumulativeReading(
+                    prior.RecordedAt, prior.PositiveCumulative, prior.ReverseCumulative);
+            }
+
+            CumulativeReading? PreviousFor(IEnumerable<TelemetryRecord> source)
+            {
+                var first = source.Min(x => x.RecordedAt);
+                var deviceId = source.First().DeviceId;
+                return validRecords.Where(x => x.DeviceId == deviceId && x.RecordedAt < first)
+                           .OrderByDescending(x => x.RecordedAt)
+                           .Select(x => (CumulativeReading?)new CumulativeReading(
+                               x.RecordedAt, x.PositiveCumulative, x.ReverseCumulative))
+                           .FirstOrDefault()
+                       ?? previousByDevice[deviceId];
+            }
+
             var hourlyGroups = validRecords
                 .GroupBy(x => new HourlyKey(x.DeviceId, TruncateToHour(x.RecordedAt)))
                 .ToArray();
@@ -37,7 +64,7 @@ namespace WaterMeterServer.Application.Services
                     db.HourlyWaterUsages.Add(row);
                     hourlyRows.Add(group.Key, row);
                 }
-                Apply(row, group);
+                Apply(row, group, PreviousFor(group));
             }
 
             var dailyGroups = validRecords
@@ -55,7 +82,7 @@ namespace WaterMeterServer.Application.Services
                     db.DailyWaterUsages.Add(row);
                     dailyRows.Add(group.Key, row);
                 }
-                Apply(row, group);
+                Apply(row, group, PreviousFor(group));
             }
 
             var monthlyGroups = validRecords
@@ -83,15 +110,16 @@ namespace WaterMeterServer.Application.Services
                     db.MonthlyWaterUsages.Add(row);
                     monthlyRows.Add(group.Key, row);
                 }
-                Apply(row, group);
+                Apply(row, group, PreviousFor(group));
             }
         }
 
         private readonly record struct HourlyKey(long DeviceId, Instant HourStart);
         private readonly record struct DailyKey(long DeviceId, LocalDate UsageDate);
         private readonly record struct MonthlyKey(long DeviceId, int UsageYear, int UsageMonth);
+        private readonly record struct CumulativeReading(Instant RecordedAt, double Positive, double Reverse);
 
-        private static void Apply<T>(T row, IEnumerable<TelemetryRecord> source)
+        private static void Apply<T>(T row, IEnumerable<TelemetryRecord> source, CumulativeReading? previous)
             where T : class
         {
             var records = source.OrderBy(x => x.RecordedAt).ToList();
@@ -105,6 +133,7 @@ namespace WaterMeterServer.Application.Services
                         records, hourly.FirstReadingAt, hourly.LastReadingAt,
                         hourly.InitialPositiveCumulative, hourly.FinalPositiveCumulative,
                         hourly.InitialReverseCumulative, hourly.FinalReverseCumulative,
+                        previous,
                         (firstAt, lastAt, initialPositive, finalPositive, initialReverse, finalReverse, count) =>
                         {
                             hourly.FirstReadingAt = firstAt;
@@ -125,6 +154,7 @@ namespace WaterMeterServer.Application.Services
                         records, daily.FirstReadingAt, daily.LastReadingAt,
                         daily.InitialPositiveCumulative, daily.FinalPositiveCumulative,
                         daily.InitialReverseCumulative, daily.FinalReverseCumulative,
+                        previous,
                         (firstAt, lastAt, initialPositive, finalPositive, initialReverse, finalReverse, count) =>
                         {
                             daily.FirstReadingAt = firstAt;
@@ -145,6 +175,7 @@ namespace WaterMeterServer.Application.Services
                         records, monthly.FirstReadingAt, monthly.LastReadingAt,
                         monthly.InitialPositiveCumulative, monthly.FinalPositiveCumulative,
                         monthly.InitialReverseCumulative, monthly.FinalReverseCumulative,
+                        previous,
                         (firstAt, lastAt, initialPositive, finalPositive, initialReverse, finalReverse, count) =>
                         {
                             monthly.FirstReadingAt = firstAt;
@@ -171,22 +202,24 @@ namespace WaterMeterServer.Application.Services
             double existingFinalPositive,
             double existingInitialReverse,
             double existingFinalReverse,
+            CumulativeReading? previous,
             Action<Instant, Instant, double, double, double, double, int> apply)
         {
             var first = records[0];
             var last = records[^1];
             var hasExisting = existingLastAt != default;
-            var firstAt = hasExisting && existingFirstAt < first.RecordedAt ? existingFirstAt : first.RecordedAt;
+            var incomingIsFirst = !hasExisting || first.RecordedAt < existingFirstAt;
+            var firstAt = incomingIsFirst ? first.RecordedAt : existingFirstAt;
             var lastAt = hasExisting && existingLastAt > last.RecordedAt ? existingLastAt : last.RecordedAt;
-            var initialPositive = hasExisting
-                ? Math.Min(existingInitialPositive, first.PositiveCumulative)
-                : first.PositiveCumulative;
+            var initialPositive = incomingIsFirst
+                ? previous?.Positive ?? first.PositiveCumulative
+                : existingInitialPositive;
             var finalPositive = hasExisting
                 ? Math.Max(existingFinalPositive, last.PositiveCumulative)
                 : last.PositiveCumulative;
-            var initialReverse = hasExisting
-                ? Math.Min(existingInitialReverse, first.ReverseCumulative)
-                : first.ReverseCumulative;
+            var initialReverse = incomingIsFirst
+                ? previous?.Reverse ?? first.ReverseCumulative
+                : existingInitialReverse;
             var finalReverse = hasExisting
                 ? Math.Max(existingFinalReverse, last.ReverseCumulative)
                 : last.ReverseCumulative;

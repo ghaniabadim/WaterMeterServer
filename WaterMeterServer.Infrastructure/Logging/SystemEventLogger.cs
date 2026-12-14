@@ -1,10 +1,11 @@
 ﻿using Microsoft.Extensions.DependencyInjection;
 using WaterMeterServer.Domain.Entities;
 using WaterMeterServer.Infrastructure.Persistence;
+using WaterMeterServer.Domain.Interfaces;
 
 namespace WaterMeterServer.Infrastructure.Logging
 {
-    public sealed class SystemEventLogger
+    public sealed class SystemEventLogger : ISystemEventLogger
     {
         private readonly IServiceProvider _serviceProvider;
 

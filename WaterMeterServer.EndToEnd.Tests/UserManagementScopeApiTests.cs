@@ -287,6 +287,7 @@ public sealed class UserManagementScopeApiTests
                     Assert.Equal(0, summary.RootElement.GetProperty("pendingReview").GetInt32());
                     Assert.Equal(0, summary.RootElement.GetProperty("archived").GetInt32());
                     Assert.Equal(2, summary.RootElement.GetProperty("total").GetInt32());
+                    Assert.Equal(2, summary.RootElement.GetProperty("nonArchivedTotal").GetInt32());
                 }
                 using (var filteredUsers = await manager.GetAsync(
                            $"/api/v2/users?roles={managedRoleCode}&tenantCodes={tenantCode}" +
@@ -341,6 +342,7 @@ public sealed class UserManagementScopeApiTests
                     Assert.Equal(0, summary.RootElement.GetProperty("inactive").GetInt32());
                     Assert.Equal(1, summary.RootElement.GetProperty("archived").GetInt32());
                     Assert.Equal(2, summary.RootElement.GetProperty("total").GetInt32());
+                    Assert.Equal(1, summary.RootElement.GetProperty("nonArchivedTotal").GetInt32());
                 }
                 using (var restoreInScope = await manager.PatchAsJsonAsync($"/api/v2/users/{inScopeUserId}", new { isArchived = false }))
                     Assert.Equal(HttpStatusCode.OK, restoreInScope.StatusCode);
@@ -398,6 +400,7 @@ public sealed class UserManagementScopeApiTests
                     Assert.Equal(1, summary.RootElement.GetProperty("pendingReview").GetInt32());
                     Assert.Equal(0, summary.RootElement.GetProperty("archived").GetInt32());
                     Assert.Equal(4, summary.RootElement.GetProperty("total").GetInt32());
+                    Assert.Equal(4, summary.RootElement.GetProperty("nonArchivedTotal").GetInt32());
                 }
             }
         }

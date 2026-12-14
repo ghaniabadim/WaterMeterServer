@@ -18,6 +18,7 @@ using WaterMeterServer.Infrastructure.Persistence;
 using WaterMeterServer.Infrastructure.Buffering;
 using WaterMeterServer.Infrastructure.Logging;
 using WaterMeterServer.Infrastructure.Security;
+using WaterMeterServer.Infrastructure.Services;
 using WaterMeterServer.Infrastructure.Stores;
 using WaterMeterServer.Networking;
 using WaterMeterServer.Protocol;
@@ -80,7 +81,8 @@ public sealed class CommandApiTcpEndToEndTests
             maxConnections: 2,
             idleTimeout: TimeSpan.FromSeconds(5),
             readBufferBytes: 4096,
-            scopeFactory: services.GetRequiredService<IServiceScopeFactory>());
+            commandAttemptFinalizer: new CommandAttemptFinalizer(
+                services.GetRequiredService<IServiceScopeFactory>()));
         using var shutdown = new CancellationTokenSource();
         var serverTask = server.StartAsync(shutdown.Token);
         using var tcp = new TcpClient();
@@ -913,7 +915,8 @@ public sealed class CommandApiTcpEndToEndTests
             maxConnections: 2,
             idleTimeout: TimeSpan.FromSeconds(5),
             readBufferBytes: 4096,
-            scopeFactory: serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+            commandAttemptFinalizer: new CommandAttemptFinalizer(
+                serviceProvider.GetRequiredService<IServiceScopeFactory>()),
             outboundStreamFactory: stream => new PartialWriteFailureStream(
                 stream,
                 bytesBeforeFailure: 5,
