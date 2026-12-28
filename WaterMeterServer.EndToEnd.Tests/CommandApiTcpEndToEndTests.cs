@@ -31,6 +31,78 @@ public sealed class CommandApiTcpEndToEndTests
     private const string HandshakeHex = "680500003A01017EDFFC051800D1BA253D8199ABB21EDC11CD2B2D8E03FBB8F45B7815CA66C7077E28404F0B9FA99503CEE6EE31696BDAE34416";
 
     [Fact]
+    public async Task PeriodicReportFlowsFromTcpThroughPostgresToTelemetryApi()
+    {
+        var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
+        var httpBase = RequiredEnvironment("TEST_WORKER_HTTP_BASE_URL");
+        var tcpHost = RequiredEnvironment("TEST_WORKER_TCP_HOST");
+        var tcpPort = int.Parse(RequiredEnvironment("TEST_WORKER_TCP_PORT"));
+        var aesKey = RequiredEnvironment("TEST_WORKER_AES_KEY");
+        var adminApiKey = RequiredEnvironment("TEST_WORKER_ADMIN_API_KEY");
+        ValidateTestDatabase(connectionString, aesKey);
+
+        var meterId = Random.Shared.NextInt64(100_000_000_000, 999_999_999_999).ToString();
+        var crypto = new AesCryptoService(aesKey);
+        var parser = new FrameParser(crypto);
+        var options = new DbContextOptionsBuilder<WaterMeterDbContext>()
+            .UseNpgsql(connectionString, db => db.UseNodaTime())
+            .Options;
+        long deviceId;
+        await using (var seed = new WaterMeterDbContext(options))
+        {
+            await seed.Database.MigrateAsync();
+            var device = new Device { SerialNumber = meterId, Status = (short)DeviceStatus.Active };
+            seed.Devices.Add(device);
+            await seed.SaveChangesAsync();
+            deviceId = device.Id;
+        }
+
+        using var http = new HttpClient { BaseAddress = new Uri(httpBase) };
+        http.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
+        using var tcp = new TcpClient();
+        try
+        {
+            await tcp.ConnectAsync(tcpHost, tcpPort);
+            var stream = tcp.GetStream();
+            await stream.WriteAsync(BuildHandshakeFrame(crypto, meterId));
+            var handshake = ParseSingleFrame(parser, await ReadFrameAsync(stream));
+            var sessionId = BinaryPrimitives.ReadUInt32BigEndian(handshake.DecryptedData.AsSpan(22, 4));
+            Assert.NotEqual(0u, sessionId);
+
+            const double expectedLiters = 0x0102030405 * 10d;
+            await stream.WriteAsync(BuildTelemetryReport(crypto, sessionId, mid: 1, frameNumber: 1,
+                currentPeriodAllowedRaw: 0x0102030405));
+            var acknowledgement = ParseSingleFrame(parser, await ReadFrameAsync(stream));
+            Assert.Equal(sessionId, acknowledgement.SessionId);
+
+            var deadline = DateTime.UtcNow.AddSeconds(15);
+            TelemetryRecord? stored = null;
+            while (DateTime.UtcNow < deadline)
+            {
+                await using var poll = new WaterMeterDbContext(options);
+                stored = await poll.TelemetryRecords.SingleOrDefaultAsync(record => record.DeviceId == deviceId);
+                if (stored is not null) break;
+                await Task.Delay(100);
+            }
+            Assert.NotNull(stored);
+            Assert.Equal(expectedLiters, stored!.CurrentPeriodAllowedVolumeLiters);
+
+            using var response = await http.GetAsync($"/api/v1/meters/{meterId}/telemetry?limit=10");
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
+            var item = Assert.Single(json.RootElement.GetProperty("items").EnumerateArray());
+            Assert.Equal(expectedLiters, item.GetProperty("currentPeriodAllowedVolumeLiters").GetDouble());
+        }
+        finally
+        {
+            tcp.Dispose();
+            await using var cleanup = new WaterMeterDbContext(options);
+            await cleanup.Devices.Where(device => device.Id == deviceId).ExecuteDeleteAsync();
+        }
+    }
+
+    [Fact]
     public async Task DisconnectMidTelemetryFrameDoesNotSpoolOrAcknowledgeReport()
     {
         var connectionString = RequiredEnvironment("TEST_DATABASE_CONNECTION_STRING");
@@ -742,11 +814,22 @@ public sealed class CommandApiTcpEndToEndTests
                 Assert.Equal(firmwareBytes, await File.ReadAllBytesAsync(storedPath));
             }
 
+            // A communication gap beyond the resume threshold must not expire a
+            // firmware operation whose final 24-hour deadline has not elapsed.
+            await using (var pausedFirmwareDb = new WaterMeterDbContext(options))
+            {
+                var pausedRequest = await pausedFirmwareDb.FirmwareUpgradeRequests
+                    .SingleAsync(item => item.Id == firmwareRequestId);
+                pausedRequest.CreatedAt = DateTime.UtcNow.AddHours(-1);
+                pausedRequest.LastUpdatedAt = DateTime.UtcNow.AddMinutes(-11);
+                await pausedFirmwareDb.SaveChangesAsync();
+            }
+
             var firmwareMessages = new List<string>();
             var firmwareSimulator = SimulatorOptions.Create(
-                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.Success);
+                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.Resume);
             await new FotaTerminalSimulator(firmwareSimulator, firmwareMessages.Add).RunAsync();
-            Assert.Equal(3, firmwareMessages.Count(message => message.StartsWith("4307 received.", StringComparison.Ordinal)));
+            Assert.Equal(2, firmwareMessages.Count(message => message.StartsWith("4307 received.", StringComparison.Ordinal)));
 
             using (var completedFirmwareResponse = await http.GetAsync($"/api/firmware/{firmwareRequestId}"))
             {
@@ -760,6 +843,81 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var device = await completedDb.Devices.AsNoTracking().SingleAsync(item => item.SerialNumber == meterId);
                 Assert.Equal("1.2.0", device.FirmwareVersion);
+            }
+
+            long expiredFirmwareRequestId;
+            await using (var expiredSeed = new WaterMeterDbContext(options))
+            {
+                var priorRequest = await expiredSeed.FirmwareUpgradeRequests
+                    .AsNoTracking().SingleAsync(item => item.Id == firmwareRequestId);
+                var expiredRequest = new FirmwareUpgradeRequest
+                {
+                    MeterId = meterId,
+                    TargetVersion = "1.3.0",
+                    FilePath = priorRequest.FilePath,
+                    FileSize = priorRequest.FileSize,
+                    FileCrc32 = priorRequest.FileCrc32,
+                    State = UpgradeState.Idle,
+                    CreatedAt = DateTime.UtcNow.AddHours(-25),
+                    LastUpdatedAt = DateTime.UtcNow.AddHours(-25)
+                };
+                expiredSeed.FirmwareUpgradeRequests.Add(expiredRequest);
+                await expiredSeed.SaveChangesAsync();
+                expiredFirmwareRequestId = expiredRequest.Id;
+            }
+
+            var expiredFirmwareSimulator = SimulatorOptions.Create(
+                tcpHost, tcpPort, meterId, aesKey, 256, 5, SimulationScenario.Success);
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                new FotaTerminalSimulator(expiredFirmwareSimulator, _ => { }).RunAsync());
+            using (var expiredFirmwareResponse = await http.GetAsync($"/api/firmware/{expiredFirmwareRequestId}"))
+            {
+                Assert.Equal(HttpStatusCode.OK, expiredFirmwareResponse.StatusCode);
+                using var expiredFirmware = JsonDocument.Parse(await expiredFirmwareResponse.Content.ReadAsStringAsync());
+                Assert.Equal("Failed", expiredFirmware.RootElement.GetProperty("state").GetString());
+                Assert.Contains("24-hour operation deadline",
+                    expiredFirmware.RootElement.GetProperty("lastErrorMessage").GetString());
+            }
+
+            long staleFirmwareRequestId;
+            await using (var staleSeed = new WaterMeterDbContext(options))
+            {
+                var priorRequest = await staleSeed.FirmwareUpgradeRequests
+                    .AsNoTracking().SingleAsync(item => item.Id == firmwareRequestId);
+                var staleRequest = new FirmwareUpgradeRequest
+                {
+                    MeterId = meterId,
+                    TargetVersion = "1.4.0",
+                    FilePath = priorRequest.FilePath,
+                    FileSize = priorRequest.FileSize,
+                    FileCrc32 = priorRequest.FileCrc32,
+                    State = UpgradeState.DataTransferring,
+                    CurrentOffset = 256,
+                    CreatedAt = DateTime.UtcNow.AddHours(-26),
+                    LastUpdatedAt = DateTime.UtcNow.AddHours(-26)
+                };
+                staleSeed.FirmwareUpgradeRequests.Add(staleRequest);
+                await staleSeed.SaveChangesAsync();
+                staleFirmwareRequestId = staleRequest.Id;
+            }
+
+            using (var replacementFirmwareForm = new MultipartFormDataContent())
+            {
+                replacementFirmwareForm.Add(
+                    new ByteArrayContent(Enumerable.Range(0, 32).Select(index => (byte)index).ToArray()),
+                    "file",
+                    "replacement.bin");
+                replacementFirmwareForm.Add(new StringContent("1.5.0"), "targetVersion");
+                replacementFirmwareForm.Add(new StringContent("1.2.0"), "currentVersion");
+                using var replacementFirmwareAdmin = new HttpClient { BaseAddress = new Uri(httpBase) };
+                replacementFirmwareAdmin.DefaultRequestHeaders.Add("X-Api-Key", adminApiKey);
+                using var replacementSubmission = await replacementFirmwareAdmin.PostAsync(
+                    $"/api/meters/{meterId}/firmware", replacementFirmwareForm);
+                Assert.Equal(HttpStatusCode.Accepted, replacementSubmission.StatusCode);
+                using var staleStatus = await http.GetAsync($"/api/firmware/{staleFirmwareRequestId}");
+                Assert.Equal(HttpStatusCode.OK, staleStatus.StatusCode);
+                using var staleJson = JsonDocument.Parse(await staleStatus.Content.ReadAsStringAsync());
+                Assert.Equal("Failed", staleJson.RootElement.GetProperty("state").GetString());
             }
 
             using (var smartCommandClient = new HttpClient { BaseAddress = new Uri(httpBase) })
@@ -1044,7 +1202,12 @@ public sealed class CommandApiTcpEndToEndTests
         return frame;
     }
 
-    private static byte[] BuildTelemetryReport(AesCryptoService crypto, uint sessionId, byte mid, ushort frameNumber)
+    private static byte[] BuildTelemetryReport(
+        AesCryptoService crypto,
+        uint sessionId,
+        byte mid,
+        ushort frameNumber,
+        long currentPeriodAllowedRaw = 0)
     {
         var business = new byte[65];
         BinaryPrimitives.WriteUInt32BigEndian(business, sessionId);
@@ -1056,6 +1219,11 @@ public sealed class CommandApiTcpEndToEndTests
         BinaryPrimitives.WriteUInt16BigEndian(business.AsSpan(12), 0x70F2);
         business[14] = 50;
         new byte[] { 0x26, 0x10, 0x15, 0x12, 0x00, 0x00 }.CopyTo(business, 15);
+        for (var index = 4; index >= 0; index--)
+        {
+            business[39 + index] = (byte)currentPeriodAllowedRaw;
+            currentPeriodAllowedRaw >>= 8;
+        }
 
         var encrypted = crypto.Encrypt(business);
         var packet = new byte[10 + encrypted.Length];

@@ -36,7 +36,7 @@
 | 11 | 5 | تجمعی مثبت | unsigned 40-bit، BE | 10 L | خوانده می‌شود |
 | 16 | 5 | تجمعی معکوس | unsigned 40-bit، BE | 10 L | خوانده می‌شود |
 | 21 | 3 | دبی لحظه‌ای | signed 24-bit، BE | 10 L/h | خوانده می‌شود |
-| 24 | 5 | مقدار باقی‌مانده | unsigned 40-bit، BE | Word: 10 L | کد اکنون پنج بایت می‌خواند. واحد/نمایش هنوز باید با schema/API هم‌آهنگ شود. |
+| 24 | 5 | حجم مجاز دورهٔ جاری | unsigned 40-bit، BE | 10 L؛ مدل و API به لیتر تبدیل می‌کنند | `CurrentPeriodAllowedVolumeLiters`؛ مستقل از `RemainingAllowance` در آفست ۳۳ است. |
 | 29 | 4 | زمان کارکرد پمپ | unsigned 32-bit، BE | ساعت | offset اصلاح شد. |
 | 33 | 5 | سهمیهٔ باقی‌ماندهٔ دوره | unsigned 40-bit، BE | 10 L | offset اصلاح شد. |
 | 38 | 5 | مصرف اضافی دوره | unsigned 40-bit، BE | 10 L | offset اصلاح شد. |
@@ -107,7 +107,7 @@ Excel در برگه‌های `Simple Data Objects` و `Composite data objects` �
 | نوشتن `05H` | §7.1.1.5 و §7.6 صص.۸،۱۱ | ID ناشناخته در دو بند count=`0`/`FFH`؛ readonly/restricted result=`2`؛ خارج از range result=`1`. | پاسخ‌های object-level موفقیت `0`، خارج از بازه `1` و محدودیت دسترسی `2` در `Write_response_maps_documented_terminal_result_to_command_status` با PostgreSQL آزموده می‌شوند؛ marker پاسخ ID ناشناخته به‌علت تعارض داخلی Word باز است. |
 | رکورد از زمان `07H` | §7.1.1.6 و §7.7 صص.۸،۱۳؛ A.4 ص.۱۹ | unknown ID در یک بند تکرار بستهٔ قبلی و در بند دیگر همان ID/count=`FFH` می‌گیرد. اگر سقف رکورد پر شود، ادامه در صورت توافق مجاز است ولی قالب صفحهٔ بعد تعریف روشن ندارد. | ابهام ادامه و unknown باز؛ قالب نباید حدس زده شود. |
 | رکورد اخیر `08H` | §7.1.1.7 و بخش مربوط در بدنه | سقف ارتباط و resume کلی ذکر می‌شود؛ رفتار unknown در متن‌های مرتبط یکسان نیست؛ شمارهٔ صفحه از DOCX در این runtime تأیید دیداری نشد. | با فرمان‌های دیگر batch نشود؛ تا روشن‌شدن قالب، مستقل ارسال شود. |
-| Retry فرمان سرور | تصمیم پروژه، نه الزام Word | انتظار ۳۰ ثانیه و سه retry بعد از ارسال اول؛ حداکثر ۴ ارسال | attempt، پاسخ دیررس، قطع اتصال و نتیجهٔ مبهم باید آزمون شوند. |
+| retry گزارش کنتور | Word جاری §4.2 و §7.2؛ B.2.1 | کنتور پس از ۳۰ ثانیه بی‌پاسخی گزارش را تا ۳ بار دوباره می‌فرستد | این تایمر/شمارنده رفتار ترمینال است؛ سرور آن را سیاست retry خودش فرض نمی‌کند. پاسخ ادامه/پایان پس از enqueue بادوام دادهٔ همان فریم صادر می‌شود. |
 
 ## کد و آزمون موجود
 
@@ -117,11 +117,27 @@ Excel در برگه‌های `Simple Data Objects` و `Composite data objects` �
 | ورودی TCP و سقف فریم | `FrameParser.MaximumFrameLength`, `TcpServer` | رد طول اعلامی بالاتر از حد، coalesced frame، سقف اتصال، idle timeout و رد سقف بافر ناکافی | سقف فریم، اندازهٔ chunk، `MaxBufferedBytes` (pause/resume threshold)، تعداد اتصال و idle timeout تنظیم‌پذیرند؛ مقدار buffer برای یک فریم حداکثری به‌علاوهٔ یک chunk اعتبارسنجی می‌شود. تست بار برای مشاهدهٔ pause/resume هنوز لازم است. |
 | گزارش رسمی | `FrameParser`, `FrameDispatcher` | `FrameParser_ParsesOfficialPeriodicReportingFirstFrameVector` | قاب، metadata و تمام plaintext رمزگشایی‌شده از ciphertext رسمی byte-for-byte بررسی می‌شوند؛ رشتهٔ plaintext چاپی Word با ciphertext در بایت‌های صفر ناسازگار است و طول 49 در vector با قرارداد 50 تفاوت دارد. |
 | درخواست/پاسخ رسمی read | `FrameParser` | `FrameParser_ParsesOfficialTimeReadRequestVector`, `FrameParser_ParsesOfficialTimeReadResponseVector` | دو بردار B.2.2.1/.2، frame/CRC، SID، frame number و کل plaintext را بررسی می‌کنند؛ پاسخ‌های read منفی/نامعتبر در ماتریس مستقل Function Code ادامه دارند. |
-| هویت و replay گزارش بادوام | `ReportIdentity`, `FrameDispatcher`, `DurableTelemetryReportProcessor` | `Durable_alarm_and_frozen_reports_replay_idempotently_after_database_commit` | طبق تصمیم محصول، هر MID شناسهٔ جدا می‌سازد، حتی با payload یکسان؛ replay همان MID idempotent است. پس از reconnect با SID جدید، گزارش مجدداً ثبت می‌شود. |
-| map 50‌بایتی 70F2 | `TelemetryParser.Parse70F2` | `Parse70F2_UsesFiftyByteFieldMap` و تست‌های طول/BCD | offsetها اصلاح و طول غیر از ۵۰ رد می‌شود؛ ناسازگاری نمونهٔ B.2.1 باز است. |
+| هویت و replay گزارش بادوام | `ReportIdentity`, `FrameDispatcher`, `DurableTelemetryReportProcessor` | آزمون‌های dispatcher و spool | dedupe نشست با کلید دستگاه+شیء+payload است؛ retry همان گزارش با MID دیگر در همان نشست دوباره enqueue نمی‌شود. نشست تازه کلیدهای قبلی را پاک می‌کند و رفتار بین‌نشستی عمداً تغییر نکرده است. |
+| نقشهٔ دو نسخه‌ای 70F2 | `TelemetryParser.Parse70F2` | تست‌های map ۴۹/۵۰ بایتی و dispatcher | قالب ۵۰‌بایتی 260803 آفست ۲۴ پنج‌بایتی را به `CurrentPeriodAllowedVolumeLiters` نگاشت می‌کند. قالب ۴۹‌بایتی 260416 آفست ۲۴ چهار‌بایتی را به `RemainingAmount` نگاشت می‌کند و `CurrentPeriodAllowedVolumeLiters` را null می‌گذارد؛ فیلدهای بعدی یک بایت جابه‌جا هستند. capture رمزگشایی‌شده با CRC معتبر، payload واقعی ۴۹‌بایتی را تأیید کرد. |
 | رکوردهای B06B و B033-B036 | `RecordPayloadParser`, `RecordResponseParser`, Dispatcher | `ParseB06B`, `ParseDailyPeriodRecord_*`, `ParseMonthlyPeriodRecord_*`, `ParseRecordResponse_*`, `DispatcherStoresValidPeriodRecordsAndCompletesRecordCommand` | طول/BCD/مقادیر BE/واحد L آزموده و payload خام در PostgreSQL حفظ می‌شود؛ RecordTime دوره را با تاریخ آغاز ماه/سال نشان می‌دهد. offset پاسخ 07H/08H برابر ID=11، count=13 و داده=14 است؛ قالب continuation همچنان مبهم است. |
 | AES/CRC/FOTA | `AesCryptoService`, `Crc16`, builder/parser | vectorهای FOTA در `FotaProtocolTests`; `FrameDispatcher_RejectsServerToTerminalControlCodesFromMeter` | CRC مستقل، خطای padding و رد Control `02`/`05` در ورودی کنتور پوشش دارند؛ vector کامل مستقل read/write و پوشش کامل پاسخ‌های Function Code هنوز کم است. |
 | کاتالوگ فرمان | `SmartCommandEndpoints.Objects`, `RemoteDataObjectRules` | آزمون‌های `RemoteDataObjectRules_AcceptsAllDocumented70DAValues` و رد payload/مقادیر نامعتبر | 70DA از نظر طول و enum اعتبارسنجی می‌شود؛ پوشش کامل catalog و مجوزهای `0067H`/`70F4H`/`70F5H` هنوز لازم و اختلاف سند/Excel باز است. |
+
+## یافته‌های 260803: اختلاف اثبات‌شده و سؤال سازنده
+
+### اختلاف اثبات‌شده
+
+- سند جاری `Protocol Docs/Iranian Electromagnetic Water Meter Standard Communication Protocol_V0.3 (Public Version)-260803.docx`، پیوست A.1، جدول ۲۶، ص.۱۶، 70F2 را ۵۰ بایت می‌داند. آفست ۲۴ پنج‌بایتی و واحد آن ۱۰ لیتر است؛ مجموع فیلدها نیز ۵۰ می‌شود.
+- آرشیو `docs/archive/protocol/Iranian Electromagnetic Water Meter Standard Communication Protocol_V0.3 (Public Version)-260416.docx`، پیوست A.1، جدول ۲۶، ص.۱۶، طول ۴۹ و فیلد آفست ۲۴ چهار بایتی دارد. capture رمزگشایی‌شده با CRC معتبر نیز همین قالب ۴۹‌بایتی را نشان می‌دهد.
+- Excel `Protocol Docs/Overseas water meter - Iranian electromagnetic water meter - Data IDV04_20260203.xlsx`، برگهٔ `Dataset ID`، ردیف ۱۲ طول ۴۹ را نشان می‌دهد و ردیف‌های ۱۹–۲۰ برای زیرشناسهٔ 0027H طول ۴ بایت/واحد L ثبت می‌کنند؛ با Word جاری تعارض دارد.
+- Word جاری، پیوست B.2.1.1، ص.۲۰، نمونهٔ فریم طول 70F2 را `31H` (۴۹) می‌نویسد، در حالی‌که A.1 همان نسخه ۵۰ می‌گوید. این تعارض داخل نسخهٔ جاری اثبات‌شده است؛ نمونه به‌تنهایی پشتیبانی firmware از ۴۹ را ثابت نمی‌کند.
+- جدول A.1 جاری برای آفست ۲۴ ردپای ویرایشیِ «مقدار باقی‌مانده (remaining recharge amount)» و «حجم مجاز دورهٔ جاری» را کنار هم دارد و برای مقدار مجاز واحد ۱۰ لیتر می‌دهد. کد مقدار دوره را با نام و واحد مستقل نگه می‌دارد و `RemainingAllowance` آفست ۳۳ را جدا می‌کند.
+- Word جاری §4.2، §7.2 و نمونه‌های B.2.1.1/B.2.1.2 retry را رفتار کنتور می‌داند: انتظار ۳۰ ثانیه و حداکثر سه ارسال مجدد. متن، سیاست retry سرور را تعریف نمی‌کند. §7.2 پاسخ ادامه را از پایان گزارش بر اساس resume flag جدا می‌کند و فرمان‌های سرور را پس از پایان گزارش مجاز می‌داند.
+
+### سؤال سازنده
+
+- نسخهٔ firmware در capture ارائه‌شده payload ۴۹‌بایتی فرستاده است؛ فریم CRC معتبر داشت و چهار شیء `B064(6)`, `70F2(49)`, `B05C(10)`, `70EE(90)` رمزگشایی شد. هر دو نقشهٔ مستند 260416 و 260803 بر اساس طول شیء پشتیبانی می‌شوند. قالب ۴۹‌بایتی فیلد حجم مجاز دورهٔ جاری نسخهٔ 260803 را ندارد.
+- چرا نمونهٔ B.2.1.1 نسخهٔ 260803 هنوز length=`31H` دارد، در حالی‌که جدول همان نسخه طول ۵۰ را اعلام می‌کند؟ پاسخ firmware از متن فعلی اثبات‌پذیر نیست.
 
 ## گام‌های اجرایی بعد از ثبت ماتریس
 

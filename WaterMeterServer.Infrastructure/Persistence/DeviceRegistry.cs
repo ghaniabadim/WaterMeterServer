@@ -43,6 +43,7 @@ namespace WaterMeterServer.Infrastructure.Persistence
             _db.Entry(device).Property(x => x.LastReverseCumulative).IsModified = true;
             _db.Entry(device).Property(x => x.LastInstantaneousFlow).IsModified = true;
             _db.Entry(device).Property(x => x.LastRemainingAmount).IsModified = true;
+            _db.Entry(device).Property(x => x.LastCurrentPeriodAllowedVolumeLiters).IsModified = true;
             _db.Entry(device).Property(x => x.LastPumpRunningTime).IsModified = true;
 
             try

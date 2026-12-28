@@ -122,7 +122,7 @@ public sealed class FotaSimulatorTests
             new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
             ServeInvalidObjectAsync(listener, timeout.Token));
 
-        Assert.Contains(output, line => line.Contains("49-byte payload was ignored", StringComparison.Ordinal));
+        Assert.Contains(output, line => line.Contains("48-byte payload was ignored", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -224,7 +224,7 @@ public sealed class FotaSimulatorTests
     [Theory]
     [InlineData(SimulationScenario.Success, 0x01, 0x05)]
     [InlineData(SimulationScenario.CrcRetry, 0x01, 0x05)]
-    [InlineData(SimulationScenario.Resume, 0x02, 0x05)]
+    [InlineData(SimulationScenario.Resume, 0x01, 0x05)]
     [InlineData(SimulationScenario.InstallFailure, 0x01, 0x06)]
     public async Task TransferScenariosCompleteAndReportExpectedStatuses(
         SimulationScenario scenario,
@@ -432,7 +432,7 @@ public sealed class FotaSimulatorTests
         var report = await ReadFrameAsync(stream, parser, cancellationToken);
         Assert.Equal(ProtocolConstants.ControlReporting, report.ControlCode);
         Assert.True(FotaPayloadParser.TryFindReportedObject(report.DecryptedData, 0x70F2, out var objectPayload));
-        Assert.Equal(49, objectPayload.Length);
+        Assert.Equal(48, objectPayload.Length);
         await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, report.Mid, 1, 0), cancellationToken);
     }
 
@@ -553,7 +553,7 @@ public sealed class FotaSimulatorTests
             await stream.WriteAsync(builder.BuildFirmwareInfo(
                 sessionId, firmwareInfoMid, ++serverFrameNumber, 0, "02605303", firmwareSize, 0x12345678), cancellationToken);
 
-            uint offset = 0;
+            uint offset = scenario == SimulationScenario.Resume ? 4u : 0u;
             while (offset < firmwareSize)
             {
                 var segmentRequest = await ReadFrameAsync(stream, parser, cancellationToken);

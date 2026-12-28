@@ -20,6 +20,7 @@ namespace WaterMeterServer.Domain.Entities
         public double InstantaneousFlow { get; set; }  // دبی لحظه‌ای (m3/h)
 
         public double RemainingAmount { get; set; }    // مقدار باقی‌مانده شارژ
+        public double? CurrentPeriodAllowedVolumeLiters { get; set; }
         public uint PumpRunningTime { get; set; }      // زمان کارکرد پمپ (ساعت)
 
         public double RemainingAllowance { get; set; } // سهمیه باقی‌مانده دوره

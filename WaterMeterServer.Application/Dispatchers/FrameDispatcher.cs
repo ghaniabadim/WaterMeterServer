@@ -22,7 +22,6 @@ namespace WaterMeterServer.Application.Dispatchers
 {
     public sealed class FrameDispatcher : IFrameProcessor
     {
-        private static readonly TimeSpan FirmwareUpgradeTimeout = TimeSpan.FromMinutes(10);
         private readonly ILogger<FrameDispatcher> _logger;
         private readonly IProtocolBuilder _protocolBuilder;
         private readonly ISessionManager _sessionManager;
@@ -120,6 +119,8 @@ namespace WaterMeterServer.Application.Dispatchers
                 }
                 else
                 {
+                    var previousMid = context.LastTerminalMid;
+                    var previousFrameNumber = context.LastTerminalFrameNumber;
                     var disposition = context.AcceptTerminalFrame(
                         frame.Mid,
                         frame.FrameNo);
@@ -149,7 +150,15 @@ namespace WaterMeterServer.Application.Dispatchers
                     }
                     else
                     {
-                        data = await HandleTransportAsync(frame, context);
+                        try
+                        {
+                            data = await HandleTransportAsync(frame, context);
+                        }
+                        catch
+                        {
+                            context.RollbackTerminalFrame(frame.Mid, frame.FrameNo, previousMid, previousFrameNumber);
+                            throw;
+                        }
                     }
                 }
             }
@@ -318,15 +327,22 @@ namespace WaterMeterServer.Application.Dispatchers
                     upgradeRequest.State,
                     context.MeterId);
 
-                if (upgradeRequest.LastUpdatedAt.HasValue &&
-                    DateTime.UtcNow - upgradeRequest.LastUpdatedAt.Value > FirmwareUpgradeTimeout)
+                var now = DateTime.UtcNow;
+                if (FirmwareUpgradePolicy.HasExceededOperationDeadline(upgradeRequest, now))
                 {
-                    upgradeRequest.State = UpgradeState.Failed;
-                    upgradeRequest.LastErrorMessage =
-                        $"Firmware upgrade timed out after {FirmwareUpgradeTimeout.TotalMinutes:0} minutes.";
+                    FirmwareUpgradePolicy.Expire(upgradeRequest, now);
                     await db.SaveChangesAsync();
                     context.CurrentState = ConnectionContext.TransportState.EndConnection;
                     return await HandleTransportAsync(frame, context);
+                }
+
+                if (FirmwareUpgradePolicy.HasBeenInactive(upgradeRequest, now))
+                {
+                    _logger.LogInformation(
+                        "[FOTA] RequestId {RequestId} was inactive for more than {InactivityMinutes} minutes; keeping it resumable until its {DeadlineHours}-hour operation deadline.",
+                        upgradeRequest.Id,
+                        FirmwareUpgradePolicy.InactivityThreshold.TotalMinutes,
+                        FirmwareUpgradePolicy.OperationDeadline.TotalHours);
                 }
 
                 switch (upgradeRequest.State)
@@ -541,11 +557,16 @@ namespace WaterMeterServer.Application.Dispatchers
                                     return await HandleTransportAsync(frame, context);
                                 }
 
-                                if (chunkData.Length == 0)
+                                if (chunkData.Length != requestedLength)
                                 {
-                                    _logger.LogError("[FOTA Stream] Read 0 bytes. Offset out of bounds or file corrupted.");
+                                    _logger.LogError(
+                                        "[FOTA Stream] Incomplete firmware read. Offset={Offset}, Expected={ExpectedLength}, Actual={ActualLength}.",
+                                        requestedOffset,
+                                        requestedLength,
+                                        chunkData.Length);
                                     upgradeRequest.State = UpgradeState.Failed;
-                                    upgradeRequest.LastErrorMessage = "Read zero bytes from disk.";
+                                    upgradeRequest.LastErrorMessage =
+                                        $"Incomplete firmware read at offset {requestedOffset}: expected {requestedLength} bytes but read {chunkData.Length}.";
                                     await db.SaveChangesAsync();
 
                                     context.CurrentState = ConnectionContext.TransportState.EndConnection;
@@ -1554,14 +1575,18 @@ namespace WaterMeterServer.Application.Dispatchers
                     switch (objId)
                     {
                         case 0x70F2: // Terminal real-time data
-                            if (len == TelemetryParser.PayloadLength70F2)
+                        {
+                            var telemetryPayload = frame.DecryptedData.AsSpan(currentOffset, len);
+                            var telemetryReportKey = ReportIdentity.CreateSessionScoped(
+                                deviceId, objId, telemetryPayload, frame.SessionId);
+                            if (!context.HasAcceptedPeriodicReport(telemetryReportKey))
                             {
-                                var telemetryData = frame.DecryptedData.AsSpan(currentOffset, TelemetryParser.PayloadLength70F2);
                                 var record = TelemetryParser.Parse70F2(
-                                    telemetryData, deviceId, frame.SessionId, frame.Mid);
+                                    telemetryPayload, deviceId, frame.SessionId, frame.Mid);
 
                                 // Log behavior: Push to non-blocking telemetry batch buffer
                                 await _telemetryBuffer.PushRecordAsync(record);
+                                context.MarkPeriodicReportAccepted(telemetryReportKey);
 
                                 // Snapshot update behavior
                                 if (context.Device != null)
@@ -1573,28 +1598,28 @@ namespace WaterMeterServer.Application.Dispatchers
                                     context.Device.LastReverseCumulative = record.ReverseCumulative;
                                     context.Device.LastInstantaneousFlow = record.InstantaneousFlow;
                                     context.Device.LastRemainingAmount = record.RemainingAmount;
+                                    context.Device.LastCurrentPeriodAllowedVolumeLiters = record.CurrentPeriodAllowedVolumeLiters;
                                     context.Device.LastPumpRunningTime = record.PumpRunningTime;
                                     context.Device.LastSeenAt = nowInstant;
                                 }
                             }
-                            else
-                            {
-                                _logger.LogWarning(
-                                    "Ignoring 70F2 object with invalid payload length {Length}; expected {ExpectedLength}.",
-                                    len,
-                                    TelemetryParser.PayloadLength70F2);
-                            }
                             currentOffset += len;
                             break;
+                        }
 
                         case 0xB064: // Terminal identification parameters
+                        {
                             if (len == MeterIdentificationPayloadParser.PayloadLengthB064)
                             {
-                                _ = MeterIdentificationPayloadParser.ParseB064(
-                                    frame.DecryptedData.AsSpan(currentOffset, len));
-                                await EnqueueDurableReportAsync(deviceId, 0xB064,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
-                                    frame.SessionId, frame.Mid);
+                                var objectPayload = frame.DecryptedData.AsSpan(currentOffset, len);
+                                var reportKey = ReportIdentity.CreateSessionScoped(deviceId, objId, objectPayload, frame.SessionId);
+                                if (!context.HasAcceptedPeriodicReport(reportKey))
+                                {
+                                    _ = MeterIdentificationPayloadParser.ParseB064(objectPayload);
+                                    await EnqueueDurableReportAsync(deviceId, 0xB064, objectPayload.ToArray(), nowInstant, reportTime,
+                                        frame.SessionId, frame.Mid);
+                                    context.MarkPeriodicReportAccepted(reportKey);
+                                }
                             }
                             else
                             {
@@ -1605,39 +1630,61 @@ namespace WaterMeterServer.Application.Dispatchers
                             }
                             currentOffset += len;
                             break;
+                        }
 
                         case 0xB05C: // Daily frozen data 
+                        {
                             if (len == 10)
                             {
-                                _ = DailyFrozenPayloadParser.ParseB05C(frame.DecryptedData.AsSpan(currentOffset, len));
-                                await EnqueueDurableReportAsync(deviceId, 0xB05C,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
-                                    frame.SessionId, frame.Mid);
+                                var objectPayload = frame.DecryptedData.AsSpan(currentOffset, len);
+                                var reportKey = ReportIdentity.CreateSessionScoped(deviceId, objId, objectPayload, frame.SessionId);
+                                if (!context.HasAcceptedPeriodicReport(reportKey))
+                                {
+                                    _ = DailyFrozenPayloadParser.ParseB05C(objectPayload);
+                                    await EnqueueDurableReportAsync(deviceId, 0xB05C, objectPayload.ToArray(), nowInstant, reportTime,
+                                        frame.SessionId, frame.Mid);
+                                    context.MarkPeriodicReportAccepted(reportKey);
+                                }
                             }
                             currentOffset += len;
                             break;
+                        }
 
                         case 0xB070: // Alarm status word 
+                        {
                             if (len == 3)
                             {
-                                _ = AlarmStatusPayloadParser.ParseB070(frame.DecryptedData.AsSpan(currentOffset, len));
-                                await EnqueueDurableReportAsync(deviceId, 0xB070,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
-                                    frame.SessionId, frame.Mid);
+                                var objectPayload = frame.DecryptedData.AsSpan(currentOffset, len);
+                                var reportKey = ReportIdentity.CreateSessionScoped(deviceId, objId, objectPayload, frame.SessionId);
+                                if (!context.HasAcceptedPeriodicReport(reportKey))
+                                {
+                                    _ = AlarmStatusPayloadParser.ParseB070(objectPayload);
+                                    await EnqueueDurableReportAsync(deviceId, 0xB070, objectPayload.ToArray(), nowInstant, reportTime,
+                                        frame.SessionId, frame.Mid);
+                                    context.MarkPeriodicReportAccepted(reportKey);
+                                }
                             }
                             currentOffset += len;
                             break;
+                        }
 
                         case 0x70EE: 
+                        {
                             if (len == TerminalEventParser.PayloadLength)
                             {
-                                _ = TerminalEventParser.Parse70EE(frame.DecryptedData.AsSpan(currentOffset, len));
-                                await EnqueueDurableReportAsync(deviceId, 0x70EE,
-                                    frame.DecryptedData.AsSpan(currentOffset, len).ToArray(), nowInstant, reportTime,
-                                    frame.SessionId, frame.Mid);
+                                var objectPayload = frame.DecryptedData.AsSpan(currentOffset, len);
+                                var reportKey = ReportIdentity.CreateSessionScoped(deviceId, objId, objectPayload, frame.SessionId);
+                                if (!context.HasAcceptedPeriodicReport(reportKey))
+                                {
+                                    _ = TerminalEventParser.Parse70EE(objectPayload);
+                                    await EnqueueDurableReportAsync(deviceId, 0x70EE, objectPayload.ToArray(), nowInstant, reportTime,
+                                        frame.SessionId, frame.Mid);
+                                    context.MarkPeriodicReportAccepted(reportKey);
+                                }
                             }
                             currentOffset += len;
                             break;
+                        }
 
                         default:
                             _logger.LogWarning("Unknown Object ID 0x{Id:X4}. Stopping parse.", objId);

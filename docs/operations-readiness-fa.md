@@ -32,6 +32,7 @@ EF model در `WaterMeterServer.Infrastructure/Persistence/WaterMeterDbContext.c
 24. `20261114130000_AddTenantHierarchyAndUserMemberships`
 25. `20261114150000_RebuildUsageBucketsInTenantTimeZone`
 26. `20261114170000_AddUniqueTenantCode`
+27. `20261216120000_AddCurrentPeriodAllowedVolumeTelemetry`
 
 Compose تست `Database__ApplyMigrationsOnStartup=true` دارد و روی DB خالی اجرا شده است. Compose عادی و Compose سرور مقدار پیش‌فرض `false` دارند. اگر گزینه روی startup فعال شود، برنامه migrationهای ثبت‌شده را با `MigrateAsync` اجرا می‌کند و safety check migration اولیه را اعمال می‌کند. اجرای موفق روی DB خالی، اثبات upgrade از schema عملیاتی legacy نیست؛ snapshot قابل‌اعتماد از آن schema هنوز در دسترس نیست. پیش از هر upgrade از دیتابیس موجود، baseline و تطبیق schema لازم است.
 

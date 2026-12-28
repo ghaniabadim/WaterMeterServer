@@ -38,6 +38,19 @@ namespace WaterMeterServer.Domain.Models
         public bool PreparedCommandsFlushed { get; set; }
         public DateTime? ReadCommandRetryAtUtc { get; set; }
         public int ReadCommandAttemptsOnConnection { get; set; }
+        private readonly HashSet<string> _acceptedPeriodicReportKeys = new(StringComparer.Ordinal);
+
+        public bool HasAcceptedPeriodicReport(string reportKey) => _acceptedPeriodicReportKeys.Contains(reportKey);
+        public void MarkPeriodicReportAccepted(string reportKey) => _acceptedPeriodicReportKeys.Add(reportKey);
+
+        public void RollbackTerminalFrame(byte mid, ushort frameNumber, byte? previousMid, ushort? previousFrameNumber)
+        {
+            if (LastTerminalMid == mid && LastTerminalFrameNumber == frameNumber)
+            {
+                LastTerminalMid = previousMid;
+                LastTerminalFrameNumber = previousFrameNumber;
+            }
+        }
 
         public TerminalFrameDisposition AcceptTerminalFrame(byte mid, ushort frameNumber)
         {
@@ -72,6 +85,7 @@ namespace WaterMeterServer.Domain.Models
             LastTerminalMid = null;
             LastTerminalFrameNumber = null;
             LastResponse = null;
+            _acceptedPeriodicReportKeys.Clear();
             PreparedCommandAttemptIds.Clear();
             PreparedCommandsFlushed = false;
             ReadCommandRetryAtUtc = null;

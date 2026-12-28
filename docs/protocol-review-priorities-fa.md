@@ -8,7 +8,7 @@
 
 1. **[رفع‌شده و آزموده‌شده]** اختلاف offset پاسخ رکوردهای `07H/08H` اصلاح شد: Object ID در offset ۱۱، count در ۱۳ و داده از ۱۴ خوانده می‌شود. آزمون `ParseRecordResponse_UsesObjectIdAtElevenAndCountAtThirteen` این چیدمان و parserهای رکورد طول ناقص/اضافی را بررسی می‌کنند.
 2. **[رفع‌شده و آزموده‌شده]** طول قاب از HEAD جاری محاسبه می‌شود؛ دادهٔ پیشوندی، قاب ناقص، چند قاب چسبیده و طول اعلامی بالاتر از سقف پوشش دارند: `TryParse_SkipsNoiseBeforeHead`, `TryParse_RetainsIncompleteFrameUntilAllBytesArrive`, `TryParse_HandlesTwoCoalescedFramesOneAtATime` و `TryParse_RejectsDeclaredLengthAboveConfiguredMaximumBeforeBufferingPayload`.
-3. **[رفع در برابر مرجع جاری 260803]** parser و `TelemetryParser` برای `70F2H` payload دقیق ۵۰‌بایتی و فیلد پنج‌بایتی «مقدار باقی‌مانده» را enforce می‌کنند؛ `Parse70F2_UsesFiftyByteFieldMap` و آزمون‌های طول ۴۹/۵۱ این قاعده را می‌سنجند. Excel، بردار B.2.1 و snapshot Word آرشیوی 260416 هنوز ۴۹/۴ را نشان می‌دهند؛ تفاوت نسخه‌ها در ماتریس قرارداد ثبت شده و نباید با رفتار کد جاری اشتباه شود.
+3. **[پشتیبانی دو نسخه و آزموده‌شده]** `70F2H` با نقشهٔ نسخهٔ 260803 در ۵۰ بایت و نقشهٔ 260416 در ۴۹ بایت parse می‌شود؛ در قالب قدیمی offset 24 چهار بایت است و فیلدهای بعدی یک بایت جابه‌جا می‌شوند. capture معتبر با CRC طول واقعی ۴۹ را تأیید کرد؛ تست‌های parser و dispatcher هر دو قالب را می‌سنجند.
 4. **[رفع‌شده در مسیر ورودی]** parser دامنهٔ Control معتبر را می‌پذیرد و dispatcher فقط Control `01` را از کنتور پردازش می‌کند؛ Controlهای server-to-terminal یعنی `02` و `05` را رد می‌کند. آزمون `FrameDispatcher_RejectsServerToTerminalControlCodesFromMeter` هر دو را پوشش می‌دهد.
 5. **[رفع‌شده و آزموده‌شده]** طول `B06BH` از جمع اجزا ۲۵ بایت است؛ `ParseB06B_UsesTwentyFiveByteRecordLayout` آن را می‌سنجد و طول‌های دیگر رد می‌شوند. مقدار سلول Word که به صورت `1 7` استخراج می‌شود در ماتریس به‌عنوان ابهام استخراج، نه طول پذیرفته‌شده، ثبت است.
 
@@ -127,7 +127,7 @@
 4. **[رفع در محدودهٔ سیاست انتخاب‌شده]** شناسهٔ پایدار با SID/MID ساخته می‌شود؛ retry همان batch و duplicate همان فریم idempotent هستند. گزارش هم‌محتوا در MID یا نشست جدید یک report جدا می‌سازد و aggregation را یک‌بار برای همان report افزایش می‌دهد؛ این رفتار مصداق تصمیم کاربر است، نه exactly-once معنایی در برابر reconnect.
 5. **[رفع جزئی]** مکث پنج‌ثانیه‌ای پس از هر batch موفق حذف شده، backoff شکست حداکثر ۳۰ ثانیه و batch حداکثر ۱۰۰ است. هنوز اندازه‌گیری نرخ واقعی، تأخیر و تعداد worker مناسب برای بار هدف نداریم؛ file index اکنون انتخاب batch و gaugeها را بدون پیمایش کل پوشه انجام می‌دهد.
 6. **[باز؛ نیازمند load test]** پرشدن spool و `FullMode.Wait` می‌تواند پردازش frameهای چند meter را کند کند چون queue/consumer مشترک است. باید چندکنتوری و backpressure زیر بار سنجیده شود.
-7. **[رفع]** parser و صف 70F2 روی طول دقیق ۵۰ بایت هم‌راستا هستند؛ parser length دیگر را رد می‌کند و آزمون طول ۴۹/۵۱ بایت دارد.
+7. **[رفع]** parser و صف 70F2 طول‌های ۴۹ و ۵۰ بایت را با نقشهٔ نسخهٔ متناظر می‌پذیرند؛ طول‌های دیگر رد می‌شوند و آزمون‌های parser و dispatcher این مرزها را پوشش می‌دهند.
 8. **[رفع جزئی] دوام پذیرش هم‌راستا شده است.** 70F2 و B064/B05C/B070/70EE پیش از پاسخ در spool پایدار ثبت می‌شوند و workerهای جداگانه تراکنشی persist/ack می‌کنند. B064 در `alarm_status_logs` با نوع `IdentificationReport` و شناسهٔ یکتا ذخیره می‌شود؛ B070 هر گزارش را با ReportId یکتا ذخیره می‌کند؛ B05C raw log و 70EE رخدادهای parseشده را نگه می‌دارند. فهرست همهٔ شناسه‌های Remote/پشتیبانی‌شده هنوز exhaustive نیست.
 
 ### اولویت‌های پیشنهادی پیش از اصلاح

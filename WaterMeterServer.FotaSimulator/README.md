@@ -77,7 +77,7 @@ after the initial report; otherwise the server may end the session instead of
 servicing a duplicate.
 
 `invalid-object` sends a correctly framed report containing a `70F2` object
-with a 49-byte payload, then verifies the server ends the reporting session
+with a 48-byte payload, then verifies the server ends the reporting session
 normally. The server must ignore that object instead of persisting telemetry.
 
 `malformed-report` completes the handshake, then sends an invalid report frame
@@ -107,8 +107,13 @@ The simulator builds and parses wire frames itself; it does not call the
 server's `ProtocolBuilder` or `FrameParser`. The protocol test peer uses those
 server components to verify the simulator's emitted response independently.
 
-The `success`, `crc-retry`, and `resume` scenarios reconnect after download
-completion and report `4304H` status `0x05` to complete installation.
+The `resume` scenario keeps the documented `4304H` acceptance value `0x01`
+and starts its first `4306H` request at one chunk-size instead of offset zero.
+This checks that a non-zero requested offset is served. It does not simulate
+a dropped TCP connection or a WorkerService restart; those still need
+separate acceptance coverage. `success` and `crc-retry` report `4304H` status
+`0x05` after download to exercise the implementation's installation-result
+path.
 
 
 For TCP fragmentation testing, pass `--socket-write-chunk-size 2` to split every terminal frame into two-byte writes. An optional `--socket-write-delay-ms 1` inserts a delay between chunks; the default sends each frame in one write.

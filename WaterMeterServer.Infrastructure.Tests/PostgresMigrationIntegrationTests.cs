@@ -254,28 +254,32 @@ public sealed class PostgresMigrationIntegrationTests
                 Name = "Timezone rebuild test", Code = $"timezone-{Guid.NewGuid():N}",
                 Status = TenantStatus.Active, TimeZone = "Asia/Tehran"
             };
-            var device = new Device { SerialNumber = $"timezone-{Guid.NewGuid():N}", Tenant = tenant };
-            db.Devices.Add(device);
+            db.Tenants.Add(tenant);
             await db.SaveChangesAsync();
 
+            var deviceSerial = $"timezone-{Guid.NewGuid():N}";
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO devices ("SerialNumber", "Status", "TenantId", "LastSessionId", "IsUpgradePending", "HasPendingCommands")
+                VALUES ({deviceSerial}, {(short)DeviceStatus.Active}, {tenant.Id}, {0L}, {false}, {false});
+                """);
+            await db.Database.OpenConnectionAsync();
+            var deviceId = await ScalarLong(db.Database.GetDbConnection(),
+                $"SELECT \"Id\" FROM devices WHERE \"SerialNumber\"='{deviceSerial}'");
+
             var hourStart = Instant.FromUtc(2026, 10, 31, 21, 0); // 00:30 on Nov 1 in Tehran.
-            db.TelemetryRecords.AddRange(
-                new TelemetryRecord
-                {
-                    DeviceId = device.Id, ReportId = Guid.NewGuid().ToString("N"),
-                    RecordedAt = hourStart, TerminalTime = hourStart,
-                    PositiveCumulative = 100, ReverseCumulative = 4
-                },
-                new TelemetryRecord
-                {
-                    DeviceId = device.Id, ReportId = Guid.NewGuid().ToString("N"),
-                    RecordedAt = hourStart + Duration.FromMinutes(45),
-                    TerminalTime = hourStart + Duration.FromMinutes(45),
-                    PositiveCumulative = 110, ReverseCumulative = 5
-                });
+            var laterHourStart = hourStart + Duration.FromMinutes(45);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO telemetry_records
+                    ("DeviceId", "RecordedAt", "TerminalTime", "MainVoltage", "BackupVoltage", "SignalStrength",
+                     "PositiveCumulative", "ReverseCumulative", "InstantaneousFlow", "RemainingAmount", "PumpRunningTime",
+                     "RemainingAllowance", "AdditionalUsage", "MaxDailyTraffic", "AvgDailyFlowRate")
+                VALUES
+                    ({deviceId}, {hourStart.ToDateTimeUtc()}, {hourStart.ToDateTimeUtc()}, {0d}, {0d}, {0}, {100d}, {4d}, {0d}, {0d}, {0L}, {0d}, {0d}, {0d}, {0d}),
+                    ({deviceId}, {laterHourStart.ToDateTimeUtc()}, {laterHourStart.ToDateTimeUtc()}, {0d}, {0d}, {0}, {110d}, {5d}, {0d}, {0d}, {0L}, {0d}, {0d}, {0d}, {0d});
+                """);
             db.HourlyWaterUsages.Add(new HourlyWaterUsage
             {
-                DeviceId = device.Id, HourStart = hourStart,
+                DeviceId = deviceId, HourStart = hourStart,
                 FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
                 InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
                 InitialReverseCumulative = 4, FinalReverseCumulative = 5,
@@ -283,7 +287,7 @@ public sealed class PostgresMigrationIntegrationTests
             });
             db.DailyWaterUsages.Add(new DailyWaterUsage
             {
-                DeviceId = device.Id, UsageDate = new LocalDate(2026, 10, 31),
+                DeviceId = deviceId, UsageDate = new LocalDate(2026, 10, 31),
                 FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
                 InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
                 InitialReverseCumulative = 4, FinalReverseCumulative = 5,
@@ -291,7 +295,7 @@ public sealed class PostgresMigrationIntegrationTests
             });
             db.MonthlyWaterUsages.Add(new MonthlyWaterUsage
             {
-                DeviceId = device.Id, UsageYear = 2026, UsageMonth = 10,
+                DeviceId = deviceId, UsageYear = 2026, UsageMonth = 10,
                 FirstReadingAt = hourStart, LastReadingAt = hourStart + Duration.FromMinutes(45),
                 InitialPositiveCumulative = 100, FinalPositiveCumulative = 110,
                 InitialReverseCumulative = 4, FinalReverseCumulative = 5,
@@ -300,8 +304,8 @@ public sealed class PostgresMigrationIntegrationTests
             await db.SaveChangesAsync();
 
             await migrator.MigrateAsync();
-            var daily = await db.DailyWaterUsages.SingleAsync(item => item.DeviceId == device.Id);
-            var monthly = await db.MonthlyWaterUsages.SingleAsync(item => item.DeviceId == device.Id);
+            var daily = await db.DailyWaterUsages.SingleAsync(item => item.DeviceId == deviceId);
+            var monthly = await db.MonthlyWaterUsages.SingleAsync(item => item.DeviceId == deviceId);
             Assert.Equal(new LocalDate(2026, 11, 1), daily.UsageDate);
             Assert.Equal(2026, monthly.UsageYear);
             Assert.Equal(11, monthly.UsageMonth);
