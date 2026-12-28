@@ -31,7 +31,8 @@ public static class MeterMonitoringEndpoints
                         item.MainVoltage, item.BackupVoltage, item.SignalStrength,
                         item.PositiveCumulative, item.ReverseCumulative, item.InstantaneousFlow,
                         item.RemainingAmount, item.PumpRunningTime, item.RemainingAllowance,
-                        item.AdditionalUsage, item.MaxDailyTraffic, item.AvgDailyFlowRate))
+                        item.AdditionalUsage, item.MaxDailyTraffic, item.AvgDailyFlowRate,
+                        item.CurrentPeriodAllowedVolumeLiters))
                     .FirstOrDefaultAsync(ct);
                 var valveSnapshot = await db.DeviceSettingSnapshots.AsNoTracking()
                     .Where(item => item.DeviceId == device.Id && item.CommandId == 0x70DA)
@@ -65,7 +66,8 @@ public static class MeterMonitoringEndpoints
                         device.DailyFrozenSnapshot.PositiveCumulative,
                         device.DailyFrozenSnapshot.ReverseCumulative),
                     ToActiveAlarms(device.AlarmSnapshot),
-                    Format(device.AlarmSnapshot?.UpdatedAt)));
+                    Format(device.AlarmSnapshot?.UpdatedAt),
+                    device.LastCurrentPeriodAllowedVolumeLiters));
             });
 
             api.MapGet("/meters/{serialNumber}/telemetry", async (HttpContext http,
@@ -89,7 +91,8 @@ public static class MeterMonitoringEndpoints
                         item.MainVoltage, item.BackupVoltage, item.SignalStrength,
                         item.PositiveCumulative, item.ReverseCumulative, item.InstantaneousFlow,
                         item.RemainingAmount, item.PumpRunningTime, item.RemainingAllowance,
-                        item.AdditionalUsage, item.MaxDailyTraffic, item.AvgDailyFlowRate))
+                        item.AdditionalUsage, item.MaxDailyTraffic, item.AvgDailyFlowRate,
+                        item.CurrentPeriodAllowedVolumeLiters))
                     .ToListAsync(ct);
                 return Results.Ok(new Page<TelemetryResponse>(items, total, take, skip));
             });
@@ -274,13 +277,14 @@ public static class MeterMonitoringEndpoints
         double? MainVoltage, double? BackupVoltage, int? SignalStrength,
         double? PositiveCumulative, double? ReverseCumulative, double? InstantaneousFlow,
         double? RemainingAmount, long? PumpRunningTime, TelemetryResponse? LatestTelemetry,
-        FrozenResponse? LatestDailyFrozen, IReadOnlyList<string> ActiveAlarms, string? AlarmSnapshotAt);
+        FrozenResponse? LatestDailyFrozen, IReadOnlyList<string> ActiveAlarms, string? AlarmSnapshotAt,
+        double? CurrentPeriodAllowedVolumeLiters = null);
     public sealed record ValveStateResponse(int Code, string Label, string ObservedAt);
     public sealed record TelemetryResponse(string RecordedAt, string TerminalTime,
         double MainVoltage, double BackupVoltage, int SignalStrength, double PositiveCumulative,
         double ReverseCumulative, double InstantaneousFlow, double RemainingAmount,
         uint PumpRunningTime, double RemainingAllowance, double AdditionalUsage,
-        double MaxDailyTraffic, double AvgDailyFlowRate);
+        double MaxDailyTraffic, double AvgDailyFlowRate, double? CurrentPeriodAllowedVolumeLiters = null);
     public sealed record FrozenResponse(string FrozenAt, double PositiveCumulative, double ReverseCumulative);
     public sealed record UsageResponse(string Period, string FirstReadingAt, string LastReadingAt,
         double InitialPositiveCumulative, double FinalPositiveCumulative,

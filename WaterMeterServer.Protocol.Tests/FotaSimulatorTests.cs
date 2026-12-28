@@ -122,7 +122,7 @@ public sealed class FotaSimulatorTests
             new FotaTerminalSimulator(options, output.Add).RunAsync(timeout.Token),
             ServeInvalidObjectAsync(listener, timeout.Token));
 
-        Assert.Contains(output, line => line.Contains("49-byte payload was ignored", StringComparison.Ordinal));
+        Assert.Contains(output, line => line.Contains("48-byte payload was ignored", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -432,7 +432,7 @@ public sealed class FotaSimulatorTests
         var report = await ReadFrameAsync(stream, parser, cancellationToken);
         Assert.Equal(ProtocolConstants.ControlReporting, report.ControlCode);
         Assert.True(FotaPayloadParser.TryFindReportedObject(report.DecryptedData, 0x70F2, out var objectPayload));
-        Assert.Equal(49, objectPayload.Length);
+        Assert.Equal(48, objectPayload.Length);
         await stream.WriteAsync(builder.BuildEndFrameResponse(sessionId, report.Mid, 1, 0), cancellationToken);
     }
 

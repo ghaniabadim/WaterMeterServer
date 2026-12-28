@@ -5,7 +5,11 @@ namespace WaterMeterServer.Protocol
 {
     public static class TelemetryParser
     {
+        public const int LegacyPayloadLength70F2 = 49;
         public const int PayloadLength70F2 = 50;
+
+        public static bool IsSupportedPayloadLength70F2(int length)
+            => length is LegacyPayloadLength70F2 or PayloadLength70F2;
 
         public static TelemetryRecord Parse70F2(
             ReadOnlySpan<byte> data,
@@ -13,9 +17,9 @@ namespace WaterMeterServer.Protocol
             uint? sessionId = null,
             byte? mid = null)
         {
-            if (data.Length != PayloadLength70F2)
+            if (!IsSupportedPayloadLength70F2(data.Length))
                 throw new ArgumentException(
-                    $"70F2 payload must be exactly {PayloadLength70F2} bytes.", nameof(data));
+                    $"70F2 payload must be {LegacyPayloadLength70F2} or {PayloadLength70F2} bytes; got {data.Length}.", nameof(data));
 
             var record = new TelemetryRecord
             {
@@ -47,23 +51,40 @@ namespace WaterMeterServer.Protocol
             // این فیلد Signed (علامت‌دار) است
             record.InstantaneousFlow = Utils.ReadInt24BigEndian(data.Slice(21, 3)) * 10.0 / 1000.0;
 
-            // 8. Remaining amount (5 Bytes) - Offset 24
-            record.RemainingAmount = Utils.ReadUint40BigEndian(data.Slice(24, 5));
+            // 8. The 260803 format uses a five-byte current-period allowed volume.
+            // The 260416 format has a four-byte remaining amount at the same offset.
+            var isCurrentFormat = data.Length == PayloadLength70F2;
+            if (isCurrentFormat)
+            {
+                var currentPeriodAllowedVolumeInTenLiters = Utils.ReadUint40BigEndian(data.Slice(24, 5));
+                record.RemainingAmount = currentPeriodAllowedVolumeInTenLiters;
+                record.CurrentPeriodAllowedVolumeLiters = currentPeriodAllowedVolumeInTenLiters * 10.0;
+            }
+            else
+            {
+                record.RemainingAmount = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(24, 4));
+            }
 
-            // 9. Total pump operating time (4 Bytes) - Offset 29
-            record.PumpRunningTime = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(29, 4));
+            var fieldOffset = isCurrentFormat ? 29 : 28;
 
-            // 10. Remaining allowance (5 Bytes - Unit 10L) - Offset 33
-            record.RemainingAllowance = Utils.ReadUint40BigEndian(data.Slice(33, 5)) * 10.0 / 1000.0;
+            // 9. Total pump operating time (4 Bytes)
+            record.PumpRunningTime = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(fieldOffset, 4));
+            fieldOffset += 4;
 
-            // 11. Additional usage (5 Bytes - Unit 10L) - Offset 38
-            record.AdditionalUsage = Utils.ReadUint40BigEndian(data.Slice(38, 5)) * 10.0 / 1000.0;
+            // 10. Remaining allowance (5 Bytes - Unit 10L)
+            record.RemainingAllowance = Utils.ReadUint40BigEndian(data.Slice(fieldOffset, 5)) * 10.0 / 1000.0;
+            fieldOffset += 5;
 
-            // 12. Maximum daily traffic (3 Bytes - Unit 10L/h) - Offset 43
-            record.MaxDailyTraffic = Utils.ReadInt24BigEndian(data.Slice(43, 3)) * 10.0 / 1000.0;
+            // 11. Additional usage (5 Bytes - Unit 10L)
+            record.AdditionalUsage = Utils.ReadUint40BigEndian(data.Slice(fieldOffset, 5)) * 10.0 / 1000.0;
+            fieldOffset += 5;
 
-            // 13. Average daily flow rate (4 Bytes - Unit L/h) - Offset 46
-            record.AvgDailyFlowRate = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(46, 4)) / 100.0; // بر اساس مثال 1600 = 16.00
+            // 12. Maximum daily traffic (3 Bytes - Unit 10L/h)
+            record.MaxDailyTraffic = Utils.ReadInt24BigEndian(data.Slice(fieldOffset, 3)) * 10.0 / 1000.0;
+            fieldOffset += 3;
+
+            // 13. Average daily flow rate (4 Bytes - Unit L/h; 1600 represents 16.00 L/h)
+            record.AvgDailyFlowRate = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(fieldOffset, 4)) / 100.0;
 
             return record;
         }

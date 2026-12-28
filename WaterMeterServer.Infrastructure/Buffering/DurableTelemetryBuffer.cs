@@ -175,18 +175,19 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
     }
 
     public sealed record Envelope(int Version, long DeviceId, string RecordedAt, string TerminalTime,
-        int SignalStrength, uint PumpRunningTime, double[] Values, string? ReportId = null)
+        int SignalStrength, uint PumpRunningTime, double[] Values, string? ReportId = null,
+        double? CurrentPeriodAllowedVolumeLiters = null)
     {
-        public static Envelope From(TelemetryRecord r) => new(1, r.DeviceId,
+        public static Envelope From(TelemetryRecord r) => new(2, r.DeviceId,
             InstantPattern.ExtendedIso.Format(r.RecordedAt), InstantPattern.ExtendedIso.Format(r.TerminalTime),
             r.SignalStrength, r.PumpRunningTime,
             [r.MainVoltage, r.BackupVoltage, r.PositiveCumulative, r.ReverseCumulative,
              r.InstantaneousFlow, r.RemainingAmount, r.RemainingAllowance, r.AdditionalUsage,
-             r.MaxDailyTraffic, r.AvgDailyFlowRate], r.ReportId);
+             r.MaxDailyTraffic, r.AvgDailyFlowRate], r.ReportId, r.CurrentPeriodAllowedVolumeLiters);
 
         public TelemetryRecord ToRecord()
         {
-            if (Version != 1 || Values is not { Length: 10 } ||
+            if (Version is not (1 or 2) || Values is not { Length: 10 } ||
                 string.IsNullOrWhiteSpace(RecordedAt) || string.IsNullOrWhiteSpace(TerminalTime))
                 throw new InvalidDataException("Unsupported telemetry spool format.");
             var recordedAt = InstantPattern.ExtendedIso.Parse(RecordedAt);
@@ -201,7 +202,8 @@ public sealed class DurableTelemetryBuffer : ITelemetryBuffer, IDisposable
                 MainVoltage = Values[0], BackupVoltage = Values[1], PositiveCumulative = Values[2],
                 ReverseCumulative = Values[3], InstantaneousFlow = Values[4], RemainingAmount = Values[5],
                 RemainingAllowance = Values[6], AdditionalUsage = Values[7],
-                MaxDailyTraffic = Values[8], AvgDailyFlowRate = Values[9]
+                MaxDailyTraffic = Values[8], AvgDailyFlowRate = Values[9],
+                CurrentPeriodAllowedVolumeLiters = Version == 2 ? CurrentPeriodAllowedVolumeLiters : null
             };
         }
     }

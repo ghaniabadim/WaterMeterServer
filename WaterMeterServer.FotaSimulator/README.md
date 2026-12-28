@@ -77,7 +77,7 @@ after the initial report; otherwise the server may end the session instead of
 servicing a duplicate.
 
 `invalid-object` sends a correctly framed report containing a `70F2` object
-with a 49-byte payload, then verifies the server ends the reporting session
+with a 48-byte payload, then verifies the server ends the reporting session
 normally. The server must ignore that object instead of persisting telemetry.
 
 `malformed-report` completes the handshake, then sends an invalid report frame

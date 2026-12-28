@@ -6,6 +6,18 @@ namespace WaterMeterServer.Protocol;
 
 public static class ReportIdentity
 {
+    public static string CreateSessionScoped(long deviceId, ushort objectId, ReadOnlySpan<byte> payload, uint sessionId)
+    {
+        Span<byte> prefix = stackalloc byte[14];
+        BinaryPrimitives.WriteInt64BigEndian(prefix, deviceId);
+        BinaryPrimitives.WriteUInt16BigEndian(prefix[8..], objectId);
+        BinaryPrimitives.WriteUInt32BigEndian(prefix[10..], sessionId);
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        hash.AppendData(prefix);
+        hash.AppendData(payload);
+        return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
     public static string Create(
         long deviceId,
         ushort objectId,

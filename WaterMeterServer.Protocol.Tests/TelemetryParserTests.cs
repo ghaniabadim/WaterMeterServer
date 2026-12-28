@@ -87,6 +87,37 @@ public sealed class TelemetryParserTests
         Assert.Equal(0.5, result.ReverseCumulative, 6);
         Assert.Equal(-0.02, result.InstantaneousFlow, 6);
         Assert.Equal((double)0x0102030405L, result.RemainingAmount);
+        Assert.Equal((double)0x0102030405L * 10.0, result.CurrentPeriodAllowedVolumeLiters);
+        Assert.Equal(0x01020304u, result.PumpRunningTime);
+        Assert.Equal(0.1, result.RemainingAllowance, 6);
+        Assert.Equal(0.2, result.AdditionalUsage, 6);
+        Assert.Equal(-0.03, result.MaxDailyTraffic, 6);
+        Assert.Equal(16.0, result.AvgDailyFlowRate, 6);
+    }
+
+    [Fact]
+    public void Parse70F2_UsesLegacyFortyNineByteFieldMap()
+    {
+        var payload = new byte[TelemetryParser.LegacyPayloadLength70F2];
+        byte[] clock = [0x24, 0x01, 0x02, 0x03, 0x04, 0x05];
+        clock.CopyTo(payload, 0);
+        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(6, 2), 2500);
+        BinaryPrimitives.WriteUInt16BigEndian(payload.AsSpan(8, 2), 3300);
+        payload[10] = 17;
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x64 }.CopyTo(payload, 11);
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x32 }.CopyTo(payload, 16);
+        new byte[] { 0xFF, 0xFF, 0xFE }.CopyTo(payload, 21);
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(24, 4), 0x01020304);
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(28, 4), 0x01020304);
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x0A }.CopyTo(payload, 32);
+        new byte[] { 0x00, 0x00, 0x00, 0x00, 0x14 }.CopyTo(payload, 37);
+        new byte[] { 0xFF, 0xFF, 0xFD }.CopyTo(payload, 42);
+        BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(45, 4), 1600);
+
+        var result = TelemetryParser.Parse70F2(payload, deviceId: 123);
+
+        Assert.Equal((double)0x01020304u, result.RemainingAmount);
+        Assert.Null(result.CurrentPeriodAllowedVolumeLiters);
         Assert.Equal(0x01020304u, result.PumpRunningTime);
         Assert.Equal(0.1, result.RemainingAllowance, 6);
         Assert.Equal(0.2, result.AdditionalUsage, 6);
@@ -114,7 +145,7 @@ public sealed class TelemetryParserTests
     }
 
     [Theory]
-    [InlineData(49)]
+    [InlineData(48)]
     [InlineData(51)]
     public void Parse70F2_RejectsPayloadWithWrongLength(int length)
     {

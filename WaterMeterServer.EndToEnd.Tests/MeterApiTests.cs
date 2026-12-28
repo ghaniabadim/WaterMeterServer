@@ -352,12 +352,14 @@ public sealed class MeterApiTests
                 seededDevice.LastReverseCumulative = 2.5;
                 seededDevice.LastInstantaneousFlow = 0.75;
                 seededDevice.LastSignalStrength = 87;
+                seededDevice.LastCurrentPeriodAllowedVolumeLiters = 1234567890;
                 seed.TelemetryRecords.Add(new TelemetryRecord
                 {
                     DeviceId = deviceId, ReportId = $"meter-api-{suffix}", RecordedAt = recordedAt,
                     TerminalTime = recordedAt, MainVoltage = 3.6, BackupVoltage = 3.4,
                     SignalStrength = 88, PositiveCumulative = 12.5, ReverseCumulative = 0.5,
                     InstantaneousFlow = 1.25, RemainingAmount = 20, PumpRunningTime = 2,
+                    CurrentPeriodAllowedVolumeLiters = 1234567890,
                     RemainingAllowance = 15, AdditionalUsage = 0.25, MaxDailyTraffic = 2.5,
                     AvgDailyFlowRate = 1.1
                 });
@@ -486,6 +488,8 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await monitoring.Content.ReadAsStringAsync());
                 Assert.Equal(recordedAt.ToString(), json.RootElement.GetProperty("latestTelemetry")
                     .GetProperty("recordedAt").GetString());
+                Assert.Equal(1234567890, json.RootElement.GetProperty("latestTelemetry")
+                    .GetProperty("currentPeriodAllowedVolumeLiters").GetDouble());
                 Assert.Contains("LowBattery", json.RootElement.GetProperty("activeAlarms")
                     .EnumerateArray().Select(item => item.GetString()));
                 Assert.True(json.RootElement.GetProperty("pumpOff").GetBoolean());
@@ -502,6 +506,8 @@ public sealed class MeterApiTests
                 using var json = JsonDocument.Parse(await telemetry.Content.ReadAsStringAsync());
                 Assert.Equal(1, json.RootElement.GetProperty("total").GetInt32());
                 Assert.Equal(88, json.RootElement.GetProperty("items")[0].GetProperty("signalStrength").GetInt32());
+                Assert.Equal(1234567890, json.RootElement.GetProperty("items")[0]
+                    .GetProperty("currentPeriodAllowedVolumeLiters").GetDouble());
             }
             foreach (var granularity in new[] { "hourly", "daily", "monthly" })
             {

@@ -498,6 +498,9 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                     b.Property<double?>("LastRemainingAmount")
                         .HasColumnType("double precision");
 
+                    b.Property<double?>("LastCurrentPeriodAllowedVolumeLiters")
+                        .HasColumnType("double precision");
+
                     b.Property<double?>("LastReverseCumulative")
                         .HasColumnType("double precision");
 
@@ -1409,6 +1412,9 @@ namespace WaterMeterServer.Infrastructure.Persistence.Migrations
                         .HasColumnType("double precision");
 
                     b.Property<double>("RemainingAmount")
+                        .HasColumnType("double precision");
+
+                    b.Property<double?>("CurrentPeriodAllowedVolumeLiters")
                         .HasColumnType("double precision");
 
                     b.Property<string>("ReportId")

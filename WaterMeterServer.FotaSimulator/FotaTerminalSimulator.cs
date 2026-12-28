@@ -507,7 +507,7 @@ namespace WaterMeterServer.FotaSimulator
             byte mid = NextMid();
             await SendAsync(
                 stream,
-                BuildReport(mid, new ReportedObject(0x70F2, new byte[TelemetryParser.PayloadLength70F2 - 1])),
+                BuildReport(mid, new ReportedObject(0x70F2, new byte[TelemetryParser.LegacyPayloadLength70F2 - 1])),
                 cancellationToken);
 
             ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
@@ -519,7 +519,7 @@ namespace WaterMeterServer.FotaSimulator
                 throw new InvalidDataException("End Frame session ID does not match the active session.");
             }
 
-            _log("A framed 70F2 object with a 49-byte payload was ignored; the server ended the session normally.");
+            _log("A framed 70F2 object with a 48-byte payload was ignored; the server ended the session normally.");
         }
 
         private void ValidateDuplicateScenarioCommand(ReceivedFrame response)

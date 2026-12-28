@@ -28,7 +28,10 @@ trap cleanup EXIT HUP INT TERM
 wait_for_postgres() {
     container=$1
     attempt=0
-    until docker exec "$container" pg_isready -U mdm_backup_test -d mdm_backup_test >/dev/null 2>&1; do
+    # pg_isready can return success while the server is starting even if the
+    # requested database has not been created yet. Verify the actual DB instead.
+    until docker exec "$container" psql -v ON_ERROR_STOP=1 -At \
+        -U mdm_backup_test -d mdm_backup_test -c 'SELECT 1' >/dev/null 2>&1; do
         attempt=$((attempt + 1))
         if [ "$attempt" -ge 30 ]; then
             docker logs "$container"
