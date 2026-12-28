@@ -374,7 +374,7 @@ public sealed class SubscriberOperatingUnitApiTests
                 using var json = JsonDocument.Parse(await profileUpdate.Content.ReadAsStringAsync());
                 Assert.Equal("کاربر ویرایش‌شده", json.RootElement.GetProperty("fullName").GetString());
             }
-            using (var partialProfileUpdate = await userClient.PatchAsJsonAsync("/api/v2/users/me", new { city = "تهران" }))
+            using (var partialProfileUpdate = await userClient.PatchAsJsonAsync("/api/v2/users/me", new { province = "تهران", city = "تهران" }))
                 Assert.Equal(HttpStatusCode.OK, partialProfileUpdate.StatusCode);
             using (var canonicalMe = await userClient.GetAsync("/api/v2/users/me"))
             {

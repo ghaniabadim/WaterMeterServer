@@ -1961,6 +1961,7 @@ components:
         reverseCumulative: { type: number, nullable: true, description: مترمکعب }
         instantaneousFlow: { type: number, nullable: true, description: مترمکعب بر ساعت }
         remainingAmount: { type: number, nullable: true }
+        currentPeriodAllowedVolumeLiters: { type: number, nullable: true, description: مقدار مجاز دورهٔ جاری از 70F2، بر حسب لیتر }
         pumpRunningTime: { type: integer, format: int64, nullable: true }
         latestTelemetry: { allOf: [{ $ref: '#/components/schemas/TelemetryRecord' }], nullable: true }
         latestDailyFrozen: { allOf: [{ $ref: '#/components/schemas/FrozenSnapshot' }], nullable: true }
@@ -1985,6 +1986,7 @@ components:
         reverseCumulative: { type: number, description: مترمکعب }
         instantaneousFlow: { type: number, description: مترمکعب بر ساعت }
         remainingAmount: { type: number }
+        currentPeriodAllowedVolumeLiters: { type: number, nullable: true, description: مقدار مجاز دورهٔ جاری از 70F2، بر حسب لیتر }
         pumpRunningTime: { type: integer, format: int64 }
         remainingAllowance: { type: number }
         additionalUsage: { type: number }

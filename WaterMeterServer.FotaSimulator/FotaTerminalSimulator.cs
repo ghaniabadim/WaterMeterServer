@@ -144,9 +144,7 @@ namespace WaterMeterServer.FotaSimulator
             _log(
                 $"430C received. Target={Convert.ToHexString(upgradeRequest.AsSpan(1, 4))}, Current={Convert.ToHexString(upgradeRequest.AsSpan(5, 4))}");
 
-            byte acceptanceStatus = _options.Scenario == SimulationScenario.Resume
-                ? (byte)0x02
-                : (byte)0x01;
+            byte acceptanceStatus = 0x01;
             byte statusMid = NextMid();
             await SendAsync(
                 stream,
@@ -171,7 +169,9 @@ namespace WaterMeterServer.FotaSimulator
             _log(
                 $"4305 received. Size={firmwareSize}, CRC32=0x{firmwareCrc32:X8}");
 
-            int offset = 0;
+            int offset = _options.Scenario == SimulationScenario.Resume
+                ? _options.ChunkSize
+                : 0;
             bool retriedFirstChunk = false;
             while (offset < firmwareSize)
             {
@@ -507,7 +507,7 @@ namespace WaterMeterServer.FotaSimulator
             byte mid = NextMid();
             await SendAsync(
                 stream,
-                BuildReport(mid, new ReportedObject(0x70F2, new byte[TelemetryParser.PayloadLength70F2 - 1])),
+                BuildReport(mid, new ReportedObject(0x70F2, new byte[TelemetryParser.LegacyPayloadLength70F2 - 1])),
                 cancellationToken);
 
             ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
@@ -519,7 +519,7 @@ namespace WaterMeterServer.FotaSimulator
                 throw new InvalidDataException("End Frame session ID does not match the active session.");
             }
 
-            _log("A framed 70F2 object with a 49-byte payload was ignored; the server ended the session normally.");
+            _log("A framed 70F2 object with a 48-byte payload was ignored; the server ended the session normally.");
         }
 
         private void ValidateDuplicateScenarioCommand(ReceivedFrame response)

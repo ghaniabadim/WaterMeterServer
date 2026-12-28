@@ -233,8 +233,20 @@ public static class SmartCommandEndpoints
                     await file.CopyToAsync(stream, ct);
 
                 var crc = await storage.CalculateCrc32Async(path, ct);
-                var active = await db.FirmwareUpgradeRequests.AnyAsync(x =>
-                    x.MeterId == serialNumber && x.State != UpgradeState.Completed && x.State != UpgradeState.Failed, ct);
+                var now = DateTime.UtcNow;
+                var activeRequests = await db.FirmwareUpgradeRequests
+                    .Where(x => x.MeterId == serialNumber &&
+                                x.State != UpgradeState.Completed && x.State != UpgradeState.Failed)
+                    .ToListAsync(ct);
+                var expiredRequests = activeRequests
+                    .Where(x => FirmwareUpgradePolicy.HasExceededOperationDeadline(x, now))
+                    .ToArray();
+                foreach (var expiredRequest in expiredRequests)
+                    FirmwareUpgradePolicy.Expire(expiredRequest, now);
+                if (expiredRequests.Length > 0)
+                    await db.SaveChangesAsync(ct);
+
+                var active = activeRequests.Any(FirmwareUpgradePolicy.IsActive);
                 if (active)
                     return Results.Conflict(new { message = "برای این کنتور یک ارتقای فریمور فعال وجود دارد." });
 

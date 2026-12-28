@@ -62,6 +62,46 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Fact]
+    public async Task VersionOneTelemetrySpoolRecordLoadsWithoutInventingPeriodVolume()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "mdm-spool-v1-compat-" + Guid.NewGuid());
+        try
+        {
+            using (var writer = new DurableTelemetryBuffer(path))
+            {
+                // Materialize a V1 fixture with the original ten-value layout.
+                var record = new TelemetryRecord
+                {
+                    DeviceId = 42,
+                    RecordedAt = Instant.FromUtc(2026, 10, 13, 12, 0),
+                    TerminalTime = Instant.FromUtc(2026, 10, 13, 11, 59),
+                    RemainingAmount = 12345
+                };
+                var envelope = DurableTelemetryBuffer.Envelope.From(record);
+                var legacyEnvelope = new
+                {
+                    Version = 1,
+                    envelope.DeviceId,
+                    envelope.RecordedAt,
+                    envelope.TerminalTime,
+                    envelope.SignalStrength,
+                    envelope.PumpRunningTime,
+                    envelope.Values,
+                    envelope.ReportId
+                };
+                await File.WriteAllBytesAsync(Path.Combine(path, "legacy.json"),
+                    JsonSerializer.SerializeToUtf8Bytes(legacyEnvelope));
+            }
+
+            using var reader = new DurableTelemetryBuffer(path);
+            var restored = Assert.Single(await reader.PopRecordsAsync(10, CancellationToken.None));
+            Assert.Equal(12345, restored.RemainingAmount);
+            Assert.Null(restored.CurrentPeriodAllowedVolumeLiters);
+        }
+        finally { if (Directory.Exists(path)) Directory.Delete(path, recursive: true); }
+    }
+
+    [Fact]
     public async Task CapacityFailureDoesNotAcceptOrDeleteRecords()
     {
         var path = Path.Combine(Path.GetTempPath(), "mdm-spool-test-" + Guid.NewGuid());
@@ -420,13 +460,9 @@ public sealed class DurableTelemetryBufferTests
             Assert.NotNull(await dispatcher.DispatchAsync(nextMidFrame, context));
 
             var persisted = await reportBuffer.PopReportsAsync(10, CancellationToken.None);
-            Assert.Equal(4, persisted.Length);
-            Assert.Equal(2, persisted.Count(report => report.ObjectId == 0xB05C));
-            Assert.Equal(2, persisted.Count(report => report.ObjectId == 0xB064));
-            Assert.Equal(2, persisted.Where(report => report.ObjectId == 0xB05C)
-                .Select(report => report.ReportId).Distinct().Count());
-            Assert.Equal(2, persisted.Where(report => report.ObjectId == 0xB064)
-                .Select(report => report.ReportId).Distinct().Count());
+            Assert.Equal(2, persisted.Length);
+            Assert.Single(persisted, report => report.ObjectId == 0xB05C);
+            Assert.Single(persisted, report => report.ObjectId == 0xB064);
             Assert.All(persisted, report => Assert.Equal(42, report.DeviceId));
             Assert.All(persisted.Where(report => report.ObjectId == 0xB05C), report =>
                 Assert.Equal(payload.AsSpan(15, 10).ToArray(), report.Payload));
@@ -436,6 +472,80 @@ public sealed class DurableTelemetryBufferTests
         finally
         {
             if (Directory.Exists(reportsPath)) Directory.Delete(reportsPath, recursive: true);
+            if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(TelemetryParser.LegacyPayloadLength70F2)]
+    [InlineData(TelemetryParser.PayloadLength70F2)]
+    public async Task DispatcherAcceptsBoth70F2LayoutsAndDoesNotQueueSameReportTwiceWithinSessionAcrossDifferentMids(int objectLength)
+    {
+        var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-periodic-report-dedupe-" + Guid.NewGuid());
+        const string serial = "periodic-report-dedupe-test";
+        var sessions = new SessionManager();
+        var sessionId = sessions.GenerateSessionId(serial);
+
+        try
+        {
+            using var telemetryBuffer = new DurableTelemetryBuffer(telemetryPath, 1024 * 1024);
+            using var services = new ServiceCollection()
+                .AddSingleton<IDeviceRegistry>(new DispatchDeviceRegistry())
+                .BuildServiceProvider();
+            var dispatcher = new FrameDispatcher(
+                NullLogger<FrameDispatcher>.Instance,
+                new ProtocolBuilder(new AesCryptoService("676F6C64636172643030323530323533")),
+                sessions,
+                telemetryBuffer,
+                services.GetRequiredService<IServiceScopeFactory>(),
+                new LogQueue());
+
+            var payload = new byte[12 + 3 + objectLength];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload, sessionId);
+            payload[8] = 0x41;
+            payload[11] = 1;
+            payload[12] = 0x70;
+            payload[13] = 0xF2;
+            payload[14] = (byte)objectLength;
+            var report = payload.AsSpan(15, objectLength);
+            Convert.FromHexString("240102030405").CopyTo(report);
+            if (objectLength == TelemetryParser.LegacyPayloadLength70F2)
+            {
+                Convert.FromHexString("01020304").CopyTo(report[24..]);
+                Convert.FromHexString("01020304").CopyTo(report[28..]);
+            }
+            else
+            {
+                Convert.FromHexString("0102030405").CopyTo(report[24..]);
+            }
+
+            var context = new ConnectionContext
+            {
+                MeterId = serial,
+                SessionId = sessionId,
+                Device = new Device { Id = 42, SerialNumber = serial }
+            };
+            var first = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 1,
+                ProtocolConstants.ControlReporting, payload) { SessionId = sessionId, FrameNo = 1 };
+            var replay = new MeterFrame(ProtocolConstants.TypeTransport, 0, 0, 2,
+                ProtocolConstants.ControlReporting, payload) { SessionId = sessionId, FrameNo = 2 };
+
+            Assert.NotNull(await dispatcher.DispatchAsync(first, context));
+            Assert.NotNull(await dispatcher.DispatchAsync(replay, context));
+            var records = await telemetryBuffer.PopRecordsAsync(10, CancellationToken.None);
+            var record = Assert.Single(records);
+            if (objectLength == TelemetryParser.LegacyPayloadLength70F2)
+            {
+                Assert.Equal((double)0x01020304u, record.RemainingAmount);
+                Assert.Null(record.CurrentPeriodAllowedVolumeLiters);
+            }
+            else
+            {
+                Assert.Equal((double)0x0102030405L * 10.0, record.CurrentPeriodAllowedVolumeLiters);
+            }
+        }
+        finally
+        {
             if (Directory.Exists(telemetryPath)) Directory.Delete(telemetryPath, recursive: true);
         }
     }
@@ -501,9 +611,9 @@ public sealed class DurableTelemetryBufferTests
     }
 
     [Theory]
-    [InlineData(49)]
+    [InlineData(48)]
     [InlineData(51)]
-    public async Task DispatcherIgnores70F2ObjectWithInvalidPayloadLength(int objectLength)
+    public async Task DispatcherRejects70F2ObjectWithInvalidPayloadLengthWithoutAcknowledging(int objectLength)
     {
         var telemetryPath = Path.Combine(Path.GetTempPath(), "mdm-invalid-70f2-" + Guid.NewGuid());
         const string serial = "invalid-70f2-dispatch-test";
@@ -547,9 +657,10 @@ public sealed class DurableTelemetryBufferTests
             context.ResetForNewSession(sessionId);
             context.Device = new Device { Id = 42, SerialNumber = serial };
 
-            var response = await dispatcher.DispatchAsync(frame, context);
+            await Assert.ThrowsAsync<ArgumentException>(() => dispatcher.DispatchAsync(frame, context));
 
-            Assert.NotNull(response);
+            Assert.Null(context.LastResponse);
+            Assert.Null(context.LastTerminalMid);
             Assert.Empty(Directory.GetFiles(telemetryPath, "*.json"));
             Assert.Equal(ConnectionContext.TransportState.WaitForReporting, context.CurrentState);
         }

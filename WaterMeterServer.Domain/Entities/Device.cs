@@ -49,6 +49,7 @@ namespace WaterMeterServer.Domain.Entities
         public double? LastReverseCumulative { get; set; }
         public double? LastInstantaneousFlow { get; set; }
         public double? LastRemainingAmount { get; set; }
+        public double? LastCurrentPeriodAllowedVolumeLiters { get; set; }
         public long? LastPumpRunningTime { get; set; }
 
         // روابط معکوس دیتابیس
