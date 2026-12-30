@@ -827,9 +827,10 @@ public sealed class CommandApiTcpEndToEndTests
 
             var firmwareMessages = new List<string>();
             var firmwareSimulator = SimulatorOptions.Create(
-                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.Resume);
+                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.ReconnectResume);
             await new FotaTerminalSimulator(firmwareSimulator, firmwareMessages.Add).RunAsync();
-            Assert.Equal(2, firmwareMessages.Count(message => message.StartsWith("4307 received.", StringComparison.Ordinal)));
+            Assert.Equal(2, firmwareMessages.Count(message => message.StartsWith("430C received", StringComparison.Ordinal)));
+            Assert.Equal(3, firmwareMessages.Count(message => message.StartsWith("4307 received", StringComparison.Ordinal)));
 
             using (var completedFirmwareResponse = await http.GetAsync($"/api/firmware/{firmwareRequestId}"))
             {
@@ -843,6 +844,15 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var device = await completedDb.Devices.AsNoTracking().SingleAsync(item => item.SerialNumber == meterId);
                 Assert.Equal("1.2.0", device.FirmwareVersion);
+
+                var sentChunks = await completedDb.FirmwareChunkLogs.AsNoTracking()
+                    .Where(item => item.FirmwareUpgradeRequestId == firmwareRequestId &&
+                                   item.Result == FirmwareChunkResult.Sent)
+                    .OrderBy(item => item.Id)
+                    .ToListAsync();
+                Assert.Equal(new[] { 0, 256, 512 }, sentChunks.Select(item => item.Offset));
+                Assert.NotEqual(sentChunks[0].SessionId, sentChunks[1].SessionId);
+                Assert.Equal(sentChunks[1].SessionId, sentChunks[2].SessionId);
             }
 
             long expiredFirmwareRequestId;

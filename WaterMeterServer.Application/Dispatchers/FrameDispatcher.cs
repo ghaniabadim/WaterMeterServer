@@ -729,6 +729,72 @@ namespace WaterMeterServer.Application.Dispatchers
                                 return await HandleTransportAsync(frame, context);
                             }
 
+                            // A new authenticated session can arrive after the terminal lost
+                            // the previous TCP connection. Re-issue the same 430C request so
+                            // the terminal can re-enter the transfer flow and tell us its
+                            // actual resume offset in a subsequent 4306 report. CurrentOffset
+                            // is only the last offset sent by the server; it is not proof that
+                            // the terminal received or persisted that chunk.
+                            if (upgradeRequest.State == UpgradeState.DataTransferring &&
+                                context.SessionId.HasValue)
+                            {
+                                var lastSentChunk = await db.FirmwareChunkLogs
+                                    .Where(x => x.FirmwareUpgradeRequestId == upgradeRequest.Id &&
+                                                x.Result == FirmwareChunkResult.Sent)
+                                    .OrderByDescending(x => x.Id)
+                                    .Select(x => new { x.SessionId })
+                                    .FirstOrDefaultAsync();
+
+                                if (lastSentChunk != null && lastSentChunk.SessionId != context.SessionId.Value)
+                                {
+                                    try
+                                    {
+                                        var storage = scope.ServiceProvider.GetRequiredService<IFirmwareStorageService>();
+                                        int actualSize = await storage.GetFileSizeAsync(upgradeRequest.FilePath);
+                                        if (actualSize <= 0 || actualSize != upgradeRequest.FileSize)
+                                        {
+                                            throw new InvalidDataException(
+                                                $"Firmware file size mismatch. Expected={upgradeRequest.FileSize}, Actual={actualSize}.");
+                                        }
+
+                                        uint actualCrc = await storage.CalculateCrc32Async(upgradeRequest.FilePath);
+                                        if (actualCrc != upgradeRequest.FileCrc32)
+                                        {
+                                            throw new InvalidDataException(
+                                                $"Firmware CRC32 mismatch. Expected=0x{upgradeRequest.FileCrc32:X8}, Actual=0x{actualCrc:X8}.");
+                                        }
+                                    }
+                                    catch (Exception ex) when (ex is IOException or InvalidDataException)
+                                    {
+                                        upgradeRequest.State = UpgradeState.Failed;
+                                        upgradeRequest.LastErrorMessage = ex.Message;
+                                        upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
+                                        await db.SaveChangesAsync();
+                                        context.CurrentState = ConnectionContext.TransportState.EndConnection;
+                                        return await HandleTransportAsync(frame, context);
+                                    }
+
+                                    string currentVersion = context.Device?.FirmwareVersion ?? "02605302";
+                                    upgradeRequest.State = UpgradeState.RequestInitiated;
+                                    upgradeRequest.RetryCount = 0;
+                                    upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
+                                    await db.SaveChangesAsync();
+
+                                    _logger.LogInformation(
+                                        "[FOTA] Re-issuing 430CH for resumable RequestId {RequestId} after reconnect. LastSentOffset={LastSentOffset}; the next 4306 offset remains terminal-authoritative.",
+                                        upgradeRequest.Id,
+                                        upgradeRequest.CurrentOffset);
+
+                                    return _protocolBuilder.BuildWriteFirmwareRequest(
+                                        context.SessionId,
+                                        frame.Mid,
+                                        context.NextServerFrameNumber(),
+                                        context.SequenceNumber,
+                                        currentVersion,
+                                        upgradeRequest.TargetVersion);
+                                }
+                            }
+
                             return null;
                         }
 

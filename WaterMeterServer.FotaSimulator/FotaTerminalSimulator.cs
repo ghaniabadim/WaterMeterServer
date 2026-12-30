@@ -84,6 +84,13 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.ReconnectResume)
+                {
+                    await RunReconnectResumeAsync(timeout.Token);
+                    await ReportInstallationResultAsync(0x05, timeout.Token);
+                    return;
+                }
+
                 await RunTransferAsync(timeout.Token);
                 await ReportInstallationResultAsync(0x05, timeout.Token);
             }
@@ -214,6 +221,141 @@ namespace WaterMeterServer.FotaSimulator
             ValidateResponseMid(completedMid, endFrame);
             ValidateEndFrame(endFrame);
             _log("Download complete status accepted; server issued End Frame.");
+        }
+
+        private async Task RunReconnectResumeAsync(CancellationToken cancellationToken)
+        {
+            byte[] firstUpgradeRequest;
+            byte[] firstFirmwareInfo;
+
+            // Transfer one chunk, then close the socket to model a lost connection.
+            using (TcpClient firstClient = await ConnectAndHandshakeAsync(cancellationToken))
+            {
+                NetworkStream stream = firstClient.GetStream();
+                byte initialMid = NextMid();
+                await SendAsync(stream, BuildReport(initialMid, Array.Empty<ReportedObject>()), cancellationToken);
+
+                ReceivedFrame requestFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(initialMid, requestFrame);
+                firstUpgradeRequest = ReadSingleDistributedObject(
+                    requestFrame,
+                    FirmwareObjectIds.UpgradeRequest);
+                EnsureLength(firstUpgradeRequest, 9, FirmwareObjectIds.UpgradeRequest);
+                _log("430C received on initial connection.");
+
+                byte acceptanceMid = NextMid();
+                await SendAsync(
+                    stream,
+                    BuildReport(
+                        acceptanceMid,
+                        new ReportedObject(
+                            FirmwareObjectIds.UpgradeStatus,
+                            new byte[] { 0x01, 0x00, 0x00, 0x00 })),
+                    cancellationToken);
+
+                ReceivedFrame infoFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(acceptanceMid, infoFrame);
+                firstFirmwareInfo = ReadSingleDistributedObject(
+                    infoFrame,
+                    FirmwareObjectIds.FirmwareInfo);
+                EnsureLength(firstFirmwareInfo, 12, FirmwareObjectIds.FirmwareInfo);
+
+                int firmwareSize = checked((int)BinaryPrimitives.ReadUInt32BigEndian(
+                    firstFirmwareInfo.AsSpan(4, 4)));
+                int firstLength = Math.Min(_options.ChunkSize, firmwareSize);
+                byte firstSegmentMid = NextMid();
+                await SendAsync(
+                    stream,
+                    BuildSegmentRequest(firstSegmentMid, firstFirmwareInfo, 0, firstLength),
+                    cancellationToken);
+
+                ReceivedFrame firstChunkFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(firstSegmentMid, firstChunkFrame);
+                byte[] firstChunk = ReadSingleDistributedObject(
+                    firstChunkFrame,
+                    FirmwareObjectIds.DataStructure);
+                ValidateChunk(firstChunk, 0, firstLength);
+                _log($"4307 received before reconnect. Offset=0, Length={firstLength}");
+            }
+
+            // A reconnect creates a new authenticated session. The server must repeat
+            // 430C for the same operation; the terminal reports its persisted offset below.
+            ResetConnectionCounters();
+            using (TcpClient resumedClient = await ConnectAndHandshakeAsync(cancellationToken))
+            {
+                NetworkStream stream = resumedClient.GetStream();
+                byte initialMid = NextMid();
+                await SendAsync(stream, BuildReport(initialMid, Array.Empty<ReportedObject>()), cancellationToken);
+
+                ReceivedFrame requestFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(initialMid, requestFrame);
+                byte[] resumedUpgradeRequest = ReadSingleDistributedObject(
+                    requestFrame,
+                    FirmwareObjectIds.UpgradeRequest);
+                EnsureLength(resumedUpgradeRequest, 9, FirmwareObjectIds.UpgradeRequest);
+                if (!firstUpgradeRequest.AsSpan().SequenceEqual(resumedUpgradeRequest))
+                {
+                    throw new InvalidDataException("Reconnect changed the active firmware request identity.");
+                }
+                _log("430C received again after reconnect for the same target.");
+
+                byte acceptanceMid = NextMid();
+                await SendAsync(
+                    stream,
+                    BuildReport(
+                        acceptanceMid,
+                        new ReportedObject(
+                            FirmwareObjectIds.UpgradeStatus,
+                            new byte[] { 0x01, 0x00, 0x00, 0x00 })),
+                    cancellationToken);
+
+                ReceivedFrame infoFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(acceptanceMid, infoFrame);
+                byte[] resumedFirmwareInfo = ReadSingleDistributedObject(
+                    infoFrame,
+                    FirmwareObjectIds.FirmwareInfo);
+                EnsureLength(resumedFirmwareInfo, 12, FirmwareObjectIds.FirmwareInfo);
+                if (!firstFirmwareInfo.AsSpan().SequenceEqual(resumedFirmwareInfo))
+                {
+                    throw new InvalidDataException("Reconnect changed the active firmware image metadata.");
+                }
+
+                int firmwareSize = checked((int)BinaryPrimitives.ReadUInt32BigEndian(
+                    resumedFirmwareInfo.AsSpan(4, 4)));
+                int offset = Math.Min(_options.ChunkSize, firmwareSize);
+                while (offset < firmwareSize)
+                {
+                    int requestedLength = Math.Min(_options.ChunkSize, firmwareSize - offset);
+                    byte segmentMid = NextMid();
+                    await SendAsync(
+                        stream,
+                        BuildSegmentRequest(segmentMid, resumedFirmwareInfo, offset, requestedLength),
+                        cancellationToken);
+
+                    ReceivedFrame chunkFrame = await ReadFrameAsync(stream, cancellationToken);
+                    ValidateResponseMid(segmentMid, chunkFrame);
+                    byte[] chunkObject = ReadSingleDistributedObject(
+                        chunkFrame,
+                        FirmwareObjectIds.DataStructure);
+                    ValidateChunk(chunkObject, offset, requestedLength);
+                    _log($"4307 received after reconnect. Offset={offset}, Length={requestedLength}");
+                    offset += requestedLength;
+                }
+
+                byte completedMid = NextMid();
+                await SendAsync(
+                    stream,
+                    BuildReport(
+                        completedMid,
+                        new ReportedObject(
+                            FirmwareObjectIds.UpgradeStatus,
+                            new byte[] { 0x03, 0x00, 0x00, 0x00 })),
+                    cancellationToken);
+                ReceivedFrame endFrame = await ReadFrameAsync(stream, cancellationToken);
+                ValidateResponseMid(completedMid, endFrame);
+                ValidateEndFrame(endFrame);
+                _log("Download complete after reconnect; server issued End Frame.");
+            }
         }
 
         private async Task RunDownloadFailureAsync(CancellationToken cancellationToken)
