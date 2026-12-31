@@ -38,6 +38,7 @@ namespace WaterMeterServer.Domain.Models
         public bool PreparedCommandsFlushed { get; set; }
         public DateTime? ReadCommandRetryAtUtc { get; set; }
         public int ReadCommandAttemptsOnConnection { get; set; }
+        public bool FirmwareUpgradeStartedOnConnection { get; set; }
         private readonly HashSet<string> _acceptedPeriodicReportKeys = new(StringComparer.Ordinal);
 
         public bool HasAcceptedPeriodicReport(string reportKey) => _acceptedPeriodicReportKeys.Contains(reportKey);
@@ -90,6 +91,7 @@ namespace WaterMeterServer.Domain.Models
             PreparedCommandsFlushed = false;
             ReadCommandRetryAtUtc = null;
             ReadCommandAttemptsOnConnection = 0;
+            FirmwareUpgradeStartedOnConnection = false;
         }
 
         public ushort NextServerFrameNumber()

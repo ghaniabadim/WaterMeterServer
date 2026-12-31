@@ -820,6 +820,8 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var pausedRequest = await pausedFirmwareDb.FirmwareUpgradeRequests
                     .SingleAsync(item => item.Id == firmwareRequestId);
+                pausedRequest.State = UpgradeState.DataTransferring;
+                pausedRequest.CurrentOffset = 256;
                 pausedRequest.CreatedAt = DateTime.UtcNow.AddHours(-1);
                 pausedRequest.LastUpdatedAt = DateTime.UtcNow.AddMinutes(-11);
                 await pausedFirmwareDb.SaveChangesAsync();
@@ -827,9 +829,57 @@ public sealed class CommandApiTcpEndToEndTests
 
             var firmwareMessages = new List<string>();
             var firmwareSimulator = SimulatorOptions.Create(
-                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.Resume);
-            await new FotaTerminalSimulator(firmwareSimulator, firmwareMessages.Add).RunAsync();
-            Assert.Equal(2, firmwareMessages.Count(message => message.StartsWith("4307 received.", StringComparison.Ordinal)));
+                tcpHost, tcpPort, meterId, aesKey, 256, 30, SimulationScenario.ReconnectResume);
+            using var allowFirmwareSimulatorToContinue = new ManualResetEventSlim(false);
+            using var allowTerminalToAcknowledgeDownload = new ManualResetEventSlim(false);
+            var secondChunkReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var nextChunkReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var directChunkCount = 0;
+            var firmwareSimulatorTask = Task.Run(() => new FotaTerminalSimulator(firmwareSimulator, message =>
+            {
+                firmwareMessages.Add(message);
+                if (message.Contains("4307 received directly after reconnect. Offset=256, Length=256", StringComparison.Ordinal) &&
+                    Interlocked.Increment(ref directChunkCount) == 2)
+                {
+                    secondChunkReceived.TrySetResult();
+                    if (!allowFirmwareSimulatorToContinue.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("Test did not release the simulated terminal after the unacknowledged chunk.");
+                }
+                if (message.Contains("4307 received. Offset=512, Length=88", StringComparison.Ordinal))
+                {
+                    nextChunkReceived.TrySetResult();
+                    if (!allowTerminalToAcknowledgeDownload.Wait(TimeSpan.FromSeconds(15)))
+                        throw new TimeoutException("Test did not release the simulated terminal to report download completion.");
+                }
+            }).RunAsync());
+
+            await secondChunkReceived.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await using (var beforeAckDb = new WaterMeterDbContext(options))
+            {
+                var beforeAck = await beforeAckDb.FirmwareUpgradeRequests.AsNoTracking()
+                    .SingleAsync(item => item.Id == firmwareRequestId);
+                Assert.Equal(256, beforeAck.CurrentOffset);
+            }
+
+            allowFirmwareSimulatorToContinue.Set();
+            await nextChunkReceived.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await using (var afterSegmentAckDb = new WaterMeterDbContext(options))
+            {
+                var afterSegmentAck = await afterSegmentAckDb.FirmwareUpgradeRequests.AsNoTracking()
+                    .SingleAsync(item => item.Id == firmwareRequestId);
+                Assert.Equal(512, afterSegmentAck.CurrentOffset);
+            }
+
+            allowTerminalToAcknowledgeDownload.Set();
+            await firmwareSimulatorTask;
+            Assert.Contains("Simulating TCP disconnect after receiving offset 256 without ACK.", firmwareMessages);
+            Assert.Contains("Reconnecting; server should resend unacknowledged offset 256.", firmwareMessages);
+            Assert.Equal(2, firmwareMessages.Count(message => message.Contains(
+                "4307 received directly after reconnect. Offset=256, Length=256", StringComparison.Ordinal)));
+            Assert.Contains("4307 received. Offset=512, Length=88", firmwareMessages);
+            Assert.Contains(firmwareMessages, message => message.Contains(
+                "Download ACK (4304 status 0x03) accepted after reconnect", StringComparison.Ordinal));
+            Assert.Equal(3, firmwareMessages.Count(message => message.StartsWith("Handshake accepted.", StringComparison.Ordinal)));
 
             using (var completedFirmwareResponse = await http.GetAsync($"/api/firmware/{firmwareRequestId}"))
             {
@@ -843,6 +893,14 @@ public sealed class CommandApiTcpEndToEndTests
             {
                 var device = await completedDb.Devices.AsNoTracking().SingleAsync(item => item.SerialNumber == meterId);
                 Assert.Equal("1.2.0", device.FirmwareVersion);
+                var resumedChunks = await completedDb.FirmwareChunkLogs.AsNoTracking()
+                    .Where(item => item.FirmwareUpgradeRequestId == firmwareRequestId)
+                    .OrderBy(item => item.Id)
+                    .Select(item => new { item.SessionId, item.Offset, item.Length })
+                    .ToListAsync();
+                Assert.Equal(new[] { 256, 256, 512 }, resumedChunks.Select(item => item.Offset));
+                Assert.Equal(new[] { 256, 256, 88 }, resumedChunks.Select(item => item.Length));
+                Assert.NotEqual(resumedChunks[0].SessionId, resumedChunks[1].SessionId);
             }
 
             long expiredFirmwareRequestId;

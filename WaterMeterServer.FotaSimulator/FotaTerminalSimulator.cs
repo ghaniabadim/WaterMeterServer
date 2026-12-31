@@ -84,6 +84,13 @@ namespace WaterMeterServer.FotaSimulator
                     return;
                 }
 
+                if (_options.Scenario is SimulationScenario.ReconnectResume)
+                {
+                    await RunReconnectResumeAsync(timeout.Token);
+                    await ReportInstallationResultAsync(0x05, timeout.Token);
+                    return;
+                }
+
                 await RunTransferAsync(timeout.Token);
                 await ReportInstallationResultAsync(0x05, timeout.Token);
             }
@@ -243,6 +250,120 @@ namespace WaterMeterServer.FotaSimulator
             ValidateResponseMid(failureMid, endFrame);
             ValidateEndFrame(endFrame);
             _log("Download failure status accepted; server issued End Frame.");
+        }
+
+        private async Task RunReconnectResumeAsync(CancellationToken cancellationToken)
+        {
+            const int firmwareSize = 600;
+            const int persistedAcknowledgedOffset = 256;
+
+            // The first connection receives a chunk but drops before acknowledging it.
+            // The database offset must therefore remain at the prior acknowledged offset.
+            using (TcpClient firstClient = await ConnectAndHandshakeAsync(cancellationToken))
+            {
+                NetworkStream stream = firstClient.GetStream();
+                byte reportMid = NextMid();
+                await SendAsync(stream, BuildReport(reportMid, Array.Empty<ReportedObject>()), cancellationToken);
+                await ReadAndValidateDirectChunkAsync(
+                    stream, reportMid, persistedAcknowledgedOffset, _options.ChunkSize, cancellationToken);
+                _log($"Simulating TCP disconnect after receiving offset {persistedAcknowledgedOffset} without ACK.");
+            }
+
+            ResetConnectionCounters();
+            _log($"Reconnecting; server should resend unacknowledged offset {persistedAcknowledgedOffset}.");
+            using (TcpClient resumedClient = await ConnectAndHandshakeAsync(cancellationToken))
+            {
+                NetworkStream stream = resumedClient.GetStream();
+                byte reportMid = NextMid();
+                await SendAsync(stream, BuildReport(reportMid, Array.Empty<ReportedObject>()), cancellationToken);
+                await ReadAndValidateDirectChunkAsync(
+                    stream, reportMid, persistedAcknowledgedOffset, _options.ChunkSize, cancellationToken);
+
+                // A request for the next offset is the terminal's acknowledgement
+                // that it accepted the preceding chunk.
+                byte[] firmwareInfo = BuildSimulatorFirmwareInfo(firmwareSize);
+                int nextOffset = persistedAcknowledgedOffset + _options.ChunkSize;
+                int nextLength = Math.Min(_options.ChunkSize, firmwareSize - nextOffset);
+                await RequestAndValidateChunkAsync(stream, firmwareInfo, nextOffset, nextLength, cancellationToken);
+
+                byte completedMid = NextMid();
+                await SendAsync(
+                    stream,
+                    BuildReport(
+                        completedMid,
+                        new ReportedObject(
+                            FirmwareObjectIds.UpgradeStatus,
+                            new byte[] { 0x03, 0x00, 0x00, 0x00 })),
+                    cancellationToken);
+                ValidateEndFrame(await ReadFrameAsync(stream, cancellationToken));
+                _log("Download ACK (4304 status 0x03) accepted after reconnect; installation result will be sent on a fresh TCP session.");
+            }
+        }
+
+        private async Task ReadAndValidateDirectChunkAsync(
+            NetworkStream stream,
+            byte reportMid,
+            int offset,
+            int length,
+            CancellationToken cancellationToken)
+        {
+            ReceivedFrame chunkFrame = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(reportMid, chunkFrame);
+            byte[] chunkObject = ReadSingleDistributedObject(chunkFrame, FirmwareObjectIds.DataStructure);
+            ValidateChunk(chunkObject, offset, length);
+            _log($"4307 received directly after reconnect. Offset={offset}, Length={length}");
+        }
+
+        private byte[] BuildSimulatorFirmwareInfo(int firmwareSize)
+        {
+            byte[] info = new byte[12];
+            info[0] = 0x02;
+            info[1] = 0x60;
+            info[2] = 0x53;
+            info[3] = 0x03;
+            BinaryPrimitives.WriteUInt32BigEndian(info.AsSpan(4, 4), checked((uint)firmwareSize));
+            BinaryPrimitives.WriteUInt32BigEndian(info.AsSpan(8, 4), 0x12345678);
+            return info;
+        }
+
+        private async Task<byte[]> AcceptUpgradeAndReadInfoAsync(
+            NetworkStream stream,
+            CancellationToken cancellationToken)
+        {
+            byte acceptanceMid = NextMid();
+            await SendAsync(
+                stream,
+                BuildReport(
+                    acceptanceMid,
+                    new ReportedObject(
+                        FirmwareObjectIds.UpgradeStatus,
+                        new byte[] { 0x01, 0x00, 0x00, 0x00 })),
+                cancellationToken);
+            ReceivedFrame infoFrame = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(acceptanceMid, infoFrame);
+            byte[] info = ReadSingleDistributedObject(infoFrame, FirmwareObjectIds.FirmwareInfo);
+            EnsureLength(info, 12, FirmwareObjectIds.FirmwareInfo);
+            _log("4305 received after 430C acceptance.");
+            return info;
+        }
+
+        private async Task RequestAndValidateChunkAsync(
+            NetworkStream stream,
+            byte[] firmwareInfo,
+            int offset,
+            int length,
+            CancellationToken cancellationToken)
+        {
+            byte segmentMid = NextMid();
+            await SendAsync(
+                stream,
+                BuildSegmentRequest(segmentMid, firmwareInfo, offset, length),
+                cancellationToken);
+            ReceivedFrame response = await ReadFrameAsync(stream, cancellationToken);
+            ValidateResponseMid(segmentMid, response);
+            byte[] chunk = ReadSingleDistributedObject(response, FirmwareObjectIds.DataStructure);
+            ValidateChunk(chunk, offset, length);
+            _log($"4307 received. Offset={offset}, Length={length}");
         }
 
         private async Task RunReadCommandAsync(CancellationToken cancellationToken)

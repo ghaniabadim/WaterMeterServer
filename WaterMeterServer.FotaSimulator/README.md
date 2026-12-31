@@ -109,11 +109,13 @@ server components to verify the simulator's emitted response independently.
 
 The `resume` scenario keeps the documented `4304H` acceptance value `0x01`
 and starts its first `4306H` request at one chunk-size instead of offset zero.
-This checks that a non-zero requested offset is served. It does not simulate
-a dropped TCP connection or a WorkerService restart; those still need
-separate acceptance coverage. `success` and `crc-retry` report `4304H` status
-`0x05` after download to exercise the implementation's installation-result
-path.
+The `reconnect-resume` scenario receives a `4307H` chunk and drops TCP before
+acknowledging it, then reconnects. The server is expected to send `4307H`
+directly at the last acknowledged offset; the simulator verifies that the
+same chunk is resent, acknowledges it by requesting the next offset in
+`4306H`, then reports download completion with `4304H` status `0x03`.
+`success` and `crc-retry` report `4304H` status `0x05` after download to
+exercise the implementation's installation-result path.
 
 
 For TCP fragmentation testing, pass `--socket-write-chunk-size 2` to split every terminal frame into two-byte writes. An optional `--socket-write-delay-ms 1` inserts a delay between chunks; the default sends each frame in one write.

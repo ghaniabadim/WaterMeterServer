@@ -393,6 +393,7 @@ namespace WaterMeterServer.Application.Dispatchers
                             upgradeRequest.State = UpgradeState.RequestInitiated;
                             upgradeRequest.RetryCount = 0;
                             upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
+                            context.FirmwareUpgradeStartedOnConnection = true;
                             await db.SaveChangesAsync();
 
                             return responseBytes;
@@ -426,6 +427,7 @@ namespace WaterMeterServer.Application.Dispatchers
                                     context.MeterId);
 
                                 string currentVersion = context.Device?.FirmwareVersion ?? "02605302";
+                                context.FirmwareUpgradeStartedOnConnection = true;
                                 return _protocolBuilder.BuildWriteFirmwareRequest(
                                     context.SessionId,
                                     frame.Mid,
@@ -478,6 +480,7 @@ namespace WaterMeterServer.Application.Dispatchers
                             upgradeRequest.State = UpgradeState.InfoSent;
                             upgradeRequest.RetryCount = 0;
                             upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
+                            context.FirmwareUpgradeStartedOnConnection = true;
                             await db.SaveChangesAsync();
 
                             return responseBytes;
@@ -591,14 +594,25 @@ namespace WaterMeterServer.Application.Dispatchers
                                 };
                                 db.FirmwareChunkLogs.Add(chunkLog);
 
-                                upgradeRequest.CurrentOffset = Math.Max(
-                                    upgradeRequest.CurrentOffset,
-                                    requestedOffset + chunkData.Length);
-                                upgradeRequest.RetryCount = 0;
-                                upgradeRequest.State = (upgradeRequest.CurrentOffset >= upgradeRequest.FileSize)
-                                    ? UpgradeState.WaitingForStatus
-                                    : UpgradeState.DataTransferring;
+                                if (requestedOffset > upgradeRequest.CurrentOffset)
+                                {
+                                    bool acknowledgedPriorChunk = await db.FirmwareChunkLogs.AnyAsync(item =>
+                                        item.FirmwareUpgradeRequestId == upgradeRequest.Id &&
+                                        item.Result == FirmwareChunkResult.Sent &&
+                                        item.Offset == upgradeRequest.CurrentOffset &&
+                                        (long)item.Offset + item.Length == requestedOffset);
+                                    if (acknowledgedPriorChunk)
+                                    {
+                                        _logger.LogInformation(
+                                            "[FOTA] Meter acknowledged the prior chunk. RequestId={RequestId}, AcknowledgedOffset={Offset}.",
+                                            upgradeRequest.Id,
+                                            requestedOffset);
+                                        upgradeRequest.CurrentOffset = requestedOffset;
+                                    }
+                                }
 
+                                upgradeRequest.RetryCount = 0;
+                                upgradeRequest.State = UpgradeState.DataTransferring;
                                 upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
                                 await db.SaveChangesAsync();
 
@@ -635,6 +649,7 @@ namespace WaterMeterServer.Application.Dispatchers
 
                                 if (status == 0x03)
                                 {
+                                    upgradeRequest.CurrentOffset = upgradeRequest.FileSize;
                                     upgradeRequest.State = UpgradeState.WaitingForStatus;
                                     upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
                                     await db.SaveChangesAsync();
@@ -727,6 +742,81 @@ namespace WaterMeterServer.Application.Dispatchers
 
                                 context.CurrentState = ConnectionContext.TransportState.EndConnection;
                                 return await HandleTransportAsync(frame, context);
+                            }
+
+                            if (!context.FirmwareUpgradeStartedOnConnection &&
+                                upgradeRequest.State == UpgradeState.DataTransferring)
+                            {
+                                _logger.LogInformation(
+                                    "[FOTA] Resuming RequestId {RequestId} with a direct firmware chunk on a new TCP session for Meter {MeterId}; acknowledged offset={Offset}.",
+                                    upgradeRequest.Id,
+                                    context.MeterId,
+                                    upgradeRequest.CurrentOffset);
+
+                                int resumeOffset = upgradeRequest.CurrentOffset;
+                                if (resumeOffset < 0 || resumeOffset >= upgradeRequest.FileSize)
+                                {
+                                    upgradeRequest.State = UpgradeState.Failed;
+                                    upgradeRequest.LastErrorMessage =
+                                        $"Invalid acknowledged resume offset {resumeOffset} for firmware size {upgradeRequest.FileSize}.";
+                                    await db.SaveChangesAsync();
+                                    context.CurrentState = ConnectionContext.TransportState.EndConnection;
+                                    return await HandleTransportAsync(frame, context);
+                                }
+
+                                byte[] resumeChunk;
+                                try
+                                {
+                                    var storage = scope.ServiceProvider.GetRequiredService<IFirmwareStorageService>();
+                                    int actualSize = await storage.GetFileSizeAsync(upgradeRequest.FilePath);
+                                    uint actualCrc = await storage.CalculateCrc32Async(upgradeRequest.FilePath);
+                                    if (actualSize != upgradeRequest.FileSize || actualCrc != upgradeRequest.FileCrc32)
+                                        throw new InvalidDataException("Firmware image identity changed before resume.");
+
+                                    int resumeLength = Math.Min(
+                                        Math.Max(1, upgradeRequest.ChunkSize),
+                                        upgradeRequest.FileSize - resumeOffset);
+                                    resumeChunk = await storage.ReadChunkAsync(
+                                        upgradeRequest.FilePath, resumeOffset, resumeLength);
+                                    if (resumeChunk.Length != resumeLength)
+                                        throw new InvalidDataException("Incomplete firmware read while resuming transfer.");
+
+                                    ushort requestSequence = BinaryPrimitives.ReadUInt16BigEndian(
+                                        frame.DecryptedData.AsSpan(9, 2));
+                                    db.FirmwareChunkLogs.Add(new FirmwareChunkLog
+                                    {
+                                        FirmwareUpgradeRequestId = upgradeRequest.Id,
+                                        DeviceId = context.Device?.Id ?? 0,
+                                        SessionId = context.SessionId ?? 0,
+                                        Mid = frame.Mid,
+                                        RequestSequence = requestSequence,
+                                        Offset = resumeOffset,
+                                        Length = resumeChunk.Length,
+                                        Sha256 = Convert.ToHexString(SHA256.HashData(resumeChunk)),
+                                        Result = FirmwareChunkResult.Sent,
+                                        StartedAt = DateTime.UtcNow,
+                                        FinishedAt = DateTime.UtcNow
+                                    });
+                                }
+                                catch (Exception ex) when (ex is IOException or InvalidDataException)
+                                {
+                                    upgradeRequest.State = UpgradeState.Failed;
+                                    upgradeRequest.LastErrorMessage = ex.Message;
+                                    await db.SaveChangesAsync();
+                                    context.CurrentState = ConnectionContext.TransportState.EndConnection;
+                                    return await HandleTransportAsync(frame, context);
+                                }
+
+                                upgradeRequest.LastUpdatedAt = DateTime.UtcNow;
+                                context.FirmwareUpgradeStartedOnConnection = true;
+                                await db.SaveChangesAsync();
+                                return _protocolBuilder.BuildFirmwareChunkResponse(
+                                    context.SessionId,
+                                    frame.Mid,
+                                    context.NextServerFrameNumber(),
+                                    BinaryPrimitives.ReadUInt16BigEndian(frame.DecryptedData.AsSpan(9, 2)),
+                                    resumeOffset,
+                                    resumeChunk);
                             }
 
                             return null;

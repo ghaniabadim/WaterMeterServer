@@ -5,6 +5,7 @@ namespace WaterMeterServer.FotaSimulator
         Success,
         CrcRetry,
         Resume,
+        ReconnectResume,
         DownloadFailure,
         InstallFailure,
         ReadCommand,
@@ -218,6 +219,7 @@ namespace WaterMeterServer.FotaSimulator
                 null or "success" => SimulationScenario.Success,
                 "crc-retry" => SimulationScenario.CrcRetry,
                 "resume" => SimulationScenario.Resume,
+                "reconnect-resume" => SimulationScenario.ReconnectResume,
                 "download-failure" => SimulationScenario.DownloadFailure,
                 "install-failure" => SimulationScenario.InstallFailure,
                 "read-command" => SimulationScenario.ReadCommand,
@@ -229,7 +231,7 @@ namespace WaterMeterServer.FotaSimulator
                 "duplicate-report" => SimulationScenario.DuplicateReport,
                 "invalid-object" => SimulationScenario.InvalidObject,
                 _ => throw new ArgumentException(
-                    "Scenario must be success, crc-retry, resume, download-failure, install-failure, read-command, read-command-retry, read-command-retry-late-response, malformed-report, handshake-failure, sequence-failure, duplicate-report, or invalid-object.")
+                    "Scenario must be success, crc-retry, resume, reconnect-resume, download-failure, install-failure, read-command, read-command-retry, read-command-retry-late-response, malformed-report, handshake-failure, sequence-failure, duplicate-report, or invalid-object.")
             };
         }
 
